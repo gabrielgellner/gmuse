@@ -17,8 +17,10 @@ GRID_S = 0.02  # beat_this reports beats on a 50 fps grid
 
 
 def track(bpm: float, *, seconds: float = 360.0, jitter_ms: float = 5.0, seed: int = 1) -> np.ndarray:
-    """Beat times of a steady track, quantised as the tracker reports them, with a
-    breakdown at double density and a scattering of missed beats."""
+    """Beat times of a steady track, quantised as the tracker reports them.
+
+    With a breakdown at double density and a scattering of missed beats.
+    """
     rng = np.random.default_rng(seed)
     period = 60.0 / bpm
     beats = np.arange(0.31, seconds, period)
@@ -34,6 +36,7 @@ def track(bpm: float, *, seconds: float = 360.0, jitter_ms: float = 5.0, seed: i
 
 @pytest.mark.parametrize("bpm", [122.0, 124.37, 127.43, 129.99, 174.2])
 def test_the_tempo_is_found_to_the_hundredth(bpm: float) -> None:
+    """The tempo to the hundredth, through the grid, the breakdown and the misses."""
     beats = track(bpm)
     # **The instrument**: the median gap is on the 20 ms grid and so is wrong for every
     # tempo here but one, which is exactly what the run-based fit has to get past.
@@ -47,6 +50,7 @@ def test_the_tempo_is_found_to_the_hundredth(bpm: float) -> None:
 
 
 def test_the_first_beat_is_where_the_grid_starts() -> None:
+    """The grid's first beat is the track's."""
     grid = fit(track(125.0, jitter_ms=2.0))
     assert grid is not None
     assert abs(grid.first_s - 0.31 % (60 / 125)) < 0.02, grid.first_s
@@ -67,19 +71,49 @@ def test_music_without_a_steady_grid_is_not_proposed() -> None:
 
 
 def test_too_few_beats_is_no_answer() -> None:
+    """Ten beats are not enough music to fit a grid to."""
     assert fit(np.arange(10) * 0.5) is None
 
 
 def test_the_octave_follows_what_the_library_says() -> None:
+    """Half and double time take the library's octave; anything else is a disagreement."""
     assert octave(70.02, 140.0) == pytest.approx(140.04)
     assert octave(255.9, 128.0) == pytest.approx(127.95)
     assert octave(127.98, 128.0) == pytest.approx(127.98)
-    # Nothing near any octave of it: the measurement stands, unfolded.
-    assert octave(100.0, 128.0) == pytest.approx(100.0)
+    # Nothing near any octave of it: a disagreement for a person, not a proposal (#403).
+    # 4:3 and 2:3 are what a tracker locked on a triplet feel reads.
+    assert octave(100.0, 128.0) is None
+    assert octave(169.83, 128.0) is None
+    assert octave(74.7, 112.0) is None
 
 
 def test_with_no_tempo_known_it_folds_into_the_dj_range() -> None:
+    """With nothing known, a tempo lands in 88-176."""
     assert octave(70.0, None) == pytest.approx(140.0)
     assert octave(180.0, None) == pytest.approx(90.0)
     for bpm in (40.0, 87.9, 88.0, 130.0, 175.9, 176.0, 400.0):
-        assert FOLD_LOW <= octave(bpm, None) < FOLD_HIGH, bpm
+        folded = octave(bpm, None)
+        assert folded is not None, bpm
+        assert FOLD_LOW <= folded < FOLD_HIGH, bpm
+
+
+def test_a_confident_disagreement_is_reported_not_proposed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 4:3 reading of a known 128 goes to review, and a half-time one is proposed (#403)."""
+    from gmuse_tools import beats  # noqa: PLC0415
+
+    monkeypatch.setattr(beats, "decode", lambda _path: np.zeros(beats.RATE * 60, dtype=np.float32))
+    row = {"recording": "r1", "locator": "/nowhere.flac", "artist": "A", "title": "T"}
+
+    def reading(bpm: float) -> beats.Tracker:
+        return lambda _audio, _rate: (track(bpm), np.array([]))
+
+    tally = beats.Tally()
+    beats.measure(reading(170.67), row, 128.0, tally)  # a triplet feel: 4:3
+    assert tally.proposed == [], "a disagreement outranked the library's tempo unreviewed"
+    assert len(tally.disagree) == 1
+    assert tally.disagree[0]["ratio"] == pytest.approx(1.333, abs=0.001)
+
+    # The instrument: the same path proposes a reading in the known octave.
+    beats.measure(reading(64.01), row, 128.0, tally)
+    assert len(tally.proposed) == 1, tally
+    assert '"bpm": 128.02' in tally.proposed[0]
