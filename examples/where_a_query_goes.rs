@@ -29,9 +29,11 @@ fn main() {
     );
 
     let t = std::time::Instant::now();
+    let heard = gmuse::projection::heard::Heard::of(catalogue);
     let found = gmuse::query::rows(
         catalogue,
         &library,
+        &heard,
         device,
         now,
         gmuse::query::Only::Everything,

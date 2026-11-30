@@ -1605,9 +1605,11 @@ fn run_library(
                     .filter(|r| playable.contains_key(r))
                     .collect();
                 let library = gmuse::model::seam::Librarian::from_catalogue(projection.catalogue());
+                let heard = gmuse::projection::heard::Heard::of(projection.catalogue());
                 for row in gmuse::query::rows(
                     projection.catalogue(),
                     &library,
+                    &heard,
                     device,
                     gmuse::history::now_ms(),
                     gmuse::query::Only::Everything,
@@ -2284,9 +2286,11 @@ fn run_library(
             let projection =
                 gmuse::librarian::reading(&loaded.data_dir, device, gmuse::history::now_ms());
             let library = gmuse::model::seam::Librarian::from_catalogue(projection.catalogue());
+            let heard = gmuse::projection::heard::Heard::of(projection.catalogue());
             for row in gmuse::query::rows(
                 projection.catalogue(),
                 &library,
+                &heard,
                 device,
                 gmuse::history::now_ms(),
                 only,

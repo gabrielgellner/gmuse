@@ -61,12 +61,17 @@ pub enum Copies {
 }
 
 /// Build the work list from this disk and this log.
-/// Seven, each a separate question this has to be told rather than guess: the
-/// projection, what the log says, which device is asking, when, how much to
-/// admit, one row per recording or per copy, and what to keep. **`roots` is
+/// Eight, each a separate question this has to be told rather than guess: the
+/// projection, what the log says, what it says about listening, which device is
+/// asking, when, how much to admit, one row per recording or per copy, and what
+/// to keep. **`roots` is
 /// gone** — a read does not open anything, so it has no use for where the
 /// library sits on disk (#195), and losing that argument is the clearest sign
 /// the cut landed.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a question the caller must answer; a bundle would let one go missing, which is #357"
+)]
 pub fn rows(
     // **The catalogue and the librarian, handed in** — #195, #261. A read is a function of
     // them: whoever owns the fold supplies it, and this stops knowing where the library is
@@ -83,6 +88,11 @@ pub fn rows(
     // request, which is a second library per search.
     catalogue: &crate::projection::catalogue::Catalogue,
     library: &Librarian,
+    // **What the history fields are asked of, and not optional** — #357. `Env` takes an
+    // `Option`, and this passed `None`, so `rating>=4` evaluated every row as unrated and
+    // returned nothing — success with an empty list. Required here so a caller cannot
+    // leave it out by omission; handed in for the librarian's reason.
+    listened: &dyn crate::query::filter::Listened,
     device: Id<Device>,
     now: i64,
     only: Only,
@@ -109,7 +119,7 @@ pub fn rows(
     // **Compiled once, not per row.** `Expr::compile` says so in as many
     // words, and this list runs over the whole library.
     let env = crate::query::filter::Env {
-        listened: None,
+        listened: Some(listened),
         // **The names come from the library, not from the rows** (#193).
         // A row holds artist ids; this is what turns them into the strings a
         // filter matches, including the hidden ones a view must never print.
@@ -416,9 +426,11 @@ mod tests {
         filter: Option<&crate::query::filter::Expr>,
     ) -> Vec<Queried> {
         let library = Librarian::from_catalogue(projection.catalogue());
+        let heard = crate::projection::heard::Heard::of(projection.catalogue());
         rows(
             projection.catalogue(),
             &library,
+            &heard,
             device,
             now,
             only,
@@ -715,6 +727,75 @@ mod tests {
         assert!(
             ask("cliff>2500 & cutoff>19000").is_empty(),
             "a steep cliff high up is not a transcode"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A rating filter sees the ratings** — #357. `rows` compiled its filter with no
+    /// history at all, so every rating predicate read every row as unrated: `rating>=4`
+    /// returned nothing and the tool that asked reported success.
+    ///
+    /// Both directions, because "the rated one is missing" and "the filter matched nothing"
+    /// look the same from one side — `!rating?` must still find the other.
+    #[test]
+    fn a_rating_filter_reads_the_ratings() {
+        let root = dir("rated");
+        wav(&root.join("a.wav"), 1000);
+        wav(&root.join("b.wav"), 1200);
+
+        let scanned = scanned_in(&root);
+        let apart = rows_from(
+            &Projected::rebuild(&scanned),
+            device(),
+            100,
+            Only::Everything,
+            Copies::Shown,
+            None,
+        );
+        assert_eq!(apart.len(), 2, "two files, two recordings");
+        let (rated, unrated) = (
+            apart[0].recording.expect("minted"),
+            apart[1].recording.expect("minted"),
+        );
+
+        let mut log = scanned.clone();
+        log.extend(records(
+            200,
+            [Fact::RecordingRated {
+                recording: rated,
+                stars: Some(4),
+            }],
+        ));
+        let projection = Projected::rebuild(&scanned_plus(&root, &log));
+        // **The instrument, computed apart from the filter**: the fold holds the rating.
+        assert_eq!(
+            projection.catalogue().ratings.get(&rated),
+            Some(&4),
+            "the fixture's rating never reached the catalogue, so this asks nothing"
+        );
+
+        let ask = |src: &str| -> Vec<Option<Id<Recording>>> {
+            let expr = crate::query::filter::Expr::parse(src).expect("it parses");
+            rows_from(
+                &projection,
+                device(),
+                300,
+                Only::Everything,
+                Copies::Every,
+                Some(&expr),
+            )
+            .into_iter()
+            .map(|r| r.recording)
+            .collect()
+        };
+
+        assert_eq!(ask("rating>=4"), [Some(rated)], "the four-star track");
+        assert_eq!(ask("rating?"), [Some(rated)], "rated at all");
+        assert_eq!(
+            ask("!rating?"),
+            [Some(unrated)],
+            "and the one nobody judged"
         );
 
         let _ = std::fs::remove_dir_all(&root);
