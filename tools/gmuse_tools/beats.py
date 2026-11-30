@@ -42,14 +42,15 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import numpy as np
 import typer
 
-from gmuse_tools.genre.common import out_path
+from gmuse_tools.genre.common import out_path, write_tsv
 from gmuse_tools.library import open_library
 
 #: The rate `beat_this` analyses at; decoding to it saves a resample.
@@ -66,6 +67,10 @@ FOLD_LOW: Final = 88.0
 FOLD_HIGH: Final = 176.0
 #: Within this of a known tempo, a half or a double is taken to be that tempo's octave.
 OCTAVE_SLACK: Final = 0.08
+#: Fewer beats than this is not enough music to fit a grid to.
+MIN_BEATS: Final = 32
+#: The review file's columns, written even when empty so a stale file cannot stand.
+DISAGREE_COLUMNS: Final = ["known_bpm", "measured_bpm", "ratio", "artist", "title", "recording"]
 
 
 @dataclass(frozen=True)
@@ -104,7 +109,7 @@ def runs(gaps: np.ndarray, period: float) -> list[tuple[int, int]]:
 def fit(beats: np.ndarray) -> Grid | None:
     """The constant grid that beat times agree with, or None where they agree on none."""
     beats = np.asarray(beats, dtype=np.float64)
-    if beats.size < 32:
+    if beats.size < MIN_BEATS:
         return None
     gaps = np.diff(beats)
     period = float(np.median(gaps))
@@ -133,7 +138,7 @@ def fit(beats: np.ndarray) -> Grid | None:
         index = np.round((beats - origin) / period)
         residual = beats - (origin + index * period)
         near = np.abs(residual) < period / 8
-        if near.sum() < 32:
+        if near.sum() < MIN_BEATS:
             return None
         period, origin = np.polyfit(index[near], beats[near], 1)
     residual = beats - (origin + np.round((beats - origin) / period) * period)
@@ -146,17 +151,22 @@ def fit(beats: np.ndarray) -> Grid | None:
     )
 
 
-def octave(bpm: float, known: float | None) -> float:
+def octave(bpm: float, known: float | None) -> float | None:
     """The measured tempo in the octave the library already believes, or a DJ's range.
 
     A beat tracker locks onto half or double time as readily as onto the beat, and a
     tag that says 140 knows the octave even when it does not know the hundredth.
+
+    **None where no octave of it is near what the library says** — #403. That is a
+    disagreement, not a refinement: a tracker locking onto a triplet feel (4:3, 2:3) and a
+    tag that was simply wrong look the same from here, and which one it is is a person's
+    call. The first library run had 16 of 907.
     """
     if known:
         for k in (1.0, 2.0, 0.5):
             if abs(bpm * k / known - 1) <= OCTAVE_SLACK:
                 return bpm * k
-        return bpm
+        return None
     while bpm < FOLD_LOW:
         bpm *= 2
     while bpm >= FOLD_HIGH:
@@ -179,7 +189,11 @@ def decode(path: str) -> np.ndarray | None:
     return audio if audio.size >= RATE * 30 else None
 
 
-def tracker(device: str):  # noqa: ANN201 — the type lives in an optional dependency
+#: What a tracker is: audio and its rate in, beat and downbeat times (seconds) out.
+Tracker = Callable[[np.ndarray, int], tuple[np.ndarray, np.ndarray]]
+
+
+def tracker(device: str) -> Tracker:
     """`beat_this`, loaded only when asked for: it brings PyTorch, so it is an extra."""
     try:
         from beat_this.inference import Audio2Beats  # noqa: PLC0415
@@ -196,6 +210,50 @@ def best_device() -> str:
     return "mps" if torch.backends.mps.is_available() else "cpu"
 
 
+@dataclass
+class Tally:
+    """What a run found, each kind counted apart because each means something different."""
+
+    proposed: list[str] = field(default_factory=list)
+    disagree: list[dict[str, object]] = field(default_factory=list)
+    untempo: set[str] = field(default_factory=set)
+    unsure: int = 0
+    unreadable: int = 0
+    unlocatable: int = 0
+    moved: int = 0
+
+
+def measure(a2b: Tracker, row: dict[str, Any], known: float | None, tally: Tally) -> None:
+    """Measure one copy and file the answer under what it is: a tempo, or a reason not."""
+    audio = decode(row["locator"])
+    if audio is None:
+        tally.unreadable += 1
+        return
+    beats, _downbeats = a2b(audio, RATE)
+    grid = fit(np.asarray(beats))
+    if grid is None or not grid.confident():
+        tally.unsure += 1
+        return
+    bpm = octave(grid.bpm, known)
+    if bpm is None and known is not None:
+        # **Reported, never decided** (#403): a correction goes in as `manual`, by a person.
+        tally.disagree.append(
+            {
+                "known_bpm": known,
+                "measured_bpm": round(grid.bpm, 2),
+                "ratio": round(grid.bpm / known, 3),
+                "artist": row.get("artist", ""),
+                "title": row.get("title", ""),
+                "recording": row["recording"],
+            }
+        )
+        return
+    if bpm is not None:
+        tally.proposed.append(
+            json.dumps({"fact": "tempo", "recording": row["recording"], "bpm": round(bpm, 2), "basis": "inferred"})
+        )
+
+
 def propose(out: Path, *, everything: bool, device: str | None) -> None:
     """Measure each recording once, and propose the tempos it is sure of.
 
@@ -206,55 +264,46 @@ def propose(out: Path, *, everything: bool, device: str | None) -> None:
     """
     lib = open_library()
     a2b = tracker(device or best_device())
-    lines: list[str] = []
+    tally = Tally()
     seen: set[str] = set()
-    untempo: set[str] = set()
-    unlocatable = unreadable = unsure = moved = 0
     rows = [r for r in lib.query(every_copy=True) if r.get("recording")]
     for n, row in enumerate(rows, 1):
         recording, encoding, locator = row["recording"], row.get("encoding"), row.get("locator")
+        known = row.get("bpm")
         if recording in seen:
             continue
         if not encoding or not locator:
-            unlocatable += 1
-            continue
-        known = row.get("bpm")
-        if known is None and not everything:
-            untempo.add(recording)
-            continue
-        if lib.encoding_at(locator) != encoding:
-            moved += 1
-            continue
-        seen.add(recording)
-        audio = decode(locator)
-        if audio is None:
-            unreadable += 1
-            continue
-        beats, _downbeats = a2b(audio, RATE)
-        grid = fit(np.asarray(beats))
-        if grid is None or not grid.confident():
-            unsure += 1
-            continue
-        bpm = octave(grid.bpm, known)
-        lines.append(
-            json.dumps({"fact": "tempo", "recording": recording, "bpm": round(bpm, 2), "basis": "inferred"})
-        )
-        if len(seen) % 50 == 0:
-            print(f"  {len(seen)} measured, {len(lines)} sure, row {n}/{len(rows)}", flush=True)
+            tally.unlocatable += 1
+        elif known is None and not everything:
+            tally.untempo.add(recording)
+        elif lib.encoding_at(locator) != encoding:
+            tally.moved += 1
+        else:
+            seen.add(recording)
+            measure(a2b, row, known, tally)
+            if len(seen) % 50 == 0:
+                print(f"  {len(seen)} measured, {len(tally.proposed)} sure, row {n}/{len(rows)}", flush=True)
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    lib.propose(lines, out)
-    print(f"{len(lines)} tempo(s) -> {out}")
-    if unsure:
-        print(f"  {unsure} recording(s) measured without a steady grid, not proposed")
-    if unreadable:
-        print(f"  {unreadable} file(s) too short or unreadable, not proposed")
-    if untempo:
-        print(f"  {len(untempo)} recording(s) with no tempo yet, skipped (--all to include them)")
-    if unlocatable:
-        print(f"  {unlocatable} row(s) name no copy this device holds")
-    if moved:
-        print(f"  {moved} file(s) are not the bytes the library says live there. Run `gmuse shelf scan --write`.")
+    lib.propose(tally.proposed, out)
+    review = out.with_name("beats-disagree.tsv")
+    write_tsv(review, tally.disagree, DISAGREE_COLUMNS)
+    report(tally, out, review)
+
+
+def report(tally: Tally, out: Path, review: Path) -> None:
+    """One sentence per kind of outcome, so "not proposed" never hides why."""
+    print(f"{len(tally.proposed)} tempo(s) -> {out}")
+    for count, sentence in (
+        (len(tally.disagree), f"measured confidently and disagreeing with the library, not proposed -> {review}"),
+        (tally.unsure, "recording(s) measured without a steady grid, not proposed"),
+        (tally.unreadable, "file(s) too short or unreadable, not proposed"),
+        (len(tally.untempo), "recording(s) with no tempo yet, skipped (--all to include them)"),
+        (tally.unlocatable, "row(s) name no copy this device holds"),
+        (tally.moved, "file(s) are not the bytes the library says live there. Run `gmuse shelf scan --write`."),
+    ):
+        if count:
+            print(f"  {count} {sentence}")
     print(f"\nreview it, then: gmuse shelf apply {out}")
 
 
@@ -263,7 +312,7 @@ def register(app: typer.Typer) -> None:
 
     @app.command("propose")
     def propose_cmd(
-        everything: bool = typer.Option(False, "--all", help="every recording, not only those with a tempo"),  # noqa: FBT001
+        everything: bool = typer.Option(False, "--all", help="every recording, not only those with a tempo"),  # noqa: FBT001, FBT003
         device: str | None = typer.Option(None, help="torch device; the Apple GPU when there is one"),
         out: Path = typer.Option(None, help="where to write the proposals"),
     ) -> None:
