@@ -95,11 +95,11 @@ projection, and `p` and `dd` say so.
 
 Whether it is offered at all depends on **who authors the field**:
 
-| the rule is about                  | what `:add-view` does                                           |
-| ---------------------------------- | --------------------------------------------------------------- |
-| `genre`, `rating`, a crate         | writes it, and names it                                         |
-| `year`, `title`, `artist`, an mbid | refuses — these are read off the world, correct them on purpose |
-| `duration`, `bitrate`, a path      | refuses — there is nothing anybody asserts about these          |
+| the rule is about                         | what `:add-view` does                                           |
+| ----------------------------------------- | --------------------------------------------------------------- |
+| `genre`, `rating`, a crate                | writes it, and names it                                         |
+| `year`, `title`, `artist`, `bpm`, an mbid | refuses — these are read off the world, correct them on purpose |
+| `duration`, `bitrate`, a path             | refuses — there is nothing anybody asserts about these          |
 
 `year>=2015` translates perfectly well into "assert a year", which is exactly why it is refused: dropping a track into a
 list must never rewrite a release date.

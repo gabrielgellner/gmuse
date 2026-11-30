@@ -69,6 +69,9 @@ pub enum Field {
     ReleaseHeld,
     Duration,
     Bitrate,
+    /// **The tempo, from whoever ranks highest** — #138. A tag, an analyser or a person;
+    /// see `Fact::RecordingTempoAsserted`. Compared in hundredths, so `bpm>127.5` means what it says.
+    Bpm,
     /// **Where the spectrum actually stops** — a `quality` measurement, not a
     /// header. `bitrate` is what the file claims and this is what it turned
     /// out to be, so the two disagreeing is what "wants replacing" looks like.
@@ -128,6 +131,7 @@ impl Field {
             | Field::Year
             | Field::Duration
             | Field::Bitrate
+            | Field::Bpm
             | Field::Cutoff
             | Field::Cliff
             | Field::SampleRate
@@ -160,6 +164,7 @@ impl Field {
             "release_held" => Field::ReleaseHeld,
             "duration" => Field::Duration,
             "bitrate" => Field::Bitrate,
+            "bpm" => Field::Bpm,
             // **`cutoff_hz` is the name, and `cutoff` still answers** — #254.
             //
             // One quantity had two spellings: `Listed.cutoff_hz`, the `shelf query` JSON
@@ -242,7 +247,10 @@ impl Field {
             | Field::Disc
             | Field::Year
             | Field::Label
-            | Field::ReleaseType => Authorship::Correctable,
+            | Field::ReleaseType
+            // A tag or an analyser said it, and half-time is the classic way both are wrong
+            // (#138): a person correcting it outranks them, deliberately.
+            | Field::Bpm => Authorship::Correctable,
             // **Nothing to correct here**: it is counted, not claimed —
             // `Observed`, like a duration. The track and disc totals behind it
             // are what a person would fix.
@@ -277,6 +285,7 @@ impl Field {
             Field::ReleaseHeld => "release_held",
             Field::Duration => "duration",
             Field::Bitrate => "bitrate",
+            Field::Bpm => "bpm",
             Field::Cutoff => "cutoff_hz",
             Field::Cliff => "cliff_db",
             Field::Verdict => "verdict",
@@ -307,6 +316,7 @@ impl Field {
         "albumartist",
         "artist",
         "bitrate",
+        "bpm",
         "channels",
         "cliff_db",
         "cutoff_hz",
@@ -374,6 +384,7 @@ impl Field {
                 format!("{}:{:02}", secs / 60, secs % 60)
             }
             Field::Bitrate => r.bitrate?.to_string(),
+            Field::Bpm => r.bpm?.to_string(),
             Field::Cutoff => r.cutoff_hz?.to_string(),
             Field::Cliff => r.cliff_db?.to_string(),
             // Lowercase, so a filter reads as a person writes it — `verdict=suspect`,

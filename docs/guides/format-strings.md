@@ -11,6 +11,10 @@ Two lines are yours to write: the now-playing description in the status bar, and
     artist  albumartist  file_under  album  title  display_title
     genre   label        path        filename
     track   disc         year        duration   bitrate  samplerate  channels
+    bpm
+
+`bpm` is the tempo, written `128` or `127.5`, and a filter compares it to the hundredth: `bpm>127.5`. Where a tag, an
+analyser and you disagree, yours wins, then the analyser's, then the tag's. `!bpm?` finds what has none.
 
 `display_title` falls back to the file name, so it is never empty. `file_under` is what the tree files a track under —
 the album artist, or the artist, or "Unknown Artist".

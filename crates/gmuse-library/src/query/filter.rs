@@ -1208,6 +1208,7 @@ pub(crate) fn texts_of(f: Field, s: &Subject<'_>, env: &Env<'_>) -> Vec<String> 
         | Field::Disc
         | Field::Duration
         | Field::Bitrate
+        | Field::Bpm
         | Field::Cutoff
         | Field::Cliff
         | Field::SampleRate
@@ -1224,6 +1225,8 @@ pub(crate) fn number_of(f: Field, s: &Subject<'_>) -> Option<i64> {
         // Seconds, not the `3:41` the format language renders.
         Field::Duration => r.duration.as_secs() as i64,
         Field::Bitrate => i64::from(r.bitrate?),
+        // **Hundredths**, as the literal is parsed — see `Kind::Number` in the parser.
+        Field::Bpm => i64::from(r.bpm?.hundredths()),
         Field::Cutoff => i64::from(r.cutoff_hz?),
         Field::Cliff => i64::from(r.cliff_db?),
         Field::SampleRate => i64::from(r.sample_rate?),
@@ -1540,6 +1543,16 @@ impl Parser {
             // the type, so `genre=jazz` and `year>2020` both read plainly.
             Some(Token::Word(w)) => match kind {
                 Kind::Text => Value::Text(Glob::new(&w)),
+                // **A tempo is written as a tempo** — #138. `bpm>127.5` is how a person asks,
+                // and the row answers in hundredths, so the literal is read by the same
+                // parser a tag is and compared in the same unit.
+                Kind::Number if matches!(selector, Selector::Field(_, _, Field::Bpm)) => {
+                    Value::Number(i64::from(
+                        crate::model::spine::Bpm::parse(&w)
+                            .ok_or_else(|| FilterError::NotANumber(w.clone()))?
+                            .hundredths(),
+                    ))
+                }
                 Kind::Number => Value::Number(w.parse().map_err(|_| FilterError::NotANumber(w))?),
             },
             _ => return Err(FilterError::ExpectedOperator(name)),
