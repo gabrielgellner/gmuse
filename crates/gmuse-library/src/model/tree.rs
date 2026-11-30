@@ -120,6 +120,12 @@ fn values_of(
     // *tag* says — `!album?` has to stay meaningful — but a tree grouping by
     // album must group two pressings of one record together, which only the
     // release group can say. Same for who it files under.
+    // **A number is read as the template prints it** — #396. `texts_of` is the filter's text
+    // matcher and answers nothing for a numeric field, so `levels year,album` filed every
+    // row under the stand-in. One value or none: a number is never multi-valued.
+    if field.kind() == crate::query::format::Kind::Number {
+        return vec![field.value(&subject.row).unwrap_or_else(|| stand_in(field))];
+    }
     let held =
         crate::query::filter::texts_of(field, subject, &crate::query::filter::Env::default());
     if held.is_empty() {
@@ -142,6 +148,18 @@ fn values_of(
         }
     }
     out
+}
+
+/// **A numeric level sorts by its number** — #396, so `98` comes before `128`. `None` for a
+/// text level, and for a row with no number, which then sorts by its stand-in's text.
+fn numeric_key(
+    level: crate::shelf::Level,
+    subject: &crate::model::rows::Subject<'_>,
+) -> Option<SortKey> {
+    if level.field.kind() != crate::query::format::Kind::Number {
+        return None;
+    }
+    crate::query::filter::number_of(level.field, subject).map(SortKey::numeric)
 }
 
 /// Whether a field names an artist, and so has the moniker graph to climb.
@@ -248,15 +266,18 @@ impl Tree {
                 // sub-nodes of the same group would be a duplicate nobody
                 // asked for.
                 let inner = inner_values.first().cloned().unwrap_or_default();
-                let inner_key = sort_key(&inner, false);
+                let inner_key =
+                    numeric_key(levels.1, &subject).unwrap_or_else(|| sort_key(&inner, false));
 
                 // **Every value, at the outer level.** This is where the
                 // multi-valued case lives, and it is deliberate.
                 for value in values_of(l, levels.0, &subject, slot) {
-                    let key = sort_key(
-                        &value,
-                        smart_artist_sort && levels.0.field == Field::FileUnder,
-                    );
+                    let key = numeric_key(levels.0, &subject).unwrap_or_else(|| {
+                        sort_key(
+                            &value,
+                            smart_artist_sort && levels.0.field == Field::FileUnder,
+                        )
+                    });
                     outer_names.entry(key.clone()).or_insert(value);
                     by_outer
                         .entry(key)
@@ -1038,6 +1059,41 @@ mod tests {
             ["Adele", "Aphex Twin"],
             "one shelf for the act, and Adele untouched by a graph she is not in"
         );
+    }
+
+    /// **A numeric level groups by its number, in numeric order** — #396.
+    ///
+    /// `levels year,album` filed every row under the stand-in, because a level's headings
+    /// came from the filter's text matcher and a number has no text there. Tempos chosen so
+    /// the string order is wrong — `98` after `128` — and a row with none, which belongs
+    /// under the stand-in and after every number.
+    #[test]
+    fn a_numeric_level_groups_by_number_in_numeric_order() {
+        use crate::model::spine::Bpm;
+        let at = |bpm: Option<u32>, n: u16| Scanned {
+            album: Some(format!("Record {n}")),
+            bpm: bpm.map(Bpm::from_hundredths),
+            ..scanned(&format!("t{n}"), "Somebody", None, n)
+        };
+        let mut i = Instance::new(Id::derived(b"laptop"));
+        i.ingest(
+            100,
+            &[
+                at(Some(12_800), 1),
+                at(Some(9_800), 2),
+                at(Some(12_750), 3),
+                at(None, 4),
+            ],
+        );
+        let l = Librarian::from_catalogue(&i.catalogue());
+        let tree = Tree::grouped(
+            &l,
+            (Level::of(Field::Bpm), Level::of(Field::Album)),
+            false,
+            &everything(&l),
+        );
+        let headings: Vec<&str> = tree.artist_names.values().map(String::as_str).collect();
+        assert_eq!(headings, ["98", "127.5", "128", NOTHING_SAID]);
     }
 
     /// **Dated before undated, and the date is what decides.** An ordering

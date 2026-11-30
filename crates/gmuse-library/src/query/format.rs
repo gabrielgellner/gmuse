@@ -345,7 +345,7 @@ impl Field {
     /// the player's remaining reaches into the store were this one function.
     /// A `Listed` answers fourteen of them; the two it cannot are the two a
     /// row must never carry, and `Template::parse` refuses those outright.
-    fn value(self, r: &crate::model::rows::Listed<'_>) -> Option<String> {
+    pub(crate) fn value(self, r: &crate::model::rows::Listed<'_>) -> Option<String> {
         Some(match self {
             Field::Artist => r.artist?.to_string(),
             Field::AlbumArtist => r.album_artist?.to_string(),
