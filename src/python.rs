@@ -99,9 +99,11 @@ impl Library {
         // call (#261). A Python pass makes one query per process, so this is the same work in
         // a place that says so.
         let library = crate::model::seam::Librarian::from_catalogue(self.projection.catalogue());
+        let heard = crate::projection::heard::Heard::of(self.projection.catalogue());
         let rows = crate::query::rows(
             self.projection.catalogue(),
             &library,
+            &heard,
             self.device,
             crate::history::now_ms(),
             if unidentified {
