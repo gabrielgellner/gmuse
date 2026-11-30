@@ -1479,7 +1479,8 @@ phase inherits the ambiguity this revision was written to remove.
    files behind it disagree until the next scan. Whether the engine watches the music tree, or the ingestion passes end
    by calling `library.scan`, is undecided — the second is simpler and fits `ingestion-flow.md`'s ordering.
 5. **Output routing:** handling the cue bus on a separate device versus a channel pair, and clock drift between two
-   devices.
+   devices. **Answered for one device** in [`decks.md`](decks.md) §2: combined, split or separate routing over one
+   interface, with the recorder tapping the program bus only. A cue bus on a second device stays open.
 6. **Takeover without touch sensing:** the inactivity timeout used for `Touch` mode.
 7. **OSC:** whether to add it at all, and its ring and authentication story if exposed beyond localhost (which is
    currently a non-goal).

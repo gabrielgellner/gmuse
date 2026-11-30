@@ -45,6 +45,12 @@ playback mode is a rule the librarian answers, not state the engine holds.** The
 the engine holds a window of two or three `(token, path)` pairs and no ordering policy, so there is no `repeat` message
 and nothing for a UI to read from the engine. `deck.loop` is a different feature, not the same one at its extremes.
 
+[`docs/design/decks.md`](docs/design/decks.md) is a **proposal, not built**: what a deck is, and how DJ mode fits beside
+the player. Read it before touching the mixer, routing, rate or anything with a deck in it. Its two settled rules: **the
+recorder taps the program bus and nothing else**, so a laptop with one stereo out can cue over its speakers and still
+record clean; and **a track's tempo is precise while a deck's target can be a whole number**, with sync done by the beat
+grid rather than by stored BPM.
+
 [`docs/design/access-layers.md`](docs/design/access-layers.md) is a **proposal, partly built**: which layer inside the
 librarian may talk to which — the log, the projection, the query, the adapters. Read it before adding anything to a read
 path. The rule it turns on is that **a read never touches the filesystem and never folds the log**.

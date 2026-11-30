@@ -250,6 +250,13 @@ INTERACTION = [
                 split=True,
             ),
             Doc(
+                file="decks.md",
+                title="What a deck is",
+                standing="**Proposal, not built** (#399). Decks, the mixer, routing on one stereo out "
+                "or four, and tempo as a precise fact played at a chosen target.",
+                split=True,
+            ),
+            Doc(
                 file="view-model.md",
                 title="What a view is",
                 standing="**A review of a proposal.** Mostly a record of decisions already made: "
