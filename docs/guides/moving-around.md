@@ -203,6 +203,11 @@ spot, `P` listens to it, and nothing moves.
 `:speed 0` puts it back as cut. It holds across tracks the way a pitch fader does, up to ±16%, and the playhead keeps
 counting the track's own time, so a seek or a resume still lands where you mean. No key is bound to it yet.
 
+`:tempo 128` brings every track to 128 BPM, each at its own speed: a track measured at 125.00 plays 2.4% fast and one at
+130 a little slow. Half and double time count as the same tempo, so a 64 BPM track plays as cut. A track the target
+cannot reach within ±16%, or with no tempo known, plays as cut too rather than at the edge of the range. `:tempo off`
+puts them all back, and moving the speed by hand with `:speed` ends the target, because the last thing you said wins.
+
 **Whether holding works depends on your terminal.** Reporting a key _release_ needs the kitty keyboard protocol — kitty,
 WezTerm, Ghostty and foot have it; macOS Terminal.app does not. Where it is missing the same key latches instead: press
 to start the preview, press again to snap back. The status line says which you got, `[preview]` or `[preview latched]`,

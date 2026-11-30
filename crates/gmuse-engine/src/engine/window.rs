@@ -56,6 +56,8 @@ pub struct Cue {
     pub track_peak: Option<f32>,
     pub album_db: Option<f32>,
     pub album_peak: Option<f32>,
+    /// The track's tempo, for a tempo target (#407).
+    pub tempo: Option<f64>,
 }
 
 /// How short the window may get before it is worth asking for more.

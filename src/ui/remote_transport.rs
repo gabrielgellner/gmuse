@@ -431,6 +431,15 @@ impl Transport for Remote {
         self.line(&format!("speed {}", (speed - 1.0) * 100.0));
     }
 
+    /// The engine owns the queue, so it brings each track to the target (#407).
+    fn set_tempo(&self, target: Option<f64>) -> bool {
+        self.line(&match target {
+            Some(t) => format!("tempo {t}"),
+            None => "tempo off".to_string(),
+        });
+        true
+    }
+
     fn seek(&self, to: SeekTo) {
         let to = match to {
             SeekTo::Absolute(d) => gmuse_proto::request::Seek::Absolute(d.as_secs_f64()),

@@ -1298,6 +1298,9 @@ pub struct Cued {
     pub track_peak: Option<f32>,
     pub album_db: Option<f32>,
     pub album_peak: Option<f32>,
+    /// **The track's tempo, in beats per minute**, for a tempo target to match (#407). The
+    /// library's answer: a person over an analyser over a tag.
+    pub tempo: Option<f64>,
 }
 
 /// One entry, for a surface that draws the programme rather than plays it.

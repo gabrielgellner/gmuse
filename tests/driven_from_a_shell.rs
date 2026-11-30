@@ -3281,6 +3281,7 @@ fn an_attached_view_learns_what_is_playing_from_the_event_stream() {
                 source: gmuse::audio::TrackSource {
                     path: std::path::PathBuf::from("/nonexistent/not-the-copy-that-plays.wav"),
                     gain: 1.0,
+                    speed: None,
                 },
             }),
             gmuse::ui::transport::Accepted::Yes,
@@ -3388,6 +3389,7 @@ fn up_next_does_not_begin_with_the_track_that_is_playing() {
         source: gmuse::audio::TrackSource {
             path: std::path::PathBuf::from("/nonexistent/ignored-over-the-wire.wav"),
             gain: 1.0,
+            speed: None,
         },
     });
     assert_eq!(accepted, gmuse::ui::transport::Accepted::Yes);
@@ -3544,6 +3546,7 @@ fn an_attached_view_refuses_to_load_what_the_library_cannot_name() {
         source: gmuse::audio::TrackSource {
             path: std::path::PathBuf::from("/tmp/a-file-nobody-imported.wav"),
             gain: 1.0,
+            speed: None,
         },
     });
     assert_eq!(
@@ -6055,6 +6058,7 @@ fn a_play_from_a_playlist_programmes_the_playlist() {
             source: gmuse::audio::TrackSource {
                 path: std::path::PathBuf::from("/nonexistent/ignored-over-the-wire.wav"),
                 gain: 1.0,
+                speed: None,
             },
         }),
         gmuse::ui::transport::Accepted::Yes,

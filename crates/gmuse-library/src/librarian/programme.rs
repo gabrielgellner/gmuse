@@ -450,6 +450,11 @@ fn cues_for(
                 track_peak: loudness.and_then(|l| l.track_peak),
                 album_db: loudness.and_then(|l| l.album_db),
                 album_peak: loudness.and_then(|l| l.album_peak),
+                // The library's tempo for the recording, for a tempo target (#407).
+                tempo: library
+                    .describe(entry.row)
+                    .and_then(|l| l.bpm)
+                    .map(|b| f64::from(b.hundredths()) / 100.0),
             })
         })
         .collect()

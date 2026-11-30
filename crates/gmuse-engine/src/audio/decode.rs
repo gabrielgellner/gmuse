@@ -65,6 +65,10 @@ struct Track {
     /// as frames are produced, so it travels with the audio rather than being
     /// applied at the output, where a gapless join would put it a second early.
     gain: f32,
+    /// **How fast this track plays** — #407. Its own, because under a tempo target two
+    /// tracks either side of a join play at different speeds, and a seek back into the
+    /// outgoing one must find it at its own.
+    speed: f64,
     resampler: Option<Resampler>,
     /// Device frames pushed into the ring since the last flush.
     pushed_frames: u64,
@@ -130,7 +134,7 @@ pub(super) fn run(
     // `Loaded` events held back until the playhead reaches the join they
     // describe. More than one can be outstanding only for a track shorter
     // than the ring is deep, which is why this is a queue and not an Option.
-    let mut boundaries: std::collections::VecDeque<(u64, PlayerEvent)> =
+    let mut boundaries: std::collections::VecDeque<(u64, f64, PlayerEvent)> =
         std::collections::VecDeque::new();
     // **The track the listener is still hearing, once the next is spliced on** — #388.
     //
@@ -195,7 +199,10 @@ pub(super) fn run(
                     next_answer = None;
                     asked = None;
                     shared.draining.store(false, Ordering::Release);
-                    flush(&shared, 0);
+                    // **At the speed the source asks for, or the player's** — #407. A tempo
+                    // target sends each track's own; nothing sent means the pitch fader.
+                    let at = source.speed.unwrap_or(speed);
+                    flush_at(&shared, 0, at);
                     match open(
                         &source.path,
                         &codecs,
@@ -203,7 +210,7 @@ pub(super) fn run(
                         device_channels,
                         quality,
                         source.gain,
-                        speed,
+                        at,
                     ) {
                         Ok(t) => {
                             let duration = track_duration(&t);
@@ -345,6 +352,7 @@ pub(super) fn run(
                         shared.set_segment(super::Segment { speed, ..at });
                         continue;
                     };
+                    t.speed = speed;
                     match Resampler::for_track(
                         t.source_rate,
                         device_rate,
@@ -451,7 +459,7 @@ pub(super) fn run(
                         device_channels,
                         quality,
                         source.gain,
-                        speed,
+                        source.speed.unwrap_or(speed),
                     ) {
                         Ok(mut nt) => {
                             // Carry the resampler when the ratio is unchanged.
@@ -460,7 +468,12 @@ pub(super) fn run(
                             // spliced into the join — the very gap M7 removes.
                             // Fed continuously instead, the filter resamples
                             // the two tracks as the single signal they are.
-                            if nt.source_rate == t.source_rate && nt.channels == t.channels {
+                            // **And the speed** (#407): a filter built for one ratio
+                            // cannot play the next track at another.
+                            if nt.source_rate == t.source_rate
+                                && nt.channels == t.channels
+                                && nt.speed == t.speed
+                            {
                                 nt.resampler = t.resampler.take();
                             } else if let Some(r) = t.resampler.as_mut() {
                                 // Different ratio, so the filter cannot carry.
@@ -484,6 +497,7 @@ pub(super) fn run(
                             nt.base_frames = boundary;
                             boundaries.push_back((
                                 boundary,
+                                nt.speed,
                                 PlayerEvent::Loaded {
                                     path: source.path,
                                     duration: track_duration(&nt),
@@ -586,25 +600,25 @@ pub(super) fn run(
 ///
 /// Says whether any join was crossed, because the track before it is no longer heard.
 fn publish_crossed(
-    boundaries: &mut std::collections::VecDeque<(u64, PlayerEvent)>,
+    boundaries: &mut std::collections::VecDeque<(u64, f64, PlayerEvent)>,
     shared: &Shared,
     events: &Sender<PlayerEvent>,
 ) -> bool {
     let mut crossed = false;
-    while let Some(&(at, _)) = boundaries.front() {
+    while let Some(&(at, speed, _)) = boundaries.front() {
         if shared.position_frames.load(Ordering::Relaxed) < at {
             break;
         }
         crossed = true;
         // Before the event, so a position read prompted by it is already
         // relative to the track the event names.
-        let speed = shared.segment().speed;
+        // **The speed of the track being joined** — #407: under a tempo target it is its own.
         shared.set_segment(super::Segment {
             device: at,
             track: 0,
             speed,
         });
-        let (_, event) = boundaries.pop_front().expect("front was just checked");
+        let (_, _, event) = boundaries.pop_front().expect("front was just checked");
         let _ = events.try_send(event);
     }
     crossed
@@ -623,7 +637,7 @@ fn publish_crossed(
 fn rejoin(
     track: &mut Option<Track>,
     outgoing: &mut Option<Track>,
-    boundaries: &mut std::collections::VecDeque<(u64, PlayerEvent)>,
+    boundaries: &mut std::collections::VecDeque<(u64, f64, PlayerEvent)>,
     events: &Sender<PlayerEvent>,
 ) -> bool {
     if boundaries.len() != 1 {
@@ -651,10 +665,10 @@ fn rejoin(
 /// the caller is about to seek or stop *that* track, so it has to be told the
 /// track changed even though the join was never played.
 fn publish_all(
-    boundaries: &mut std::collections::VecDeque<(u64, PlayerEvent)>,
+    boundaries: &mut std::collections::VecDeque<(u64, f64, PlayerEvent)>,
     events: &Sender<PlayerEvent>,
 ) {
-    for (_, event) in boundaries.drain(..) {
+    for (_, _, event) in boundaries.drain(..) {
         let _ = events.try_send(event);
     }
 }
@@ -967,6 +981,7 @@ fn open(
         source_rate,
         channels,
         gain,
+        speed,
         resampler,
         pushed_frames: 0,
         base_frames: 0,
@@ -1452,7 +1467,7 @@ mod tests {
         spliced.resampler = heard.resampler.take();
         let mut track = Some(spliced);
         let mut outgoing = Some(heard);
-        let mut boundaries = std::collections::VecDeque::from([(0u64, PlayerEvent::NeedNext)]);
+        let mut boundaries = std::collections::VecDeque::from([(0u64, 1.0, PlayerEvent::NeedNext)]);
         let (tx, rx) = crossbeam_channel::unbounded();
 
         assert!(
@@ -1816,8 +1831,16 @@ mod tests {
 
         // A at unity, B at exactly half.
         let sources = vec![
-            TrackSource { path: a, gain: 1.0 },
-            TrackSource { path: b, gain: 0.5 },
+            TrackSource {
+                path: a,
+                gain: 1.0,
+                speed: None,
+            },
+            TrackSource {
+                path: b,
+                gain: 0.5,
+                speed: None,
+            },
         ];
         let (got, _) = play_sources(&sources, rate, channels, Quality::Balanced);
 
@@ -1853,8 +1876,16 @@ mod tests {
         write_seeded_wav(&b, 20_000, channels as u16, rate, 2);
 
         let sources = vec![
-            TrackSource { path: a, gain: 1.0 },
-            TrackSource { path: b, gain: 0.5 },
+            TrackSource {
+                path: a,
+                gain: 1.0,
+                speed: None,
+            },
+            TrackSource {
+                path: b,
+                gain: 0.5,
+                speed: None,
+            },
         ];
         let (_, events) = play_sources(&sources, rate, channels, Quality::Balanced);
 
