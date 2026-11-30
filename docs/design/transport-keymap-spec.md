@@ -313,7 +313,7 @@ The bottom row, after play/pause collapsed into one verb and stop was absorbed i
 
 | Key | Finger | Player mode     | Deck mode        | Abstract meaning             |
 | --- | ------ | --------------- | ---------------- | ---------------------------- |
-| `z` | pinky  | previous track  | beatjump back    | backward, in the mode's unit |
+| `z` | pinky  | restart / prev  | beatjump back    | backward, in the mode's unit |
 | `x` | ring   | play/pause      | play/pause       | toggle run state             |
 | `c` | middle | return to start | cue              | return to reference point    |
 | `v` | index  | next track      | beatjump forward | forward, in the mode's unit  |
@@ -328,9 +328,13 @@ mistake.
 `b` stays unbound. If anything claims it, eject/unload is the candidate, since that is what actually replaced stop in DJ
 terms.
 
-**D-18. Counts prefix commands and are interpreted in the mode's unit.** `3z` = back three tracks in player mode; `8z` =
-back eight beats in deck mode. The count is parsed by the keymap layer and lands in `BeatOffset` / track delta, not in
-the `Command` enum as a raw string.
+In player mode `z` restarts the track when more than `prev_restarts_after` (3 s) of it has played, and goes back a track
+only near its start (#391). A second press therefore goes back a track.
+
+**D-18. Counts prefix commands and are interpreted in the mode's unit.** `3z` = back three steps in player mode, where a
+restart is one of them, so mid-track that is the top of this track and then two back; `8z` = back eight beats in deck
+mode. The count is parsed by the keymap layer and lands in `BeatOffset` / track delta, not in the `Command` enum as a
+raw string.
 
 **D-19. Load is not a bare bottom-row key in deck mode.** Both Serato (`alt+W`/`alt+Q`) and rekordbox (`alt/option+W`)
 put load-next/previous behind a modifier while leaving play and cue bare. Loading clobbers a deck that may be live; it

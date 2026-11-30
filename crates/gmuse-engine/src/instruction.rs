@@ -76,6 +76,9 @@ pub enum Instruction {
     /// What a departed output does to playback — #318. The engine's, because the
     /// engine holds the stream that is rerouted.
     OnDeviceGone(crate::audio::OnDeviceGone),
+    /// How far into a track `prev` restarts it rather than going back — #391. The
+    /// engine's, because the engine holds the playhead it is measured against.
+    PrevRestartsAfter(std::time::Duration),
     /// Reconcile the roots the engine was started with.
     Rescan,
 }

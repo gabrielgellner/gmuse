@@ -913,7 +913,7 @@ fn setting_value(key: SettingKey, text: &str) -> Result<SettingValue, ParseError
             crate::audio::OnDeviceGone::parse(text)
                 .ok_or_else(|| ParseError::Bad(text.into(), "pause or continue"))?,
         ),
-        SettingKey::WhichKeyDelay => SettingValue::Millis(
+        SettingKey::WhichKeyDelay | SettingKey::PrevRestartsAfter => SettingValue::Millis(
             text.parse::<u16>()
                 .map_err(|_| ParseError::Bad(text.into(), "milliseconds"))?,
         ),

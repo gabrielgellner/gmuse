@@ -611,6 +611,13 @@ pub struct Ui {
     /// How long a prefix must be held before its popup is drawn. Zero shows it
     /// on the next frame, which is what this did before it was configurable.
     pub which_key_delay: Duration,
+    /// **How far in `prev` restarts rather than going back** — #391. Read here only when the
+    /// player is in this process; an attached engine was sent the setting and decides itself.
+    pub prev_restarts_after: Duration,
+    /// When `prev` last restarted a track in this process — the engine's `Held::restarted`,
+    /// for the same reason: a seek lands on the decoder thread, so the position reads stale
+    /// for a moment after one.
+    prev_restarted: Option<Instant>,
     pub count: Option<usize>,
     /// The view before the current one, for `g<Tab>`.
     /// Show a relative-distance gutter beside list rows.
@@ -1012,6 +1019,8 @@ impl Ui {
             help_scroll: 0,
             help_view: std::cell::Cell::new((0, 0)),
             which_key_delay: Duration::from_millis(DEFAULT_WHICH_KEY_DELAY_MS),
+            prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
+            prev_restarted: None,
             count: None,
             relative_numbers: false,
             pending_next: None,
@@ -1121,10 +1130,16 @@ impl Ui {
                 .into_iter()
                 .map(|(ctx, key, _)| (ctx, key))
                 .collect(),
-            numbers: vec![(
-                SettingKey::WhichKeyDelay,
-                self.which_key_delay.as_millis().to_string(),
-            )],
+            numbers: vec![
+                (
+                    SettingKey::WhichKeyDelay,
+                    self.which_key_delay.as_millis().to_string(),
+                ),
+                (
+                    SettingKey::PrevRestartsAfter,
+                    self.prev_restarts_after.as_millis().to_string(),
+                ),
+            ],
         }
     }
 
@@ -2312,7 +2327,42 @@ fn advance(ui: &mut Ui, ctx: &Context<'_>, forward: bool) {
     {
         return;
     }
+    advance_here(ui, ctx, forward);
+}
 
+/// **One press of `prev`: from the top past a few seconds, else the track before** — #391.
+///
+/// An attached engine decides for itself, against its own playhead (`audio::backed`), so
+/// this sends the press and stops. Only a player in this process is decided here.
+///
+/// **The position is capped by the time since the last restart**, as the engine's is: `3z`
+/// is three presses inside one frame, before the first seek has landed, and the stale
+/// position would restart three times. Never cleared, because it does not need to be — a
+/// track loaded since has played for no longer than the restart is old.
+fn back(ui: &mut Ui, ctx: &Context<'_>) {
+    let Some(player) = ctx.player else {
+        advance_here(ui, ctx, false);
+        return;
+    };
+    if player.skip(false) {
+        return;
+    }
+    let loaded = ui.playback.current.is_some() && player.state() != crate::audio::State::Stopped;
+    let heard = match ui.prev_restarted {
+        Some(at) => player.position().min(at.elapsed()),
+        None => player.position(),
+    };
+    match crate::audio::backed(loaded, heard, ui.prev_restarts_after) {
+        crate::audio::Backing::Restart => {
+            player.seek(crate::audio::SeekTo::Absolute(Duration::ZERO));
+            ui.prev_restarted = Some(Instant::now());
+        }
+        crate::audio::Backing::Previous => advance_here(ui, ctx, false),
+    }
+}
+
+/// Step through the pool here, because no engine owns it.
+fn advance_here(ui: &mut Ui, ctx: &Context<'_>, forward: bool) {
     // **Step past what cannot be played** — #155. The library holds rows for
     // tracks it has no file of, so a pool laid over an album is now allowed to
     // contain gaps; stopping dead at one is exactly the "a view that silently
@@ -3889,9 +3939,11 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 advance(ui, ctx, true);
             }
         }
+        // **The first press may restart instead** — #391. Each press is one step, so `3z`
+        // from mid-track restarts and then goes back two, as three presses would.
         Command::Prev => {
             for _ in 0..n {
-                advance(ui, ctx, false);
+                back(ui, ctx);
             }
         }
         Command::Seek(spec) => {
@@ -3948,6 +4000,10 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 }
                 SettingKey::OnDeviceGone => {
                     ui.notify("on_device_gone needs :set, pause or continue");
+                    return;
+                }
+                SettingKey::PrevRestartsAfter => {
+                    ui.notify("prev_restarts_after needs :set, it is a number");
                     return;
                 }
             };
@@ -6322,6 +6378,11 @@ fn apply_setting(ui: &mut Ui, ctx: &Context<'_>, key: SettingKey, value: Setting
         (SettingKey::RelativeNumbers, SettingValue::Bool(v)) => ui.relative_numbers = v,
         (SettingKey::WhichKeyDelay, SettingValue::Millis(ms)) => {
             ui.which_key_delay = Duration::from_millis(ms as u64);
+        }
+        // **Kept here for a player in this process**; an attached engine was sent the line
+        // above and decides `prev` itself.
+        (SettingKey::PrevRestartsAfter, SettingValue::Millis(ms)) => {
+            ui.prev_restarts_after = Duration::from_millis(ms as u64);
         }
         (SettingKey::SmartArtistSort, SettingValue::Bool(v)) => {
             ui.smart_artist_sort = v;
@@ -20886,6 +20947,88 @@ mod tests {
         fn last_short_frames(&self) -> u32 {
             0
         }
+    }
+
+    /// **A transport whose playhead never moves**, so a seek that has not landed yet is the
+    /// only kind there is — #391. `3z` is three presses inside one frame, and this is that
+    /// frame held still.
+    struct Stuck {
+        at: Duration,
+        asked: std::sync::Mutex<Vec<&'static str>>,
+    }
+
+    impl transport::Transport for Stuck {
+        fn state(&self) -> crate::audio::State {
+            crate::audio::State::Playing
+        }
+        fn position(&self) -> Duration {
+            self.at
+        }
+        fn play(&self) {}
+        fn pause(&self) {}
+        fn toggle(&self) {}
+        fn cue(&self) {}
+        fn cue_preview(&self) {}
+        fn load(&self, _what: transport::Loading) -> transport::Accepted {
+            self.asked.lock().expect("asked").push("load");
+            transport::Accepted::Yes
+        }
+        fn seek(&self, _to: crate::audio::SeekTo) {
+            self.asked.lock().expect("asked").push("seek");
+        }
+        fn volume(&self) -> f32 {
+            1.0
+        }
+        fn set_volume(&self, _position: f32) {}
+        fn underruns(&self) -> u32 {
+            0
+        }
+        fn last_short_frames(&self) -> u32 {
+            0
+        }
+    }
+
+    /// **`2z` mid-track restarts once and goes back one, in process** — #391.
+    ///
+    /// The restart is one of the steps, as two presses would make it. Asked against a
+    /// playhead that never moves, because that is the case the restart mark exists for: the
+    /// stale position would otherwise restart twice. The same count from the top of the track
+    /// is the instrument — two loads, so the pool had room to go back into and the restart is
+    /// the only thing that differs.
+    #[test]
+    fn a_counted_prev_restarts_once_then_goes_back_in_process() {
+        let store = fixture();
+        let two_back = |at: Duration| {
+            let stuck = Stuck {
+                at,
+                asked: Default::default(),
+            };
+            let ctx = Context {
+                library: lib_of(&store),
+                player: Some(&stuck),
+                gapless: None,
+            };
+            let mut ui = ui_of(&store, true);
+            // **From the end of the pool**, which is where `prev` with nothing playing goes,
+            // so there is room behind it. Not counted: `loaded` is false, so it never asks
+            // about the position.
+            execute(&mut ui, &ctx, Command::Prev);
+            assert!(ui.playback.current.is_some(), "nothing to go back from");
+            stuck.asked.lock().expect("asked").clear();
+            execute_counted(&mut ui, &ctx, Command::Prev, Some(2));
+            stuck.asked.into_inner().expect("asked")
+        };
+
+        assert_eq!(
+            two_back(Duration::ZERO),
+            ["load", "load"],
+            "from the top, two presses are two tracks back"
+        );
+        assert_eq!(
+            two_back(Duration::from_secs(90)),
+            ["seek", "load"],
+            "mid-track, the first press is a restart and only the first"
+        );
     }
 
     /// **A release reaches a momentary binding and nothing else** — #228.

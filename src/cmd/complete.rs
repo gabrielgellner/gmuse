@@ -152,6 +152,7 @@ fn candidates_for(head: &str, _word: &str, world: &World) -> Vec<String> {
                     SettingKey::ResampleQuality
                         | SettingKey::WhichKeyDelay
                         | SettingKey::OnDeviceGone
+                        | SettingKey::PrevRestartsAfter
                 )
             })
             .map(|k| k.name().to_string())
@@ -221,7 +222,7 @@ fn setting_values(key: SettingKey, world: &World) -> Vec<String> {
             .iter()
             .map(|v| v.label().to_string())
             .collect(),
-        SettingKey::WhichKeyDelay => world
+        SettingKey::WhichKeyDelay | SettingKey::PrevRestartsAfter => world
             .numbers
             .iter()
             .find(|(k, _)| *k == key)

@@ -113,6 +113,40 @@ pub fn cued(state: State, loaded: bool) -> Cueing {
     }
 }
 
+/// **What one press of prev does** — #391.
+///
+/// What nearly every player does: past a few seconds into a track, back means "from the
+/// top"; near its start, it means the track before. A second press therefore goes back a
+/// track with no mechanism of its own, because the first left the playhead at zero.
+///
+/// **Resolved where the playhead is**, for the reason [`cued`] is: a sender deciding "am I
+/// past three seconds?" reads a snapshot that may already be wrong — and the media keys are
+/// a sender in another process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backing {
+    /// Back to the top of this track, keeping the run state: paused stays paused, which
+    /// is what keeps this apart from cue.
+    Restart,
+    /// The track before this one.
+    Previous,
+}
+
+/// How long `prev_restarts_after` is when nothing set it: Apple Music's and Spotify's three
+/// seconds, which is what a hand already expects.
+pub const PREV_RESTARTS_AFTER: Duration = Duration::from_secs(3);
+
+/// The rule, as a function of what decides it. See [`Backing`].
+///
+/// `heard` is how far into the track the playhead is. A threshold of zero is cmus's `prev`,
+/// which always goes back a track. Nothing loaded has no top to go back to.
+pub fn backed(loaded: bool, heard: Duration, restarts_after: Duration) -> Backing {
+    if loaded && !restarts_after.is_zero() && heard >= restarts_after {
+        Backing::Restart
+    } else {
+        Backing::Previous
+    }
+}
+
 /// **What a transport verb does to the run state** — #225, D-7 and D-8.
 ///
 /// A pure function of the three things that decide it, so idempotence is testable without a
@@ -881,6 +915,37 @@ fn cue_returns_while_running_and_marks_while_not() {
     assert_eq!(cued(State::Stopped, true), Cueing::MarkHere);
 }
 
+/// **Past the threshold prev restarts; under it, it goes back** — #391.
+///
+/// Either side of the line and on it, because `>=` against `>` is the off-by-one a
+/// threshold invites, and a person at exactly three seconds has heard three seconds.
+#[test]
+fn prev_restarts_past_the_threshold_and_goes_back_under_it() {
+    let three = PREV_RESTARTS_AFTER;
+    let ms = Duration::from_millis;
+    assert_eq!(backed(true, ms(2_999), three), Backing::Previous);
+    assert_eq!(backed(true, ms(3_000), three), Backing::Restart);
+    assert_eq!(backed(true, ms(90_000), three), Backing::Restart);
+    assert_eq!(backed(true, Duration::ZERO, three), Backing::Previous);
+}
+
+/// **Nothing loaded, or a threshold of zero, always goes back** — #391.
+///
+/// Zero is the setting that asks for cmus's `prev`; unloaded has no top to return to. Each
+/// is asked at a position that *would* restart, so the case is decided by the thing named
+/// rather than by the position.
+#[test]
+fn prev_goes_back_with_nothing_loaded_or_a_zero_threshold() {
+    let deep = Duration::from_secs(90);
+    assert_eq!(
+        backed(true, deep, PREV_RESTARTS_AFTER),
+        Backing::Restart,
+        "the position used below would not restart anyway, so it decides nothing"
+    );
+    assert_eq!(backed(false, deep, PREV_RESTARTS_AFTER), Backing::Previous);
+    assert_eq!(backed(true, deep, Duration::ZERO), Backing::Previous);
+}
+
 /// **With nothing loaded, cue does nothing at all** — #229.
 ///
 /// There is no playhead to mark and nowhere to return to. Checked over
@@ -916,7 +981,7 @@ fn cue_from_paused_is_the_same_answer_twice() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// **Play and Pause are idempotent, from every state** — #225, acceptance criterion 3.
     ///
     /// Over every initial state and both load conditions, because the argument for carrying
@@ -989,11 +1054,13 @@ mod tests {
 
     use super::*;
 
-    /// A real WAV, so there is audio to decode rather than a stub to mock.
-    fn wav(path: &std::path::Path, frames: usize) {
+    /// A real WAV, so there is audio to decode rather than a stub to mock. Shared with the
+    /// control thread's tests, which need a track to play.
+    pub(crate) fn wav(path: &std::path::Path, frames: usize) {
         use std::io::Write;
         let bytes = 4 * frames;
-        let mut f = std::fs::File::create(path).unwrap();
+        // Buffered, or a track of any length takes seconds to write a sample at a time.
+        let mut f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
         f.write_all(b"RIFF").unwrap();
         f.write_all(&((36 + bytes) as u32).to_le_bytes()).unwrap();
         f.write_all(b"WAVEfmt ").unwrap();
@@ -1011,6 +1078,7 @@ mod tests {
             f.write_all(&v.to_le_bytes()).unwrap();
             f.write_all(&v.to_le_bytes()).unwrap();
         }
+        f.flush().unwrap();
     }
 
     /// **Underruns are zero across a playback run** — the standing measurement
