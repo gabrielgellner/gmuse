@@ -124,6 +124,14 @@ fn values_of(
     // matcher and answers nothing for a numeric field, so `levels year,album` filed every
     // row under the stand-in. One value or none: a number is never multi-valued.
     if field.kind() == crate::query::format::Kind::Number {
+        // **Banded when the level gives a width** — `bpm@4`, `year@10`.
+        if let Some(width) = level.at {
+            return vec![
+                crate::query::filter::number_of(field, subject)
+                    .map(|n| band(field, n, width).1)
+                    .unwrap_or_else(|| stand_in(field)),
+            ];
+        }
         return vec![field.value(&subject.row).unwrap_or_else(|| stand_in(field))];
     }
     let held =
@@ -159,7 +167,31 @@ fn numeric_key(
     if level.field.kind() != crate::query::format::Kind::Number {
         return None;
     }
-    crate::query::filter::number_of(level.field, subject).map(SortKey::numeric)
+    let n = crate::query::filter::number_of(level.field, subject)?;
+    Some(SortKey::numeric(match level.at {
+        Some(width) => band(level.field, n, width).0,
+        None => n,
+    }))
+}
+
+/// **A number's band: its lower bound, and the heading that names it** — #138.
+///
+/// Counted in the unit a person writes the field in, so `bpm@4` is four beats per minute
+/// and not four hundredths: `bpm` answers in hundredths and is brought back to whole beats
+/// first. A band of one is the whole number alone (`128`); wider, a range (`124–127`).
+fn band(field: Field, n: i64, width: u8) -> (i64, String) {
+    let whole = match field {
+        Field::Bpm => n.div_euclid(100),
+        _ => n,
+    };
+    let width = i64::from(width.max(1));
+    let lower = whole.div_euclid(width) * width;
+    let heading = if width == 1 {
+        lower.to_string()
+    } else {
+        format!("{lower}–{}", lower + width - 1)
+    };
+    (lower, heading)
 }
 
 /// Whether a field names an artist, and so has the moniker graph to climb.
@@ -1094,6 +1126,47 @@ mod tests {
         );
         let headings: Vec<&str> = tree.artist_names.values().map(String::as_str).collect();
         assert_eq!(headings, ["98", "127.5", "128", NOTHING_SAID]);
+    }
+
+    /// **`bpm@4` bands tempos in whole beats, in order** — #138.
+    ///
+    /// 127.5 and 124 share `124–127`, so the band is counted in beats and not hundredths
+    /// (in hundredths, 127.5 would be a band of its own); 98 sorts before both, and a row
+    /// with no tempo is the stand-in, last.
+    #[test]
+    fn a_tempo_band_groups_in_whole_beats_in_order() {
+        use crate::model::spine::Bpm;
+        let at = |bpm: Option<u32>, n: u16| Scanned {
+            album: Some(format!("Record {n}")),
+            bpm: bpm.map(Bpm::from_hundredths),
+            ..scanned(&format!("t{n}"), "Somebody", None, n)
+        };
+        let mut i = Instance::new(Id::derived(b"laptop"));
+        i.ingest(
+            100,
+            &[
+                at(Some(12_800), 1),
+                at(Some(9_800), 2),
+                at(Some(12_750), 3),
+                at(Some(12_400), 4),
+                at(None, 5),
+            ],
+        );
+        let l = Librarian::from_catalogue(&i.catalogue());
+        let tree = Tree::grouped(
+            &l,
+            (
+                crate::shelf::Level {
+                    field: Field::Bpm,
+                    at: Some(4),
+                },
+                Level::of(Field::Album),
+            ),
+            false,
+            &everything(&l),
+        );
+        let headings: Vec<&str> = tree.artist_names.values().map(String::as_str).collect();
+        assert_eq!(headings, ["96–99", "124–127", "128–131", NOTHING_SAID]);
     }
 
     /// **Dated before undated, and the date is what decides.** An ordering
