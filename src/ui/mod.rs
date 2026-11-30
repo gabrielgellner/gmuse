@@ -618,6 +618,9 @@ pub struct Ui {
     /// for the same reason: a seek lands on the decoder thread, so the position reads stale
     /// for a moment after one.
     prev_restarted: Option<Instant>,
+    /// **The tempo every track is brought to, in process** — #407. An attached engine
+    /// holds its own; this is for a player in this process, where the view decides.
+    pub tempo: Option<f64>,
     /// **A splice the decoder let go of, to offer again** — #388, `splice_next`.
     withdrawn: Option<CopyId>,
     pub count: Option<usize>,
@@ -1023,6 +1026,7 @@ impl Ui {
             which_key_delay: Duration::from_millis(DEFAULT_WHICH_KEY_DELAY_MS),
             prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
             prev_restarted: None,
+            tempo: None,
             withdrawn: None,
             count: None,
             relative_numbers: false,
@@ -2719,9 +2723,22 @@ fn source_for(
         crate::audio::TrackSource {
             path: PathBuf::from(locator),
             gain,
+            // Under a tempo target, this track's own speed (#407); the engine does the same.
+            speed: ui
+                .tempo
+                .map(|t| crate::audio::speed_for(t, tempo_of(ctx, id))),
         },
         encoding,
     ))
+}
+
+/// A row's tempo, as the library answers it — #407.
+fn tempo_of(ctx: &Context<'_>, id: CopyId) -> Option<f64> {
+    let files: &dyn Listing = ctx.library;
+    files
+        .listed(id)
+        .and_then(|slip| slip.bpm)
+        .map(|b| f64::from(b.hundredths()) / 100.0)
 }
 
 /// Which file holds each of these recordings on this device.
@@ -3973,8 +3990,19 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
             }
         }
         Command::Speed(pct) => {
+            // The pitch fader moved by hand ends a tempo target, as the engine's does.
+            ui.tempo = None;
             if let Some(p) = ctx.player {
                 p.set_speed(1.0 + pct / 100.0);
+            }
+        }
+        Command::Tempo(target) => {
+            if let Some(p) = ctx.player
+                && !p.set_tempo(target)
+            {
+                ui.tempo = target;
+                let current = ui.playback.current.and_then(|id| tempo_of(ctx, id));
+                p.set_speed(target.map_or(1.0, |t| crate::audio::speed_for(t, current)));
             }
         }
         Command::Seek(spec) => {
@@ -20983,6 +21011,37 @@ mod tests {
         fn last_short_frames(&self) -> u32 {
             0
         }
+    }
+
+    /// **In process the view holds the tempo target; `:speed` ends it** — #407.
+    ///
+    /// A player in this process says it did not deal with a target (`set_tempo` is
+    /// `false`), so the view keeps it and sets the sounding track's speed. The instrument is
+    /// that the transport was asked for a speed at all: a target the view kept and never
+    /// applied would pass the first assertion alone.
+    #[test]
+    fn in_process_the_view_holds_the_tempo_and_speed_ends_it() {
+        let store = fixture();
+        let noted = Noted::default();
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+
+        execute(&mut ui, &ctx, Command::Tempo(Some(128.0)));
+        assert_eq!(ui.tempo, Some(128.0));
+        assert!(
+            noted.asked().contains(&"speed".to_string()),
+            "no speed was set"
+        );
+
+        execute(&mut ui, &ctx, Command::Speed(2.0));
+        assert_eq!(
+            ui.tempo, None,
+            "moving the pitch fader by hand kept the target"
+        );
     }
 
     /// **In process, a splice the decoder let go of is offered again** — #388.

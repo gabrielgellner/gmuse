@@ -63,6 +63,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
         Command::CuePreview => Ok(Instruction::CuePreview),
         Command::Next => Ok(Instruction::Next),
         Command::Speed(pct) => Ok(Instruction::Speed(1.0 + pct / 100.0)),
+        Command::Tempo(target) => Ok(Instruction::Tempo(*target)),
         Command::Prev => Ok(Instruction::Prev),
         Command::Rescan => Ok(Instruction::Rescan),
         // **Shuffle on is already a reshuffle**: the engine's `set_mode` draws the next
@@ -186,6 +187,13 @@ mod tests {
     fn speed_reaches_the_engine_as_a_factor() {
         assert!(matches!(of("speed +4"), Ok(Instruction::Speed(f)) if (f - 1.04).abs() < 1e-12));
         assert!(matches!(of("speed 0"), Ok(Instruction::Speed(f)) if f == 1.0));
+    }
+
+    /// **`tempo 128` reaches the engine as a target, and `tempo off` as none** — #407.
+    #[test]
+    fn tempo_reaches_the_engine_as_a_target() {
+        assert!(matches!(of("tempo 128"), Ok(Instruction::Tempo(Some(t))) if t == 128.0));
+        assert!(matches!(of("tempo off"), Ok(Instruction::Tempo(None))));
     }
 
     /// **`reshuffle` is shuffle on**, which the engine answers with a seed it has not used

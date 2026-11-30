@@ -39,6 +39,7 @@ fn main() {
     player.load(TrackSource {
         path: file.clone().into(),
         gain: 1.0,
+        speed: None,
     });
     player.play();
 

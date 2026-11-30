@@ -263,6 +263,14 @@ pub trait Transport {
     /// Required, so no transport can accept it and do nothing.
     fn set_speed(&self, speed: f64);
 
+    /// **Hand a tempo target to whoever owns the queue** — #407, and the same answer `skip`
+    /// gives: `true` means it was dealt with. An attached engine computes each track's
+    /// speed itself; a player in this process says `false`, and the view does it. Not sent
+    /// as a speed, because the engine reads `speed` as "tempo off".
+    fn set_tempo(&self, _target: Option<f64>) -> bool {
+        false
+    }
+
     /// The fader position, where 1.0 is unity.
     ///
     /// **A read as well as a write, because the RT side owns the value** (§6):

@@ -220,6 +220,9 @@ pub enum SeekTo {
 pub struct TrackSource {
     pub path: PathBuf,
     pub gain: f32,
+    /// **The speed to play this track at**, or `None` for the player's pitch fader — #407.
+    /// A tempo target sends each track's own, computed from its tempo.
+    pub speed: Option<f64>,
 }
 
 impl TrackSource {
@@ -239,6 +242,7 @@ impl TrackSource {
         Self {
             path: path.into(),
             gain: 1.0,
+            speed: None,
         }
     }
 }
@@ -373,6 +377,27 @@ pub fn gain_for(position: f32) -> f32 {
 /// **How far a speed may move from the record as cut**: ±16%, the wide range on DJ
 /// software, and inside the varispeed resampler's headroom.
 pub const SPEED_RANGE: std::ops::RangeInclusive<f64> = 0.84..=1.16;
+
+/// **The speed that brings a track to a target tempo** — #407.
+///
+/// `target ÷ tempo`, across octaves as DJ sync does: a 64 BPM track to a 128 target plays
+/// at 1.0, as double time, and a 170 drum-and-bass track to 85 does too. Of the octaves
+/// inside [`SPEED_RANGE`], the one nearest the record as cut.
+///
+/// **As cut where none fits, or nothing says the tempo.** A clamped speed would be neither
+/// the target nor the record, and a track played at the edge of the range sounding like
+/// neither is worse than one honestly not matched.
+pub fn speed_for(target: f64, tempo: Option<f64>) -> f64 {
+    let Some(tempo) = tempo.filter(|t| *t > 0.0) else {
+        return 1.0;
+    };
+    [1.0, 2.0, 0.5]
+        .iter()
+        .map(|octave| target / (tempo * octave))
+        .filter(|speed| SPEED_RANGE.contains(speed))
+        .min_by(|a, b| (a - 1.0).abs().total_cmp(&(b - 1.0).abs()))
+        .unwrap_or(1.0)
+}
 
 /// A stretch of output at one speed — #405. See [`Shared::segment_device`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1015,6 +1040,35 @@ fn cue_returns_while_running_and_marks_while_not() {
     assert_eq!(cued(State::Stopped, true), Cueing::MarkHere);
 }
 
+/// **A target tempo, across octaves, inside the range** — #407.
+#[test]
+fn a_track_is_brought_to_the_target_or_left_as_cut() {
+    let near = |got: f64, want: f64| (got - want).abs() < 1e-9;
+    assert!(near(speed_for(128.0, Some(125.0)), 128.0 / 125.0));
+    assert!(
+        near(speed_for(128.0, Some(127.96)), 128.0 / 127.96),
+        "the hundredth matters"
+    );
+    assert!(
+        near(speed_for(128.0, Some(64.0)), 1.0),
+        "double time is the same tempo"
+    );
+    assert!(near(speed_for(85.0, Some(170.0)), 1.0), "and so is half");
+    assert!(
+        near(speed_for(128.0, Some(66.0)), 128.0 / 132.0),
+        "an octave up, then matched"
+    );
+    // Out of reach in every octave, or nothing known: as cut, not clamped.
+    assert!(
+        near(speed_for(128.0, Some(95.0)), 1.0),
+        "95 is 35% from 128 and 33% from 64"
+    );
+    assert!(near(speed_for(128.0, None), 1.0));
+    assert!(near(speed_for(128.0, Some(0.0)), 1.0));
+    // The instrument: a reachable one is not left alone, so `1.0` above is a decision.
+    assert!(!near(speed_for(128.0, Some(120.0)), 1.0));
+}
+
 /// **Past the threshold prev restarts; under it, it goes back** — #391.
 ///
 /// Either side of the line and on it, because `>=` against `>` is the off-by-one a
@@ -1348,6 +1402,67 @@ pub(crate) mod tests {
             "the position ended at {at:.3}s, not the track's 2s"
         );
         assert!((faster.speed() - 1.12).abs() < 1e-9);
+    }
+
+    /// **Each side of a join plays at its own speed, and the position follows** — #407.
+    ///
+    /// Two seconds at 1.0, then two at 1.12 spliced on gaplessly: the output is 2 s plus
+    /// 2/1.12 s, the speed changes when the second track is heard, and its position ends at
+    /// its own two seconds. A splice opened at the first track's speed would come out 4 s
+    /// long; a segment that kept 1.0 across the join would end the position at 1.79 s.
+    #[test]
+    fn a_gapless_join_changes_speed_when_the_next_track_is_heard() {
+        let dir = std::env::temp_dir().join("gmuse-tempo-join");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+        wav(&a, 96_000);
+        wav(&b, 96_000);
+
+        let player = racing();
+        player.load(TrackSource {
+            speed: Some(1.0),
+            ..TrackSource::plain(&a)
+        });
+        let mut spliced = false;
+        let mut loaded = 0;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let frames = loop {
+            match player.events().recv_timeout(Duration::from_millis(50)) {
+                Ok(PlayerEvent::NeedNext) if !spliced => {
+                    spliced = true;
+                    player.set_next(Some(TrackSource {
+                        speed: Some(1.12),
+                        ..TrackSource::plain(&b)
+                    }));
+                }
+                Ok(PlayerEvent::NeedNext) => player.set_next(None),
+                Ok(PlayerEvent::Loaded { .. }) => loaded += 1,
+                Ok(PlayerEvent::Finished) => {
+                    break player.shared().position_frames.load(Ordering::Relaxed);
+                }
+                Ok(_) | Err(_) => {}
+            }
+            assert!(std::time::Instant::now() < deadline, "never finished");
+        };
+        assert!(
+            spliced && loaded == 2,
+            "the join never happened, so this asks nothing"
+        );
+        let want = 96_000.0 + 96_000.0 / 1.12;
+        assert!(
+            (frames as f64 - want).abs() < 1_500.0,
+            "{frames} frames out, wanted {want:.0}"
+        );
+        assert!(
+            (player.speed() - 1.12).abs() < 1e-9,
+            "the speed did not follow the join"
+        );
+        let at = player.position().as_secs_f64();
+        assert!(
+            (at - 2.0).abs() < 0.05,
+            "the second track ended at {at:.3}s, not 2s"
+        );
     }
 
     /// **Past the pitch fader's range is its end, not an error** — #405. The `:` line

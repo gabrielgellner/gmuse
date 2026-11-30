@@ -64,6 +64,8 @@ pub enum Instruction {
     Seek(crate::audio::SeekTo),
     /// **Faster or slower, pitch moving with it** — #405. A factor: 1.04 is +4%.
     Speed(f64),
+    /// **Bring every track to this tempo, in BPM**, or `None` to play them as cut — #407.
+    Tempo(Option<f64>),
     /// Skip forward, which the engine answers from the queue it owns.
     Next,
     /// **And backward, which is the pool's previous.** Not the inverse of `Next`:

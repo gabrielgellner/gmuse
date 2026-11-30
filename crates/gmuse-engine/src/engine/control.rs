@@ -247,6 +247,7 @@ impl Control {
                         prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
                         restarted: None,
                         withdrawn: None,
+                        tempo: None,
                     };
 
                     loop {
@@ -311,7 +312,7 @@ impl Control {
                             && let Some(cue) =
                                 super::queue::Playing::cue_for_recovery(&desk, recording)
                         {
-                            player.load(source_of(&cue, 1.0));
+                            player.load(source_of(&cue, held.tempo));
                             if was > Duration::ZERO {
                                 player.seek(crate::audio::SeekTo::Absolute(was));
                             }
@@ -431,6 +432,9 @@ struct Held {
     restarted: Option<std::time::Instant>,
     /// **A splice the decoder let go of, to offer again** — #388. See [`Held::splice_next`].
     withdrawn: Option<super::window::Cue>,
+    /// **The tempo every track is brought to**, in BPM, or `None` for the pitch fader —
+    /// #407. Held here because the speed is decided per cue, in `source_of`.
+    tempo: Option<f64>,
 }
 
 /// Why the loop gave up the stream.
@@ -604,7 +608,7 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                     match held.splice_next() {
                         Some(cue) => {
                             held.pending = Some(cue.recording.to_string());
-                            player.set_next(Some(source_of(&cue, player.volume())));
+                            player.set_next(Some(source_of(&cue, held.tempo)));
                             held.spliced(cue);
                         }
                         // The programme ran out. Letting playback stop is the answer, and
@@ -863,10 +867,14 @@ impl Held {
 /// record next to one of another is exactly when per-track normalisation is what a listener
 /// wants. Falls back to unity when neither tag is there, which is the honest answer for a
 /// file nothing measured.
-fn source_of(cue: &super::window::Cue, _fader: f32) -> crate::audio::TrackSource {
+///
+/// **And the speed, under a tempo target** — #407: the target over the track's own tempo,
+/// so a load, a splice and a resume agree. With no target, `None`: the pitch fader.
+fn source_of(cue: &super::window::Cue, tempo: Option<f64>) -> crate::audio::TrackSource {
     let db = cue.track_db.or(cue.album_db);
     crate::audio::TrackSource {
         path: cue.path.clone(),
+        speed: tempo.map(|target| crate::audio::speed_for(target, cue.tempo)),
         // **Clamped, and the peak is why.** A +6 dB correction on a track that already peaks
         // at 0.99 clips, and clipping is audible where being 6 dB quiet is merely wrong.
         gain: match db {
@@ -937,8 +945,20 @@ fn apply(
             true
         }
         // A discontinuity like a seek: the position's rate changed, so §7.8 says publish.
+        //
+        // **And it ends a tempo target** (#407): the last thing said wins, and a pitch fader
+        // moved by hand is not a request to keep matching 128.
         Instruction::Speed(to) => {
+            held.tempo = None;
             player.set_speed(to);
+            true
+        }
+        // **Every track to this tempo, starting with the one sounding** — #407. Off puts the
+        // record back as cut. Later tracks get theirs in `source_of`.
+        Instruction::Tempo(target) => {
+            held.tempo = target;
+            let tempo = held.sounding.as_ref().and_then(|(cue, _)| cue.tempo);
+            player.set_speed(target.map_or(1.0, |t| crate::audio::speed_for(t, tempo)));
             true
         }
         // **Skip to the next track, which the engine answers** — #232 gave it the
@@ -1065,7 +1085,7 @@ fn load_picked(player: &PlayerHandle, held: &mut Held, picked: Option<super::win
     };
     held.pending = None;
     held.playing = Some(cue.recording.to_string());
-    player.load(source_of(&cue, player.volume()));
+    player.load(source_of(&cue, held.tempo));
     held.loaded(cue);
     true
 }
@@ -1205,6 +1225,7 @@ mod tests {
             prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
             restarted: None,
             withdrawn: None,
+            tempo: None,
         };
 
         let first = a_cue(1);
@@ -1254,6 +1275,7 @@ mod tests {
             prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
             restarted: None,
             withdrawn: None,
+            tempo: None,
         };
         held.loaded(a_cue(1));
         held.spliced(a_cue(2));
@@ -1331,6 +1353,7 @@ mod tests {
             prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
             restarted: None,
             withdrawn: None,
+            tempo: None,
         };
         held.loaded(a_cue(7));
 
@@ -1386,6 +1409,7 @@ mod tests {
             prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
             restarted: None,
             withdrawn: None,
+            tempo: None,
         };
         let stale = Duration::from_secs(90);
         assert_eq!(
@@ -1429,6 +1453,7 @@ mod tests {
             prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
             restarted: None,
             withdrawn: None,
+            tempo: None,
         };
         assert!(
             held.splice_next().is_none(),
@@ -1449,6 +1474,29 @@ mod tests {
         );
     }
 
+    /// **Under a tempo target each cue plays at its own speed; without one, the fader's** —
+    /// #407. `None` is not 1.0: it leaves the pitch fader where the person put it.
+    #[test]
+    fn a_tempo_target_sets_each_cues_speed() {
+        let mut cue = a_cue(1);
+        cue.tempo = Some(125.0);
+        let speed = source_of(&cue, Some(128.0))
+            .speed
+            .expect("a speed under a target");
+        assert!((speed - 128.0 / 125.0).abs() < 1e-12, "{speed}");
+        assert_eq!(
+            source_of(&cue, None).speed,
+            None,
+            "no target, so the fader decides"
+        );
+        cue.tempo = None;
+        assert_eq!(
+            source_of(&cue, Some(128.0)).speed,
+            Some(1.0),
+            "no tempo: as cut"
+        );
+    }
+
     fn a_cue(token: u64) -> super::super::window::Cue {
         super::super::window::Cue {
             token,
@@ -1460,6 +1508,7 @@ mod tests {
             track_peak: None,
             album_db: None,
             album_peak: None,
+            tempo: None,
         }
     }
 

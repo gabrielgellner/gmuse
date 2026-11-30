@@ -840,6 +840,9 @@ pub enum Command {
     /// away from the record as cut, so `speed 0` puts it back. Absolute, not a step: a
     /// pitch fader has a position, and two presses of `speed +4` are still +4%.
     Speed(f64),
+    /// **`tempo 128`: every track to 128 BPM**, each at its own speed — #407. `tempo off`
+    /// plays them as cut. The target is a tempo, so it is written as one, `127.5` too.
+    Tempo(Option<f64>),
     Vol(VolSpec),
     // library
     Add {

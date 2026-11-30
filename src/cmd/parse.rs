@@ -113,6 +113,7 @@ pub const VERBS: &[&str] = &[
     "search-prev",
     "seek",
     "speed",
+    "tempo",
     "set",
     "cue",
     "cue-preview",
@@ -244,6 +245,7 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "prev" => Command::Prev,
         "seek" => Command::Seek(seek_spec(rest)?),
         "speed" => Command::Speed(speed_spec(rest)?),
+        "tempo" => Command::Tempo(tempo_spec(rest)?),
         "vol" => Command::Vol(vol_spec(rest)?),
 
         // Shelf.
@@ -637,6 +639,17 @@ fn unquote(s: &str) -> String {
 /// `speed +4`, `speed -2.5`, `speed 0`, with or without a `%` — a percentage away from
 /// the record as cut (#405). Refused outside ±16, the pitch fader's range, rather than
 /// clamped silently: a typo of `speed 40` should say so, not play at +16.
+/// `tempo 128`, `tempo 127.5`, `tempo off` — #407. Read by the tag's parser, so a target
+/// is a tempo by the same rule a track's is.
+fn tempo_spec(rest: &str) -> Result<Option<f64>, ParseError> {
+    match rest.trim() {
+        "off" => Ok(None),
+        text => crate::model::spine::Bpm::parse(text)
+            .map(|b| Some(f64::from(b.hundredths()) / 100.0))
+            .ok_or_else(|| ParseError::Bad(text.into(), "tempo in BPM, like 128, or off")),
+    }
+}
+
 fn speed_spec(rest: &str) -> Result<f64, ParseError> {
     let text = rest.trim().trim_end_matches('%').trim();
     let pct: f64 = text
@@ -1011,6 +1024,8 @@ pub fn format(cmd: &Command) -> String {
         Command::CuePreview => "cue-preview".into(),
         Command::Next => "next".into(),
         Command::Prev => "prev".into(),
+        Command::Tempo(Some(t)) => format!("tempo {t}"),
+        Command::Tempo(None) => "tempo off".into(),
         Command::Speed(p) if *p > 0.0 => format!("speed +{p}"),
         Command::Speed(p) => format!("speed {p}"),
         Command::Seek(SeekSpec::Absolute(s)) => format!("seek {s}"),
@@ -1171,6 +1186,27 @@ mod tests {
             );
         }
         for bad in ["speed 40", "speed -17", "speed fast", "speed"] {
+            assert!(super::command(bad).is_err(), "{bad} was accepted");
+        }
+    }
+
+    /// **`tempo` is a target in BPM, or off, and writes itself back** — #407.
+    #[test]
+    fn tempo_is_a_bpm_or_off() {
+        use crate::cmd::Command;
+        for (line, want) in [
+            ("tempo 128", Some(128.0)),
+            ("tempo 127.5", Some(127.5)),
+            ("tempo off", None),
+        ] {
+            let got = super::command(line).expect(line);
+            assert_eq!(got, Command::Tempo(want), "{line}");
+            assert_eq!(
+                super::command(&super::format(&got)).expect("round trip"),
+                got
+            );
+        }
+        for bad in ["tempo 0", "tempo fast", "tempo", "tempo 128.001"] {
             assert!(super::command(bad).is_err(), "{bad} was accepted");
         }
     }
@@ -1639,6 +1675,7 @@ mod tests {
             let line = match *verb {
                 "seek" => "seek +10".to_string(),
                 "speed" => "speed +4".to_string(),
+                "tempo" => "tempo 128".to_string(),
                 "vol" | "volume" => "vol 50".to_string(),
                 "set" => "set shuffle=true".to_string(),
                 "toggle" => "toggle shuffle".to_string(),
