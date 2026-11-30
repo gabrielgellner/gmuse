@@ -112,6 +112,7 @@ pub const VERBS: &[&str] = &[
     "nohlsearch",
     "search-prev",
     "seek",
+    "speed",
     "set",
     "cue",
     "cue-preview",
@@ -242,6 +243,7 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "next" => Command::Next,
         "prev" => Command::Prev,
         "seek" => Command::Seek(seek_spec(rest)?),
+        "speed" => Command::Speed(speed_spec(rest)?),
         "vol" => Command::Vol(vol_spec(rest)?),
 
         // Shelf.
@@ -632,6 +634,20 @@ fn unquote(s: &str) -> String {
     s.replace("\\ ", " ")
 }
 
+/// `speed +4`, `speed -2.5`, `speed 0`, with or without a `%` — a percentage away from
+/// the record as cut (#405). Refused outside ±16, the pitch fader's range, rather than
+/// clamped silently: a typo of `speed 40` should say so, not play at +16.
+fn speed_spec(rest: &str) -> Result<f64, ParseError> {
+    let text = rest.trim().trim_end_matches('%').trim();
+    let pct: f64 = text
+        .parse()
+        .map_err(|_| ParseError::Bad(rest.trim().into(), "speed, a percentage like +4 or -2.5"))?;
+    if !pct.is_finite() || pct.abs() > 16.0 {
+        return Err(ParseError::Bad(rest.trim().into(), "speed within ±16%"));
+    }
+    Ok(pct)
+}
+
 /// `90`, `1:30`, `+10`, `-1:05`. The sign is what makes it relative, so `+0`
 /// is a no-op rather than a jump to the start.
 fn seek_spec(rest: &str) -> Result<SeekSpec, ParseError> {
@@ -995,6 +1011,8 @@ pub fn format(cmd: &Command) -> String {
         Command::CuePreview => "cue-preview".into(),
         Command::Next => "next".into(),
         Command::Prev => "prev".into(),
+        Command::Speed(p) if *p > 0.0 => format!("speed +{p}"),
+        Command::Speed(p) => format!("speed {p}"),
         Command::Seek(SeekSpec::Absolute(s)) => format!("seek {s}"),
         Command::Seek(SeekSpec::Relative(s)) if *s >= 0.0 => format!("seek +{s}"),
         Command::Seek(SeekSpec::Relative(s)) => format!("seek {s}"),
@@ -1132,6 +1150,31 @@ pub fn format(cmd: &Command) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// **`speed` is a percentage off the record as cut, and writes itself back** — #405.
+    /// Refused past ±16 by name, because `speed 40` is a typo and playing at +16 would
+    /// hide it.
+    #[test]
+    fn speed_is_a_percentage_within_the_pitch_range() {
+        use crate::cmd::Command;
+        for (line, pct) in [
+            ("speed +4", 4.0),
+            ("speed 4%", 4.0),
+            ("speed -2.5", -2.5),
+            ("speed 0", 0.0),
+        ] {
+            let got = super::command(line).expect(line);
+            assert_eq!(got, Command::Speed(pct), "{line}");
+            assert_eq!(
+                super::command(&super::format(&got)).expect("round trip"),
+                got,
+                "{line} did not round-trip"
+            );
+        }
+        for bad in ["speed 40", "speed -17", "speed fast", "speed"] {
+            assert!(super::command(bad).is_err(), "{bad} was accepted");
+        }
+    }
+
     /// **`genre@1` parses and writes itself back** — #79's spelling, and the
     /// round trip `:view levels` rests on.
     #[test]
@@ -1595,6 +1638,7 @@ mod tests {
         for verb in VERBS {
             let line = match *verb {
                 "seek" => "seek +10".to_string(),
+                "speed" => "speed +4".to_string(),
                 "vol" | "volume" => "vol 50".to_string(),
                 "set" => "set shuffle=true".to_string(),
                 "toggle" => "toggle shuffle".to_string(),

@@ -259,6 +259,10 @@ pub trait Transport {
 
     fn seek(&self, to: SeekTo);
 
+    /// **Faster or slower, pitch moving with it** — #405. A factor: 1.04 is +4%.
+    /// Required, so no transport can accept it and do nothing.
+    fn set_speed(&self, speed: f64);
+
     /// The fader position, where 1.0 is unity.
     ///
     /// **A read as well as a write, because the RT side owns the value** (§6):
@@ -328,6 +332,9 @@ impl Transport for crate::audio::PlayerHandle {
     }
     fn seek(&self, to: SeekTo) {
         crate::audio::PlayerHandle::seek(self, to);
+    }
+    fn set_speed(&self, speed: f64) {
+        crate::audio::PlayerHandle::set_speed(self, speed);
     }
     fn volume(&self) -> f32 {
         crate::audio::PlayerHandle::volume(self)
@@ -418,6 +425,9 @@ mod tests {
                 SeekTo::Absolute(d) => format!("seek {:.1}s", d.as_secs_f64()),
                 SeekTo::Relative(d) => format!("seek {d:+.1}s"),
             });
+        }
+        fn set_speed(&self, speed: f64) {
+            self.note(format!("speed {speed:.2}"));
         }
         fn volume(&self) -> f32 {
             *self.volume.lock().expect("volume")

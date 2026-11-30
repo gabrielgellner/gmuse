@@ -3972,6 +3972,11 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 back(ui, ctx);
             }
         }
+        Command::Speed(pct) => {
+            if let Some(p) = ctx.player {
+                p.set_speed(1.0 + pct / 100.0);
+            }
+        }
         Command::Seek(spec) => {
             if let Some(p) = ctx.player {
                 p.seek(match spec {
@@ -10287,6 +10292,7 @@ mod tests {
             transport::Accepted::Yes
         }
         fn seek(&self, _to: crate::audio::SeekTo) {}
+        fn set_speed(&self, _speed: f64) {}
         fn volume(&self) -> f32 {
             1.0
         }
@@ -10382,6 +10388,7 @@ mod tests {
                 transport::Accepted::Yes
             }
             fn seek(&self, _to: crate::audio::SeekTo) {}
+            fn set_speed(&self, _speed: f64) {}
             fn volume(&self) -> f32 {
                 1.0
             }
@@ -20958,6 +20965,9 @@ mod tests {
         fn seek(&self, _to: crate::audio::SeekTo) {
             self.note("seek");
         }
+        fn set_speed(&self, _speed: f64) {
+            self.note("speed");
+        }
         fn volume(&self) -> f32 {
             self.2.lock().expect("noted").unwrap_or(1.0)
         }
@@ -21053,6 +21063,9 @@ mod tests {
         }
         fn seek(&self, _to: crate::audio::SeekTo) {
             self.asked.lock().expect("asked").push("seek");
+        }
+        fn set_speed(&self, _speed: f64) {
+            self.asked.lock().expect("asked").push("speed");
         }
         fn volume(&self) -> f32 {
             1.0

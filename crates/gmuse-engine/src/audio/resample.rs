@@ -11,6 +11,7 @@
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{
     Async, Fft, FixedAsync, FixedSync, Indexing, PolynomialDegree, SincInterpolationParameters,
+    SincInterpolationType, WindowFunction,
 };
 
 /// The `resample_quality` setting DESIGN §11.5 calls for.
@@ -111,6 +112,63 @@ impl Resampler {
                 FixedAsync::Input,
             )?),
         };
+        let delay_left = inner.output_delay();
+        Ok(Self {
+            inner,
+            channels,
+            staging: Vec::with_capacity(CHUNK * channels * 2),
+            scratch: Vec::new(),
+            delay_left,
+        })
+    }
+
+    /// **The resampler a track needs at a playback speed**, or `None` where it needs none
+    /// — #405.
+    ///
+    /// At unity speed this is what it always was: nothing when the file is at the device's
+    /// rate, the chosen `quality` when it is not. At any other speed the ratio is
+    /// `(device ÷ source) ÷ speed`, which the FFT resampler cannot take (it converts between
+    /// two integer rates), so it is [`Resampler::varispeed`] whatever `quality` says.
+    pub fn for_track(
+        from_rate: u32,
+        to_rate: u32,
+        channels: usize,
+        quality: Quality,
+        speed: f64,
+    ) -> Result<Option<Self>, ResampleError> {
+        if speed == 1.0 {
+            if from_rate == to_rate {
+                return Ok(None);
+            }
+            return Self::new(from_rate, to_rate, channels, quality).map(Some);
+        }
+        Self::varispeed(from_rate, to_rate, channels, speed).map(Some)
+    }
+
+    /// **A track played faster or slower, pitch moving with it** — vinyl mode, #405.
+    ///
+    /// A 64-tap sinc with linear interpolation. `just bench` put it at 0.11% of a core in a
+    /// throughput loop, beside 0.36% for 128 taps and 0.60% for 256; with the 3–5× a running
+    /// player costs over a throughput loop, it is the only sinc inside the ~1% target, and
+    /// it is close to the default FFT resampler's 0.08%. A speed change rebuilds it rather
+    /// than moving its ratio, so the ratio is fixed for its life.
+    pub fn varispeed(
+        from_rate: u32,
+        to_rate: u32,
+        channels: usize,
+        speed: f64,
+    ) -> Result<Self, ResampleError> {
+        let ratio = to_rate as f64 / from_rate as f64 / speed;
+        let params = SincInterpolationParameters::new(64, WindowFunction::BlackmanHarris2)
+            .interpolation(SincInterpolationType::Linear);
+        let inner: Box<dyn rubato::Resampler<f32>> = Box::new(Async::<f32>::new_sinc(
+            ratio,
+            1.1,
+            &params,
+            CHUNK,
+            channels,
+            FixedAsync::Input,
+        )?);
         let delay_left = inner.output_delay();
         Ok(Self {
             inner,
@@ -317,5 +375,52 @@ mod perf {
         let rtf = secs as f64 / dt.as_secs_f64();
         println!("resampled {secs}s of stereo 48k->44.1k in {dt:?} ({rtf:.0}x realtime)");
         assert!(rtf > 20.0, "resampler too slow: {rtf:.1}x realtime");
+    }
+}
+
+#[cfg(test)]
+mod varispeed_tests {
+    use super::*;
+
+    /// **A varispeed resampler turns n frames into n ÷ speed** — #405, to within the padding
+    /// a flush adds to its last chunk. At unity the same file would come out at n, which is
+    /// why the expectation is computed from the speed rather than written down.
+    #[test]
+    fn varispeed_shortens_and_lengthens_by_the_speed() {
+        for speed in [1.12_f64, 1.04, 0.9] {
+            let mut r = Resampler::varispeed(48_000, 48_000, 2, speed).unwrap();
+            let input = vec![0.1f32; 96_000 * 2];
+            let mut out = Vec::new();
+            for chunk in input.chunks(4_410 * 2) {
+                r.process(chunk, &mut out).unwrap();
+            }
+            r.flush(&mut out).unwrap();
+            let got = (out.len() / 2) as f64;
+            let want = 96_000.0 / speed;
+            assert!(
+                (got - want).abs() < 512.0,
+                "{got} frames at {speed}x, wanted {want:.0}"
+            );
+        }
+    }
+
+    /// **Unity is what it always was**: no resampler for a file at the device's rate.
+    #[test]
+    fn unity_at_the_device_rate_needs_no_resampler() {
+        assert!(
+            Resampler::for_track(48_000, 48_000, 2, Quality::Balanced, 1.0)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            Resampler::for_track(48_000, 48_000, 2, Quality::Balanced, 1.04)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            Resampler::for_track(44_100, 48_000, 2, Quality::Balanced, 1.0)
+                .unwrap()
+                .is_some()
+        );
     }
 }

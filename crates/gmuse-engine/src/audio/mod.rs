@@ -261,6 +261,10 @@ pub enum PlayerCmd {
     /// rather than a pair that could disagree about where the reference is.
     CuePreview,
     Seek(SeekTo),
+    /// **Play faster or slower, pitch moving with it** — vinyl mode, #405. A factor: 1.0 is
+    /// the record as cut, 1.04 is +4%. Clamped to [`SPEED_RANGE`] by the decoder, and it
+    /// persists across tracks as a turntable's pitch fader does.
+    Speed(f64),
     /// The answer to [`PlayerEvent::NeedNext`]: what follows the current
     /// track, or `None` if nothing does.
     ///
@@ -366,6 +370,29 @@ pub fn gain_for(position: f32) -> f32 {
     (10.0f32.powf(db / 20.0)).min(MAX_GAIN)
 }
 
+/// **How far a speed may move from the record as cut**: ±16%, the wide range on DJ
+/// software, and inside the varispeed resampler's headroom.
+pub const SPEED_RANGE: std::ops::RangeInclusive<f64> = 0.84..=1.16;
+
+/// A stretch of output at one speed — #405. See [`Shared::segment_device`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Segment {
+    /// `position_frames` where it began.
+    pub device: u64,
+    /// The track frame there.
+    pub track: u64,
+    pub speed: f64,
+}
+
+impl Segment {
+    /// The track frame `device_frames` stands at. Before the segment began it is the
+    /// segment's own start, which is what a reader racing a flush should see.
+    pub fn track_at(self, device_frames: u64) -> u64 {
+        let elapsed = device_frames.saturating_sub(self.device) as f64;
+        self.track + (elapsed * self.speed) as u64
+    }
+}
+
 /// State shared with the real-time callback.
 ///
 /// **INVARIANT (DESIGN §3):** the callback may touch nothing but these atomics
@@ -375,12 +402,24 @@ pub struct Shared {
     /// the last flush rather than since the start of the current track.
     ///
     /// A gapless transition deliberately does *not* flush, so this keeps
-    /// running across the join; `track_base` says where the current track
-    /// began, and [`PlayerHandle::position`] is the difference.
+    /// running across the join; the **segment** below says where in the current
+    /// track that count stands, and [`Shared::track_frames`] reads it.
     pub position_frames: AtomicU64,
-    /// The value of `position_frames` at which the current track started.
-    /// Zero except between a gapless transition and the next flush.
-    pub track_base: AtomicU64,
+    /// **Where the current segment began, in `position_frames`** — #405, and it replaces
+    /// `track_base`, which was this field at a speed of 1 and a track frame of 0.
+    ///
+    /// A segment is a stretch of output at one speed: it starts at a flush (a load, a seek,
+    /// a speed change) or at a gapless join, and the track frame there is
+    /// `segment_track`. Written only by the decoder thread, under `segment_seq`.
+    pub segment_device: AtomicU64,
+    /// The track frame (device-rate frames of track time) at `segment_device`.
+    pub segment_track: AtomicU64,
+    /// The playback speed through the segment, as `f64` bits; 1.0 is the record as cut.
+    pub segment_speed: AtomicU64,
+    /// **A seqlock over the three above**: odd while they are being written. A reader
+    /// that sees it change, or odd, reads again — so a position is never assembled from
+    /// one segment's start and another's speed. Nothing on the RT callback reads these.
+    pub segment_seq: AtomicU64,
     /// Times the ring ran dry while audio was still owed.
     pub underruns: AtomicU32,
     /// Frames missing at the most recent underrun, and the ring's capacity in
@@ -530,10 +569,48 @@ impl Shared {
     /// constructor was private, which left a test wanting to describe "48,000 frames
     /// in, the track began at 47,616" with no way to say it except by borrowing a
     /// live player's `Shared` and racing its renderer.
+    /// **Begin a segment** — the decoder thread's, and only its (#405).
+    pub fn set_segment(&self, segment: Segment) {
+        self.segment_seq.fetch_add(1, Ordering::AcqRel);
+        self.segment_device.store(segment.device, Ordering::Relaxed);
+        self.segment_track.store(segment.track, Ordering::Relaxed);
+        self.segment_speed
+            .store(segment.speed.to_bits(), Ordering::Relaxed);
+        self.segment_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// The current segment, never torn: read again while a write is in progress.
+    pub fn segment(&self) -> Segment {
+        loop {
+            let before = self.segment_seq.load(Ordering::Acquire);
+            if before % 2 == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let segment = Segment {
+                device: self.segment_device.load(Ordering::Relaxed),
+                track: self.segment_track.load(Ordering::Relaxed),
+                speed: f64::from_bits(self.segment_speed.load(Ordering::Relaxed)),
+            };
+            if self.segment_seq.load(Ordering::Acquire) == before {
+                return segment;
+            }
+        }
+    }
+
+    /// **The track frame the given device frame stands at** — what `track_base` used to be
+    /// subtracted for, now with the speed in it (#405).
+    pub fn track_frames(&self, device_frames: u64) -> u64 {
+        self.segment().track_at(device_frames)
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             position_frames: AtomicU64::new(0),
-            track_base: AtomicU64::new(0),
+            segment_device: AtomicU64::new(0),
+            segment_track: AtomicU64::new(0),
+            segment_speed: AtomicU64::new(1.0f64.to_bits()),
+            segment_seq: AtomicU64::new(0),
             underruns: AtomicU32::new(0),
             last_short_frames: AtomicU32::new(0),
             state: AtomicU8::new(State::Stopped as u8),
@@ -799,14 +876,29 @@ impl PlayerHandle {
     /// Saturating at zero, which is what the first buffer of a track wants:
     /// the sound has not started, so the position is the start rather than a
     /// negative time wrapped into an enormous one.
+    ///
+    /// **In track time** (#405): at a speed of 1.04 a minute of listening is 62.4 s of the
+    /// track, and every reader — a seek, "counts as played", a resume — means the track.
+    /// The latency is taken off in device frames first, because that is what it is.
     pub fn position(&self) -> Duration {
-        let frames = self
+        let latency = (self.output_latency().as_secs_f64() * self.device_rate as f64) as u64;
+        let heard = self
             .shared
             .position_frames
             .load(Ordering::Relaxed)
-            .saturating_sub(self.shared.track_base.load(Ordering::Relaxed));
-        let handed = Duration::from_secs_f64(frames as f64 / self.device_rate as f64);
-        handed.saturating_sub(self.output_latency())
+            .saturating_sub(latency);
+        let frames = self.shared.track_frames(heard);
+        Duration::from_secs_f64(frames as f64 / self.device_rate as f64)
+    }
+
+    /// Play faster or slower, pitch moving with it — #405. See [`PlayerCmd::Speed`].
+    pub fn set_speed(&self, speed: f64) {
+        self.send(PlayerCmd::Speed(speed));
+    }
+
+    /// The speed the current segment plays at.
+    pub fn speed(&self) -> f64 {
+        self.shared.segment().speed
     }
 
     /// How far ahead of the sound the render step is running. Zero until a
@@ -1183,6 +1275,149 @@ pub(crate) mod tests {
             "nothing was rendered, so the position never moved"
         );
         assert_eq!(player.state(), State::Playing);
+    }
+
+    /// A headless player at full speed, for the varispeed tests.
+    fn racing() -> PlayerHandle {
+        PlayerHandle::headless(
+            PlayerConfig {
+                device: None,
+                rate: None,
+                resample: resample::Quality::Balanced,
+                volume: 1.0,
+                on_device_gone: Default::default(),
+            },
+            null::Pace::Fast,
+        )
+        .expect("a player with no device")
+    }
+
+    /// Play to the end, answering "nothing follows"; the device frames it took.
+    fn to_the_end(player: &PlayerHandle) -> u64 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match player.events().recv_timeout(Duration::from_millis(50)) {
+                Ok(PlayerEvent::NeedNext) => player.set_next(None),
+                Ok(PlayerEvent::Finished) => {
+                    return player.shared().position_frames.load(Ordering::Relaxed);
+                }
+                Ok(_) | Err(_) => {}
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the track never finished"
+            );
+        }
+    }
+
+    /// **Faster takes less time, and the position is still the track's** — #405.
+    ///
+    /// Two seconds at 1.12× is about 1.79 s of output, and the playhead must still end at
+    /// two seconds: a position counted in output frames would say 1.79. **The instrument is the
+    /// same track at unity**, measured the same way, so the ratio of the two is the speed
+    /// whatever the resampler's delay or the ring's last partial buffer add to both.
+    #[test]
+    fn a_faster_record_plays_in_less_time_and_its_position_is_the_tracks() {
+        let dir = std::env::temp_dir().join("gmuse-varispeed");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("tone.wav");
+        wav(&track, 96_000); // two seconds at 48k
+
+        let at_unity = racing();
+        at_unity.load(TrackSource::plain(&track));
+        let unity_frames = to_the_end(&at_unity);
+        assert!(
+            unity_frames > 90_000,
+            "only {unity_frames} frames at unity, so this measures nothing"
+        );
+
+        let faster = racing();
+        faster.set_speed(1.12);
+        faster.load(TrackSource::plain(&track));
+        let fast_frames = to_the_end(&faster);
+
+        let ratio = unity_frames as f64 / fast_frames as f64;
+        assert!(
+            (ratio - 1.12).abs() < 0.01,
+            "played {ratio:.3}x as fast, not 1.12x"
+        );
+        let at = faster.position().as_secs_f64();
+        assert!(
+            (at - 2.0).abs() < 0.05,
+            "the position ended at {at:.3}s, not the track's 2s"
+        );
+        assert!((faster.speed() - 1.12).abs() < 1e-9);
+    }
+
+    /// **Past the pitch fader's range is its end, not an error** — #405. The `:` line
+    /// refuses `speed 40` by name; a client sending the factor directly is clamped.
+    #[test]
+    fn a_speed_past_the_range_is_held_at_its_end() {
+        let player = racing();
+        for (asked, held) in [(1.25, 1.16), (0.5, 0.84), (1.05, 1.05)] {
+            player.set_speed(asked);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while (player.speed() - held).abs() > 1e-9 && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            assert!(
+                (player.speed() - held).abs() < 1e-9,
+                "{asked} became {}",
+                player.speed()
+            );
+        }
+    }
+
+    /// **A speed change does not move the playhead** — #405. It is a seek to where the
+    /// playhead is, at the new speed: paused at one second, still one second after, and the
+    /// track still ends at its own length.
+    #[test]
+    fn changing_speed_mid_track_keeps_the_place() {
+        let dir = std::env::temp_dir().join("gmuse-varispeed-mid");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("tone.wav");
+        wav(&track, 192_000); // four seconds
+
+        let player = racing();
+        player.load(TrackSource::plain(&track));
+        player.pause();
+        player.seek(SeekTo::Absolute(Duration::from_secs(1)));
+        let settle = |want: f64| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while (player.position().as_secs_f64() - want).abs() > 0.02
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::yield_now();
+            }
+            player.position().as_secs_f64()
+        };
+        let before = settle(1.0);
+        assert!(
+            (before - 1.0).abs() < 0.02,
+            "the seek never landed: {before:.3}s"
+        );
+
+        player.set_speed(1.1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while (player.speed() - 1.1).abs() > 1e-9 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!((player.speed() - 1.1).abs() < 1e-9, "the speed never took");
+        let after = player.position().as_secs_f64();
+        assert!(
+            (after - 1.0).abs() < 0.02,
+            "a speed change moved the playhead to {after:.3}s"
+        );
+
+        player.play();
+        to_the_end(&player);
+        let end = player.position().as_secs_f64();
+        assert!(
+            (end - 4.0).abs() < 0.05,
+            "ended at {end:.3}s, not the track's 4s"
+        );
     }
 
     fn db(gain: f32) -> f32 {

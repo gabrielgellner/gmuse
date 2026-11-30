@@ -199,6 +199,10 @@ stop: `v` is next.
 `P` previews: it plays from the reference for as long as you hold it, and snaps back when you let go. Cue marks the
 spot, `P` listens to it, and nothing moves.
 
+`:speed +4` plays 4% faster, and the pitch rises with it, as a record does on a turntable; `:speed -2.5` slows it, and
+`:speed 0` puts it back as cut. It holds across tracks the way a pitch fader does, up to ±16%, and the playhead keeps
+counting the track's own time, so a seek or a resume still lands where you mean. No key is bound to it yet.
+
 **Whether holding works depends on your terminal.** Reporting a key _release_ needs the kitty keyboard protocol — kitty,
 WezTerm, Ghostty and foot have it; macOS Terminal.app does not. Where it is missing the same key latches instead: press
 to start the preview, press again to snap back. The status line says which you got, `[preview]` or `[preview latched]`,

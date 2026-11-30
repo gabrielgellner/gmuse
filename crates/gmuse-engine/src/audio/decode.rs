@@ -115,6 +115,9 @@ pub(super) fn run(
     // be a fact about a recording, and nothing yet produces or reads one — the same
     // reason #226 declined to declare `Marker`.
     let mut cue_frame: u64 = 0;
+    // **How fast the record turns** — #405. Persists across loads and joins, as a
+    // turntable's pitch fader does; `PlayerCmd::Speed` is the only thing that moves it.
+    let mut speed: f64 = 1.0;
     // Device-rate frames decoded but not yet written to the ring, because a
     // command interrupted the write. Must survive until they are written, or
     // the stream has a hole in it.
@@ -200,6 +203,7 @@ pub(super) fn run(
                         device_channels,
                         quality,
                         source.gain,
+                        speed,
                     ) {
                         Ok(t) => {
                             let duration = track_duration(&t);
@@ -276,10 +280,8 @@ pub(super) fn run(
                     match super::cued(state, true) {
                         super::Cueing::Nothing => {}
                         super::Cueing::MarkHere => {
-                            cue_frame = shared
-                                .position_frames
-                                .load(Ordering::Relaxed)
-                                .saturating_sub(shared.track_base.load(Ordering::Relaxed));
+                            cue_frame =
+                                shared.track_frames(shared.position_frames.load(Ordering::Relaxed));
                         }
                         super::Cueing::ReturnAndPause => {
                             if let Ok(landed) = seek_to_frame(t, cue_frame, device_rate) {
@@ -320,6 +322,58 @@ pub(super) fn run(
                     shared.state.store(State::Playing as u8, Ordering::Relaxed);
                     continue;
                 }
+                // **A speed change is a seek to where the playhead is, at the new speed** —
+                // #405. The resampler is rebuilt at the new ratio, the decoder repositions,
+                // and the ring flushes: immediate rather than a ring's depth later, and the
+                // segment starts exactly where the old one was heard to. The gap is a seek's;
+                // a deck's smooth varispeed is the RT path, not this.
+                PlayerCmd::Speed(to) => {
+                    let to = to.clamp(*super::SPEED_RANGE.start(), *super::SPEED_RANGE.end());
+                    if to == speed {
+                        continue;
+                    }
+                    if !rejoin(&mut track, &mut outgoing, &mut boundaries, &events) {
+                        publish_all(&mut boundaries, &events);
+                        outgoing = None;
+                    }
+                    let now = shared.track_frames(shared.position_frames.load(Ordering::Relaxed));
+                    speed = to;
+                    let Some(t) = track.as_mut() else {
+                        // Nothing playing: the next load opens at this speed. The segment
+                        // says so too, so a reader asking the speed is told the truth.
+                        let at = shared.segment();
+                        shared.set_segment(super::Segment { speed, ..at });
+                        continue;
+                    };
+                    match Resampler::for_track(
+                        t.source_rate,
+                        device_rate,
+                        t.channels,
+                        quality,
+                        speed,
+                    )
+                    .map_err(DecodeError::from)
+                    .and_then(|r| {
+                        t.resampler = r;
+                        seek_to_frame(t, now, device_rate)
+                    }) {
+                        Ok(landed) => {
+                            outbox.clear();
+                            shared.draining.store(false, Ordering::Release);
+                            flush_at(&shared, landed, speed);
+                            t.base_frames = landed;
+                            t.pushed_frames = 0;
+                            t.drained = false;
+                            t.finishing = false;
+                            next_answer = None;
+                            asked = None;
+                        }
+                        Err(e) => {
+                            let _ = events.try_send(PlayerEvent::Error(e.to_string()));
+                        }
+                    }
+                    continue;
+                }
                 PlayerCmd::Seek(to) => {
                     // **A seek is about the track being heard** — #388. Inside the last
                     // second, once the next one is spliced, that is `outgoing`, and the
@@ -332,10 +386,8 @@ pub(super) fn run(
                         outgoing = None;
                     }
                     if let Some(t) = track.as_mut() {
-                        let now = shared
-                            .position_frames
-                            .load(Ordering::Relaxed)
-                            .saturating_sub(shared.track_base.load(Ordering::Relaxed));
+                        let now =
+                            shared.track_frames(shared.position_frames.load(Ordering::Relaxed));
                         let target = match to {
                             SeekTo::Absolute(d) => (d.as_secs_f64() * device_rate as f64) as i64,
                             SeekTo::Relative(secs) => {
@@ -399,6 +451,7 @@ pub(super) fn run(
                         device_channels,
                         quality,
                         source.gain,
+                        speed,
                     ) {
                         Ok(mut nt) => {
                             // Carry the resampler when the ratio is unchanged.
@@ -545,7 +598,12 @@ fn publish_crossed(
         crossed = true;
         // Before the event, so a position read prompted by it is already
         // relative to the track the event names.
-        shared.track_base.store(at, Ordering::Release);
+        let speed = shared.segment().speed;
+        shared.set_segment(super::Segment {
+            device: at,
+            track: 0,
+            speed,
+        });
         let (_, event) = boundaries.pop_front().expect("front was just checked");
         let _ = events.try_send(event);
     }
@@ -606,9 +664,18 @@ fn publish_all(
 /// Blocks until the callback acknowledges, so the caller knows no stale audio
 /// survives and the position is already correct. Costs one callback period.
 fn flush(shared: &Shared, position: u64) {
+    flush_at(shared, position, shared.segment().speed);
+}
+
+/// A flush that also changes the speed: the new segment starts at `position`, at `speed`.
+fn flush_at(shared: &Shared, position: u64, speed: f64) {
     // A flush always establishes a new origin: `position` is measured from the
     // start of the track, so the gapless offset no longer applies.
-    shared.track_base.store(0, Ordering::Release);
+    shared.set_segment(super::Segment {
+        device: position,
+        track: position,
+        speed,
+    });
     shared.flush_position.store(position, Ordering::Relaxed);
     let seq = shared.flush_seq.fetch_add(1, Ordering::Release) + 1;
 
@@ -818,6 +885,9 @@ fn open(
     device_channels: usize,
     quality: Quality,
     gain: f32,
+    // **Opened at the speed the player is at** — #405, so a track that follows a sped-up
+    // one, gapless or loaded, plays at the same speed.
+    speed: f64,
 ) -> Result<Track, DecodeError> {
     let file = std::fs::File::open(path).map_err(|e| DecodeError::Open {
         path: path.to_path_buf(),
@@ -888,11 +958,7 @@ fn open(
         )));
     }
 
-    let resampler = if source_rate == device_rate {
-        None
-    } else {
-        Some(Resampler::new(source_rate, device_rate, channels, quality)?)
-    };
+    let resampler = Resampler::for_track(source_rate, device_rate, channels, quality, speed)?;
 
     Ok(Track {
         format,
@@ -1104,12 +1170,12 @@ mod tests {
         // Ground truth: decode linearly and keep 1000 frames from 123_456.
         const TARGET: usize = 123_456;
         const WINDOW: usize = 1_000;
-        let mut linear = open(&path, &codecs, rate, ch, Quality::Balanced, 1.0).unwrap();
+        let mut linear = open(&path, &codecs, rate, ch, Quality::Balanced, 1.0, 1.0).unwrap();
         let all = take_frames(&mut linear, TARGET + WINDOW, ch);
         let expected = &all[TARGET * ch..(TARGET + WINDOW) * ch];
 
         // Same window, reached by seeking.
-        let mut seeked = open(&path, &codecs, rate, ch, Quality::Balanced, 1.0).unwrap();
+        let mut seeked = open(&path, &codecs, rate, ch, Quality::Balanced, 1.0, 1.0).unwrap();
         seek_to_frame(&mut seeked, TARGET as u64, rate).unwrap();
         let got = take_frames(&mut seeked, WINDOW, ch);
 
@@ -1138,11 +1204,11 @@ mod tests {
 
         let codecs = codec_registry();
         let ch = channels as usize;
-        let mut linear = open(&path, &codecs, rate, ch, Quality::Balanced, 1.0).unwrap();
+        let mut linear = open(&path, &codecs, rate, ch, Quality::Balanced, 1.0, 1.0).unwrap();
         let all = take_frames(&mut linear, 100_100, ch);
 
         for &target in &[1usize, 4_097, 44_099, 44_101, 99_999] {
-            let mut t = open(&path, &codecs, rate, ch, Quality::Balanced, 1.0).unwrap();
+            let mut t = open(&path, &codecs, rate, ch, Quality::Balanced, 1.0, 1.0).unwrap();
             seek_to_frame(&mut t, target as u64, rate).unwrap();
             let got = take_frames(&mut t, 16, ch);
             let expected = &all[target * ch..(target + 16) * ch];
@@ -1375,8 +1441,8 @@ mod tests {
         write_seeded_wav(&a, 10_000, 2, 44_100, 1);
         write_seeded_wav(&b, 10_000, 2, 44_100, 2);
         let codecs = codec_registry();
-        let mut heard = open(&a, &codecs, 48_000, 2, Quality::Balanced, 1.0).unwrap();
-        let mut spliced = open(&b, &codecs, 48_000, 2, Quality::Balanced, 1.0).unwrap();
+        let mut heard = open(&a, &codecs, 48_000, 2, Quality::Balanced, 1.0, 1.0).unwrap();
+        let mut spliced = open(&b, &codecs, 48_000, 2, Quality::Balanced, 1.0, 1.0).unwrap();
         assert!(
             heard.resampler.is_some(),
             "the fixture does not resample, so this asks nothing"

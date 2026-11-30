@@ -836,6 +836,10 @@ pub enum Command {
     Next,
     Prev,
     Seek(SeekSpec),
+    /// **`speed +4`: 4% faster, pitch moving with it** — vinyl mode, #405. A percentage
+    /// away from the record as cut, so `speed 0` puts it back. Absolute, not a step: a
+    /// pitch fader has a position, and two presses of `speed +4` are still +4%.
+    Speed(f64),
     Vol(VolSpec),
     // library
     Add {

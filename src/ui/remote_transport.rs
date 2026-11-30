@@ -425,6 +425,12 @@ impl Transport for Remote {
     /// The text language was never the limit: `cmd::parse::clock` reads each
     /// `:`-separated part as `f64`, so `seek 12.5` already parsed. It was the
     /// formatter. Sending the number instead of a sentence removes the question.
+    /// **As a line**, the way `next` and `prev` go (#405): the engine's `speed` is the
+    /// command `gmuse ctl speed +4` sends too, so a view and a shell cannot mean two things.
+    fn set_speed(&self, speed: f64) {
+        self.line(&format!("speed {}", (speed - 1.0) * 100.0));
+    }
+
     fn seek(&self, to: SeekTo) {
         let to = match to {
             SeekTo::Absolute(d) => gmuse_proto::request::Seek::Absolute(d.as_secs_f64()),

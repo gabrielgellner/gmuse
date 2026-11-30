@@ -62,6 +62,8 @@ pub enum Instruction {
     /// **Already an audio type.** `SeekSpec` is text-shaped — "+10", "50%" — and
     /// resolving it is the boundary's job, so what arrives here is frames.
     Seek(crate::audio::SeekTo),
+    /// **Faster or slower, pitch moving with it** — #405. A factor: 1.04 is +4%.
+    Speed(f64),
     /// Skip forward, which the engine answers from the queue it owns.
     Next,
     /// **And backward, which is the pool's previous.** Not the inverse of `Next`:
