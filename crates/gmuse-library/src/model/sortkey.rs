@@ -35,6 +35,14 @@ impl SortKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// **A number that sorts as one** — #396. As text, a tempo of `98` files after `128`;
+    /// shifted to unsigned and zero-padded, the string order is the numeric order. Digits
+    /// sort before letters, so a numeric level's stand-in heading comes last.
+    pub fn numeric(n: i64) -> Self {
+        let shifted = (i128::from(n) - i128::from(i64::MIN)) as u128;
+        SortKey(format!("{shifted:020}"))
+    }
 }
 
 /// Leading articles stripped for sorting. Lower-case; the input is folded first.
