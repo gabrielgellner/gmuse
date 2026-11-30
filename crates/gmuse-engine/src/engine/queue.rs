@@ -96,6 +96,12 @@ pub struct Playing {
     /// The rows of the view last played from, so a rebuild stays inside it — see
     /// [`Playing::start`]. `None` is the whole library.
     within: Option<std::sync::Arc<std::collections::HashSet<gmuse_ids::copy::CopyId>>>,
+    /// **Steps back asked for while one is already on its way** — #391.
+    ///
+    /// Every `prev` used to ask for the entry before `window.from()`, which does not move
+    /// until an answer lands — so `3z` asked three times for the same track and went back
+    /// one. They are counted here instead and asked for in one go when the first answers.
+    further_back: usize,
 }
 
 impl Playing {
@@ -109,7 +115,16 @@ impl Playing {
             // launch's — which it did, at `0x5EED`.
             seed: gmuse_programme::fresh_seed(),
             within: None,
+            further_back: 0,
         }
+    }
+
+    /// **Whether a `prev` is already on its way** — queued, or asked and not answered.
+    pub fn going_back(&self) -> bool {
+        self.flight
+            .as_ref()
+            .is_some_and(|(_, w)| *w == Awaiting::LoadBack)
+            || self.queued.iter().any(|(_, w)| *w == Awaiting::LoadBack)
     }
 
     /// **The answer to `NeedNext`** — a `pop_front`, and no ask.
@@ -216,12 +231,31 @@ impl Playing {
             }
             Awaiting::LoadBack => {
                 self.supersede();
-                let back = cues.first().cloned();
-                self.window.replace(version, cues);
+                // **The furthest back**: `Before` answers nearest first, and `n` is how many
+                // steps were asked for. Only that one goes in the window — the rest are
+                // behind it, and a window looks forwards.
+                let back = cues.last().cloned();
+                self.window.replace(version, back.clone());
                 // **The position moves backwards too**, or the next refill carries on from
                 // where we *were* and the track after `prev` is the one we just left.
-                if let Some(cue) = &back {
-                    self.window.resume_at(cue.token);
+                let Some(cue) = back else {
+                    // Nothing before it. The steps asked for since have nowhere to go either.
+                    self.further_back = 0;
+                    return None;
+                };
+                self.window.resume_at(cue.token);
+                // **More steps came in while this one was asked**, so go on from here
+                // rather than load a track somebody has already pressed past.
+                if self.further_back > 0 {
+                    let n = std::mem::take(&mut self.further_back);
+                    self.push(
+                        Ask::Before {
+                            token: cue.token,
+                            n,
+                        },
+                        Awaiting::LoadBack,
+                    );
+                    return None;
                 }
                 self.window.take()
             }
@@ -396,6 +430,11 @@ impl Playing {
     /// **Go back.** With nothing playing that is the *last* entry, which is what
     /// `next::step` did with no current track: start at whichever end we walk from.
     pub fn skip_prev(&mut self) {
+        // **One further, not the same one again** — #391. See `further_back`.
+        if self.going_back() {
+            self.further_back += 1;
+            return;
+        }
         self.supersede();
         if let Some(from) = self.window.from() {
             self.push(Ask::Before { token: from, n: 1 }, Awaiting::LoadBack);
@@ -618,6 +657,65 @@ mod tests {
     }
 
     /// A handle whose other end nothing services, so asks pile up where they can be counted.
+    /// **`3z` goes back three tracks, not one three times** — #391.
+    ///
+    /// Each `prev` asked for the entry before `window.from()`, which does not move until an
+    /// answer lands, so three presses asked three times for the same track. Driven through a
+    /// librarian whose asks this test answers by hand, so what crosses the line is what is
+    /// asserted — not what `skip_prev` meant to queue.
+    #[test]
+    fn three_prevs_go_back_three_entries() {
+        let (desk, asks) = unserviced();
+        let mut playing = Playing::new();
+        playing.window.replace(1, [cue_of(cued(5))]);
+        playing.window.take();
+        assert_eq!(
+            playing.window.from(),
+            Some(5),
+            "nothing is playing to go back from"
+        );
+
+        for _ in 0..3 {
+            playing.skip_prev();
+        }
+        assert!(
+            playing.tick(&desk).is_none(),
+            "loaded before anything answered"
+        );
+
+        // The first ask is one step back from where we are.
+        let (ask, reply) = asks.try_recv().expect("the first prev was not asked");
+        assert_eq!(ask, Ask::Before { token: 5, n: 1 });
+        let window = |cues: Vec<u64>| Reply::Window {
+            standing: Standing {
+                version: 1,
+                total: 9,
+                ..Standing::default()
+            },
+            cues: cues.into_iter().map(cued).collect(),
+        };
+        reply.send(window(vec![4])).expect("answered");
+
+        // **Not loaded**: two more presses are waiting, so 4 is a track already pressed past.
+        assert!(
+            playing.tick(&desk).is_none(),
+            "loaded a track two presses ago"
+        );
+        let (ask, reply) = asks.try_recv().expect("the other two prevs were not asked");
+        assert_eq!(
+            ask,
+            Ask::Before { token: 4, n: 2 },
+            "the remaining presses were not asked for from where the first landed"
+        );
+        assert!(asks.try_recv().is_err(), "a press was asked for twice");
+
+        // Nearest first, so the furthest is last.
+        reply.send(window(vec![3, 2])).expect("answered");
+        let loaded = playing.tick(&desk);
+        assert_eq!(loaded.map(|c| c.token), Some(2), "did not land three back");
+        assert!(!playing.going_back(), "still going back after landing");
+    }
+
     fn unserviced() -> (
         Librarian,
         crossbeam_channel::Receiver<(Ask, crossbeam_channel::Sender<Reply>)>,
