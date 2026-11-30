@@ -6840,6 +6840,19 @@ Append here as decisions are made. Format: date, decision, rationale.
     use: let the queue play while a deck is beatmatched into it. It is shown in the mixer like any channel, so its being
     there is never a surprise.
 
+- **2026-11-30** **The beat analyser uses `beat_this`, and brings PyTorch, as a `tools/` extra (#401).** `decks.md` §8's
+  first step: tempos to the hundredth at the `inferred` rung. Chosen by measuring rather than by reputation, on tagged
+  dance tracks. librosa's tracker is quantized to its tempogram bins (123.05, 124.53, 129.20) and holds its beats to
+  that period. Folding the onset envelope aliases at whole-frame periods. A hand-written phase tracker failed outright.
+  `beat_this` (CPJKU, MIT) finds beat positions that follow the music, and a two-stage fit turns them into a tempo: runs
+  of regular gaps first, then a line through every on-grid beat. It proposes 25 of 26 tracks, twenty within 0.004 BPM of
+  their tags.
+
+  **Only in `tools/`, and only as an extra** (`uv run --extra beats`), because PyTorch is large and nothing else needs
+  it: the engine, the player and every other pass are untouched. On the Apple GPU it takes about 4 s a track. It
+  proposes nothing without a steady grid (≥80% of beats within an eighth of a beat, ≤20 ms spread): eight untagged
+  tracks from Bach to Enya all fall short, and a missing tempo is honest where a wrong one would outrank the tag.
+
 ## 14. Prior art worth reading
 
 Read these for the audio plumbing. None of them implement cmus's library model — that part is ours.

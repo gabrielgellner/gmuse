@@ -14,6 +14,11 @@ dependencies = [
     "typer>=0.15",
 ]
 
+[project.optional-dependencies]
+# **The beat analyser, and only it** — #401. `beat_this` brings PyTorch, which no other
+# pass needs, so it is an extra: `uv run --extra beats gmuse-tools beats propose`.
+beats = ["beat-this>=1.1"]
+
 [project.scripts]
 gmuse-tools = "gmuse_tools.cli:app"
 

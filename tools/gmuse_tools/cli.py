@@ -44,6 +44,7 @@ from gmuse_tools import (
     audit_dj,
     audit_identity,
     audit_library,
+    beats,
     bronze,
     covers,
     duplicates,
@@ -77,18 +78,21 @@ app = typer.Typer(
 
 identify_app = typer.Typer(no_args_is_help=True, help=identify.__doc__)
 quality_app = typer.Typer(no_args_is_help=True, help=quality.__doc__)
+beats_app = typer.Typer(no_args_is_help=True, help=beats.__doc__)
 genre_app = typer.Typer(no_args_is_help=True, help="Normalise genre tags — broad term first.")
 cache_app = typer.Typer(no_args_is_help=True, help=bronze.__doc__)
 audit_app = typer.Typer(no_args_is_help=True, help="Report what is wrong, and change nothing.")
 
 app.add_typer(identify_app, name="identify")
 app.add_typer(quality_app, name="quality")
+app.add_typer(beats_app, name="beats")
 app.add_typer(genre_app, name="genre")
 app.add_typer(cache_app, name="cache")
 app.add_typer(audit_app, name="audit")
 
 identify.register(identify_app)
 quality.register(quality_app)
+beats.register(beats_app)
 bronze.register(cache_app)
 credits_pass.register(app)
 joined.register(app)
