@@ -33,7 +33,9 @@ picker now, the same one `<leader>fg` opens.
     ^w w     put the keys in it, to reorder or remove
 
 `]q` and `[q` reach into it from whatever you are looking at, and they **move a cursor — they do not play anything**.
-Next and previous track are `z` and `v`, in the transport row, and they stay that whether it is open or shut.
+Next and previous track are `v` and `z`, in the transport row, and they stay that whether it is open or shut. A few
+seconds into a track, `z` goes back to its start first, and a second press goes back a track.
+`set prev_restarts_after=0` makes it always go back a track.
 
 It is as tall as the programme needs, up to twelve rows and never more than half the body. **It is an ordinary window**,
 which is why `^w w` works and why `dd` and `p` do there what they do everywhere else once the keys are in it. There is

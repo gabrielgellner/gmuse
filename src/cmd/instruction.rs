@@ -106,6 +106,13 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                 )),
                 (None, SettingValue::Scope(mode)) => Ok(Instruction::Scope(ScopeTo::Set(*mode))),
                 (None, SettingValue::OnDeviceGone(to)) => Ok(Instruction::OnDeviceGone(*to)),
+                (None, SettingValue::Millis(ms))
+                    if *key == crate::cmd::SettingKey::PrevRestartsAfter =>
+                {
+                    Ok(Instruction::PrevRestartsAfter(
+                        std::time::Duration::from_millis(u64::from(*ms)),
+                    ))
+                }
                 // A key `not_the_engines` admits whose value is neither: nothing to
                 // do, and saying so beats guessing.
                 _ => Err("that setting's value is not one the engine can act on"),
@@ -150,6 +157,26 @@ mod tests {
                 to.label()
             );
         }
+    }
+
+    /// **`prev_restarts_after` reaches the engine as itself, in milliseconds** — #391. Zero
+    /// too, because zero is the value that means cmus's `prev` and is easiest to drop as
+    /// "unset". And it is set, not toggled.
+    #[test]
+    fn prev_restarts_after_is_carried_to_the_engine() {
+        use std::time::Duration;
+        for ms in [0u64, 2_500, 3_000] {
+            let got = of(&format!("set prev_restarts_after={ms}"));
+            assert!(
+                matches!(got, Ok(Instruction::PrevRestartsAfter(d)) if d == Duration::from_millis(ms)),
+                "{ms} became {got:?}"
+            );
+        }
+        assert!(
+            of("set which_key_delay=300").is_err(),
+            "the instrument: the other setting in milliseconds is still refused"
+        );
+        assert!(of("toggle prev_restarts_after").is_err());
     }
 
     /// **`reshuffle` is shuffle on**, which the engine answers with a seed it has not used

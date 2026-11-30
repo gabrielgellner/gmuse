@@ -6772,6 +6772,30 @@ Append here as decisions are made. Format: date, decision, rationale.
   a native Swift program setting it, so it cannot see this; the cover was confirmed by looking at Control Centre. The
   unit tests cover the name rule and the encoding, and each fails under a one-line sabotage.
 
+- **2026-11-30** **`prev` restarts the track past three seconds, and goes back a track only near its start (#391).**
+  cmus's `prev` always went back a track, and gmuse inherited that. Nearly every other player restarts first: Apple
+  Music and Spotify at about three seconds, Android's Media3 behind a configurable threshold, and foobar2000 through a
+  component whose default is 2.5 seconds. A second press then goes back a track without any extra mechanism, because the
+  first press left the playhead at zero. This changes the meaning of the transport spec's `z` row, and that is why it is
+  recorded here.
+
+  - **Decided by whoever holds the playhead.** An attached engine decides for itself, for D-8's reason: a sender asking
+    "am I past three seconds?" reads a snapshot that may already be wrong, and the media keys are a sender in another
+    process. A player in this process is decided by the view. Both callers use the one rule, `audio::backed`.
+  - **`prev_restarts_after`, in milliseconds, defaulting to 3000.** `0` is cmus's `prev`. It is held by the engine, like
+    `on_device_gone`, and it outlives a rebuilt stream.
+  - **The run state is kept.** Paused mid-track, `z` lands at 0:00 still paused, which keeps `z` apart from `c`.
+  - **With a count, the restart is one step** (D-18). From mid-track `3z` restarts, then goes back two tracks, just as
+    three presses would.
+
+  **Two things had to be true for counts to mean that, and neither was.** A seek lands on the decoder thread, so
+  straight after a restart the position still reads where the track was, and the second press of `3z` restarted again.
+  Each side now caps the position by the time since its last restart, which the real playhead can never exceed. Second,
+  attached, every `prev` asked the librarian for the entry before `window.from()`, which does not move until an answer
+  lands. So `3z` asked three times for the same track and went back one, which had been true since the engine took the
+  queue. Steps that arrive while one is on its way are now counted and asked for together from where the first one
+  lands, and the tracks in between are never loaded.
+
 ## 14. Prior art worth reading
 
 Read these for the audio plumbing. None of them implement cmus's library model — that part is ours.

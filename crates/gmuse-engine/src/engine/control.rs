@@ -244,6 +244,8 @@ impl Control {
                         announced: 0,
                         folded: desk.moved(),
                         generation: player.stream_generation(),
+                        prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
+                        restarted: None,
                     };
 
                     loop {
@@ -415,6 +417,17 @@ struct Held {
     /// after a device came back. A generation that can repeat is one a `When::Frame`
     /// cannot be checked against, which is the whole point of #212.
     generation: u32,
+    /// **How far in `prev` restarts rather than going back** — #391. Held here rather than
+    /// on the player so it outlives a rebuilt stream, which is the trouble `on_device_gone`
+    /// had to be carried across by hand.
+    prev_restarts_after: Duration,
+    /// **When `prev` last sent this track back to the top**, cleared by every load and join.
+    ///
+    /// A seek lands on the decoder thread, so for a moment after one `player.position()`
+    /// still says where the track *was*. `3z` arrives as three `prev`s inside that moment,
+    /// and the second would read the stale position and restart again — so the playhead is
+    /// taken as no later than the time since the restart, which it can never exceed.
+    restarted: Option<std::time::Instant>,
 }
 
 /// Why the loop gave up the stream.
@@ -794,12 +807,30 @@ impl Held {
     /// [`spliced`]: Held::spliced
     fn joined(&mut self) {
         self.sounding = self.next_cue.take().map(|cue| (cue, false));
+        self.restarted = None;
     }
 
     /// **A load sounds now**, unlike a splice — and it abandons anything spliced behind it.
     fn loaded(&mut self, cue: super::window::Cue) {
         self.next_cue = None;
         self.sounding = Some((cue, false));
+        self.restarted = None;
+    }
+
+    /// **How far into this track the playhead is, as far as `prev` is concerned** — #391.
+    ///
+    /// The player's position, capped by the time since `prev` last restarted it: see
+    /// `restarted`. A going-back already on its way counts as the top of a track, because the
+    /// position is still the track being left — and a second `prev` then is a second step
+    /// back, not a restart of something already abandoned.
+    fn heard(&self, position: Duration) -> Duration {
+        if self.queue.going_back() {
+            return Duration::ZERO;
+        }
+        match self.restarted {
+            Some(at) => position.min(at.elapsed()),
+            None => position,
+        }
     }
 }
 
@@ -906,11 +937,24 @@ fn apply(
         // the pool's order".
         //
         // A play *history* is still a design question, and a different feature.
+        //
+        // **Past a few seconds it restarts instead** — #391, `audio::backed`. Decided here
+        // and not by the sender, which is D-8's reason: the media keys are another process.
         Instruction::Prev => {
-            // **Always asked**, because what precedes the position is never in the window —
-            // a window looks forwards. Loaded on the tick the answer arrives.
-            held.queue.skip_prev();
-            false
+            let heard = held.heard(player.position());
+            match crate::audio::backed(held.playing.is_some(), heard, held.prev_restarts_after) {
+                crate::audio::Backing::Restart => {
+                    player.seek(crate::audio::SeekTo::Absolute(Duration::ZERO));
+                    held.restarted = Some(std::time::Instant::now());
+                    true
+                }
+                crate::audio::Backing::Previous => {
+                    // **Always asked**, because what precedes the position is never in the
+                    // window — a window looks forwards. Loaded on the tick the answer arrives.
+                    held.queue.skip_prev();
+                    false
+                }
+            }
         }
 
         // **A volume change is not a transport discontinuity**, so §7.8 has nothing
@@ -965,6 +1009,11 @@ fn apply(
         // and nothing now.
         Instruction::OnDeviceGone(to) => {
             player.set_on_device_gone(to);
+            false
+        }
+        // A setting, so nothing moves now.
+        Instruction::PrevRestartsAfter(to) => {
+            held.prev_restarts_after = to;
             false
         }
 
@@ -1126,6 +1175,8 @@ mod tests {
             announced: 0,
             folded: 0,
             generation: 0,
+            prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
+            restarted: None,
         };
 
         let first = a_cue(1);
@@ -1172,6 +1223,8 @@ mod tests {
             announced: 0,
             folded: 0,
             generation: 0,
+            prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
+            restarted: None,
         };
         held.loaded(a_cue(1));
         held.spliced(a_cue(2));
@@ -1186,6 +1239,141 @@ mod tests {
             held.sounding.as_ref().map(|(c, _)| c.token),
             None,
             "a join after a load promoted nothing, so it cleared what was sounding"
+        );
+    }
+
+    /// **`prev` past the threshold restarts the same entry, and keeps it paused** — #391.
+    ///
+    /// Driven through `apply` against a player with no device, so it is the engine's decision
+    /// and not the rule's that is asserted. **The entry is asserted apart from the position**:
+    /// a `prev` that went back a track and loaded something would also land near zero.
+    #[test]
+    fn prev_past_the_threshold_restarts_the_same_entry() {
+        let dir = std::env::temp_dir().join("gmuse-prev-restarts");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("tone.wav");
+        // Twenty seconds, so the playhead can be well past three and still inside it.
+        crate::audio::tests::wav(&track, 48_000 * 20);
+
+        let player = PlayerHandle::headless(
+            PlayerConfig {
+                device: None,
+                rate: None,
+                resample: Default::default(),
+                volume: 1.0,
+                on_device_gone: Default::default(),
+            },
+            null::Pace::Fast,
+        )
+        .expect("a player with no device");
+        // **Put there, not played there**: the renderer runs flat out, so playing to a point
+        // overshoots it — to the end of the track, the first time this was written.
+        player.load(crate::audio::TrackSource::plain(&track));
+        player.pause();
+        player.seek(crate::audio::SeekTo::Absolute(Duration::from_secs(10)));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while player.position() < Duration::from_secs(5) && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let before = player.position();
+        assert!(
+            before >= crate::audio::PREV_RESTARTS_AFTER,
+            "the playhead never got past the threshold, so this asks nothing: {before:?}"
+        );
+
+        let (ask_tx, asks) = unbounded();
+        let (want_tx, _wants) = unbounded();
+        let desk = Librarian::new(
+            ask_tx,
+            want_tx,
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        );
+        let mut held = Held {
+            queue: super::super::queue::Playing::new(),
+            playing: Some("a recording".into()),
+            pending: None,
+            next_cue: None,
+            resuming: None,
+            sounding: None,
+            announced: 0,
+            folded: 0,
+            generation: 0,
+            prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
+            restarted: None,
+        };
+        held.loaded(a_cue(7));
+
+        let moved = apply(&player, Instruction::Prev, &desk, &[], &mut held);
+
+        assert!(
+            moved,
+            "a restart is a position discontinuity and was not announced"
+        );
+        assert!(!held.queue.going_back(), "it went back a track instead");
+        assert_eq!(
+            held.sounding.as_ref().map(|(c, _)| c.token),
+            Some(7),
+            "the entry sounding changed"
+        );
+        held.queue.tick(&desk);
+        assert!(
+            asks.try_recv().is_err(),
+            "the librarian was asked for a track"
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while player.position() >= Duration::from_secs(1) && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(
+            player.position() < Duration::from_secs(1),
+            "it did not go back to the top: {:?}",
+            player.position()
+        );
+        assert_eq!(
+            player.state(),
+            State::Paused,
+            "a restart started a paused track"
+        );
+    }
+
+    /// **A second `prev` straight after a restart goes back, even before the seek lands** —
+    /// #391. The position is still the old one for a moment; `heard` caps it by the time
+    /// since the restart, which is what `3z` relies on.
+    #[test]
+    fn a_prev_just_after_a_restart_reads_as_the_top() {
+        let mut held = Held {
+            queue: super::super::queue::Playing::new(),
+            playing: Some("a recording".into()),
+            pending: None,
+            next_cue: None,
+            resuming: None,
+            sounding: None,
+            announced: 0,
+            folded: 0,
+            generation: 0,
+            prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
+            restarted: None,
+        };
+        let stale = Duration::from_secs(90);
+        assert_eq!(
+            held.heard(stale),
+            stale,
+            "with no restart the position is read as it is"
+        );
+
+        held.restarted = Some(std::time::Instant::now());
+        assert!(
+            held.heard(stale) < crate::audio::PREV_RESTARTS_AFTER,
+            "a stale position straight after a restart would restart again"
+        );
+
+        held.loaded(a_cue(8));
+        assert_eq!(
+            held.heard(stale),
+            stale,
+            "a load did not forget the restart"
         );
     }
 

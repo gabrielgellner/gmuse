@@ -224,6 +224,8 @@ pub enum SettingKey {
     WhichKeyDelay,
     /// What a departed output does to playback — #318.
     OnDeviceGone,
+    /// How far into a track `prev` restarts it rather than going back — #391.
+    PrevRestartsAfter,
 }
 
 /// Which loudness tag to follow, per ReplayGain 2.0.
@@ -294,6 +296,8 @@ impl SettingKey {
 
             // **The stream's**, which the engine holds — #318.
             SettingKey::OnDeviceGone => None,
+            // **The playhead's**, which the engine holds — #391.
+            SettingKey::PrevRestartsAfter => None,
 
             // **A view's own**, and meaningless to a process with no screen.
             SettingKey::AlbumHeaders => Some("album headers are a view's layout"),
@@ -330,6 +334,7 @@ impl SettingKey {
             SettingKey::ReplayGain => "replaygain",
             SettingKey::WhichKeyDelay => "which_key_delay",
             SettingKey::OnDeviceGone => "on_device_gone",
+            SettingKey::PrevRestartsAfter => "prev_restarts_after",
         }
     }
 
@@ -347,6 +352,7 @@ impl SettingKey {
             "replaygain" => SettingKey::ReplayGain,
             "which_key_delay" => SettingKey::WhichKeyDelay,
             "on_device_gone" => SettingKey::OnDeviceGone,
+            "prev_restarts_after" => SettingKey::PrevRestartsAfter,
             _ => return None,
         })
     }
@@ -364,6 +370,7 @@ impl SettingKey {
         SettingKey::ReplayGain,
         SettingKey::WhichKeyDelay,
         SettingKey::OnDeviceGone,
+        SettingKey::PrevRestartsAfter,
     ];
 }
 
