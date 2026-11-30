@@ -23,10 +23,15 @@ structured."
 **gmuse is a way to interact with music, not a thing to look at.** It is driven from the keyboard, it is off screen most
 of the time, and its job is to make the next action cheap — not to fill a terminal with something worth watching.
 
-This is a scope rule, not a mood. It is why there are no visualizers and no album art in the terminal (the system's Now
-Playing shows the cover — §13, 2026-11-13), and it is also why a remote socket, media keys and session resumption matter
-more than they look: the interface has to be usable when it is not in front of you. When a feature is arguable, the
-question is whether it makes acting faster or only makes looking nicer.
+This is a scope rule, not a mood. It is why there is no album art in the terminal (the system's Now Playing shows the
+cover — §13, 2026-11-13), and it is also why a remote socket, media keys and session resumption matter more than they
+look: the interface has to be usable when it is not in front of you. When a feature is arguable, the question is whether
+it makes acting faster or only makes looking nicer.
+
+**A picture passes that test when it is an instrument** (§13, 2026-11-30). A waveform that shows a phrase coming, a
+level meter, an EQ curve: each makes the next action cheaper, and DJ work cannot be done well without them. Those are
+in, drawn with the kitty graphics protocol, which the TUI now requires. A picture that is only worth looking at is still
+out.
 
 ### In scope
 
@@ -41,8 +46,8 @@ question is whether it makes acting faster or only makes looking nicer.
 
 ### Decided out — revisit deliberately, not by accident
 
-- Album art in any form (no sixel, no ueberzug, no kitty graphics, no `image`)
-- Visualizers, spectrum displays
+- Album art in the terminal. The system's Now Playing shows it (§13, 2026-11-13). _Visualizers were on this list and
+  came off it on 2026-11-30: an instrument like a waveform or a meter is in, decoration is still out (see above)._
 - Lyrics, synced or otherwise
 - Podcasts, RSS
 - Commercial and scraped streaming services: no Spotify, no YouTube, no yt-dlp
@@ -6815,6 +6820,25 @@ Append here as decisions are made. Format: date, decision, rationale.
   Import reads `TBPM` (and Vorbis/iTunes `BPM`) at the tag rung. A library imported before this has no tempos until its
   files are imported again, which adds facts and moves nothing. A view cannot send the fact yet: correcting a tempo is
   an edit, but no gesture exists, so it goes through `shelf apply` until one does.
+
+- **2026-11-30** **Four decisions for DJ mode, made with `decks.md` (#399).**
+  - **Visualizers come off §1's "decided out" list, and the TUI requires kitty graphics.** The rule was about not
+    building something to stare at, and it was right about that. It was wrong to reach instruments: a waveform that
+    shows a phrase coming, a meter, an EQ curve all make the next action cheaper, and the vision document had already
+    named waveforms as the boundary under pressure. The test in §1 is now whether a picture is an instrument.
+    **Required, not optional:** the TUI needs the kitty graphics and keyboard protocols, as `vimtracker` does, so kitty
+    and Ghostty, and not Terminal.app or a plain tmux. What does not draw is untouched: the engine, `gmuse ctl`, the
+    media keys and every `shelf` command run anywhere. Album art in the terminal stays out by the same test.
+  - **DSP is copied from `vimtracker`, not shared.** Same author, tested code (biquad, smoothers, filters, an EQ), but a
+    shared crate would tie two release cycles together, and the author does not want the projects coupled. A copied file
+    names where it came from in its header. Copying adds no dependency.
+  - **Varispeed moves the pitch, like a record.** Key lock needs time-stretching good enough for music, which is a real
+    implementation effort or a C++ dependency. It stays a future direction; vinyl mode is what controllers default to
+    and is enough to beatmatch.
+  - **The player keeps playing when a deck loads.** It is a mixer channel like any deck (`decks.md` §1). DJ software has
+    no player, so there is no precedent to follow; the nearest thing is an auto-DJ feeding a deck, which is exactly the
+    use: let the queue play while a deck is beatmatched into it. It is shown in the mixer like any channel, so its being
+    there is never a surprise.
 
 ## 14. Prior art worth reading
 
