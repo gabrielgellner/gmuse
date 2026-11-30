@@ -145,6 +145,9 @@ pub enum Levels {
 pub struct Level {
     pub field: crate::query::format::Field,
     /// `None` is the value itself — every level before #79 was this.
+    ///
+    /// **A depth on a hierarchy, a band width on a number** (#138): `genre@1` is the broad
+    /// term, `bpm@4` files 127.5 under `124–127`. The field says which.
     pub at: Option<u8>,
 }
 

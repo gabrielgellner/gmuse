@@ -19,8 +19,13 @@ Artist then album is a **default**, not the shape of the thing:
 
     :view levels genre,album     by genre
     :view levels year,album      by year
+    :view levels year@10,album   by decade
+    :view levels bpm@4,album     by tempo, in bands of four: 124–127, 128–131
     :view levels label,album     by imprint
     :view levels                 back to artist,album
+
+On a number, `@` is a band width; on a genre it is a depth (`genre@1` is the broad term). A track with no tempo files
+under "Nothing said", after every band.
 
 The rows are the same either way — this is how the set is _drawn_, not which tracks are in it, so regrouping never
 changes what you are looking at.

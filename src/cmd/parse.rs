@@ -681,8 +681,12 @@ pub fn levels_spec(rest: &str) -> Result<crate::shelf::Levels, ParseError> {
 /// **Two kinds of field have a graph to climb, and they are different
 /// graphs.** A facet climbs the codelist; an artist climbs the monikers, so
 /// `file_under@1` is the act behind the credit — AFX and Aphex Twin on one
-/// shelf, Adele on her own because she needs no relation to have one. Nothing
-/// else has either, and `year@2` is refused rather than silently ignored.
+/// shelf, Adele on her own because she needs no relation to have one.
+///
+/// **On a number, `@` is a band width instead** — #138's tempo bands. `bpm@4` files 127.5
+/// under `124–127` and `year@10` is a decade. One slot, read by the field: a hierarchy has
+/// depths and a number has widths, and neither has the other. A text field with no
+/// hierarchy still refuses it rather than silently ignoring it.
 fn level(spec: &str) -> Result<crate::shelf::Level, ParseError> {
     use crate::query::format::Field;
 
@@ -696,7 +700,10 @@ fn level(spec: &str) -> Result<crate::shelf::Level, ParseError> {
                 .ok()
                 .filter(|n| *n >= 1)
                 .ok_or_else(|| {
-                    ParseError::Bad(depth.trim().into(), "hierarchy level, 1 or more")
+                    ParseError::Bad(
+                        depth.trim().into(),
+                        "hierarchy level or band width, 1 or more",
+                    )
                 })?;
             (name.trim(), Some(n))
         }
@@ -706,10 +713,11 @@ fn level(spec: &str) -> Result<crate::shelf::Level, ParseError> {
         field,
         Field::Facet(_) | Field::Artist | Field::AlbumArtist | Field::FileUnder
     );
-    if at.is_some() && !climbable {
+    let banded = field.kind() == crate::query::format::Kind::Number;
+    if at.is_some() && !climbable && !banded {
         return Err(ParseError::Bad(
             spec.into(),
-            "level on a field with no hierarchy",
+            "level on a field with no hierarchy and no number to band",
         ));
     }
     Ok(crate::shelf::Level { field, at })
@@ -1144,11 +1152,17 @@ mod tests {
             "a level with no depth is unchanged"
         );
 
-        // **A depth on something with no hierarchy is refused at the parse**,
-        // not silently ignored: nothing in the model climbs a year.
-        assert!(parsed("levels year@2,album").is_err());
+        // **A depth on text with no hierarchy is refused at the parse**, not
+        // silently ignored: nothing in the model climbs a title.
+        assert!(parsed("levels title@2,album").is_err());
         // And a level number has to be one or more — `@0` names nothing.
         assert!(parsed("levels genre@0,album").is_err());
+
+        // **On a number, `@` is a band width** (#138), and it writes back too.
+        let banded = parsed("levels bpm@4,album").expect("a tempo band parses");
+        assert_eq!(banded.written(), "bpm@4,album");
+        assert!(parsed("levels year@10,album").is_ok(), "a decade");
+        assert!(parsed("levels bpm@0,album").is_err(), "a band of nothing");
     }
 
     /// **The flag and the `:` line are one parser** — #182.
@@ -1176,7 +1190,7 @@ mod tests {
 
         // And the flag refuses what the line refuses, rather than falling back
         // to the default and drawing a tree nobody asked for.
-        assert!(super::levels_spec("year@2,album").is_err());
+        assert!(super::levels_spec("title@2,album").is_err());
         assert!(super::levels_spec("nosuchfield,album").is_err());
 
         // `flat` parses — it is a real `Levels` — and `pair()` is `None`,
