@@ -618,6 +618,8 @@ pub struct Ui {
     /// for the same reason: a seek lands on the decoder thread, so the position reads stale
     /// for a moment after one.
     prev_restarted: Option<Instant>,
+    /// **A splice the decoder let go of, to offer again** — #388, `splice_next`.
+    withdrawn: Option<CopyId>,
     pub count: Option<usize>,
     /// The view before the current one, for `g<Tab>`.
     /// Show a relative-distance gutter beside list rows.
@@ -1021,6 +1023,7 @@ impl Ui {
             which_key_delay: Duration::from_millis(DEFAULT_WHICH_KEY_DELAY_MS),
             prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
             prev_restarted: None,
+            withdrawn: None,
             count: None,
             relative_numbers: false,
             pending_next: None,
@@ -2228,7 +2231,7 @@ fn drain_player_events(ui: &mut Ui, ctx: &Context<'_>) {
             // pool as it stands right now. Nothing is announced ahead of time
             // and nothing can go stale between announcing and playing.
             crate::audio::PlayerEvent::NeedNext => {
-                let next = announce_next(ui, ctx);
+                let next = splice_next(ui, ctx);
                 ui.audit.line(
                     "next",
                     &match next.as_ref() {
@@ -2255,6 +2258,14 @@ fn drain_player_events(ui: &mut Ui, ctx: &Context<'_>) {
             crate::audio::PlayerEvent::DeviceLost(e) => {
                 ui.audit.line("device", &format!("lost: {e}"));
                 ui.notify(format!("device lost: {e}"));
+            }
+            // Kept to be offered again — #388, `splice_next`.
+            crate::audio::PlayerEvent::Unspliced => {
+                ui.audit.line(
+                    "next",
+                    "the splice was dropped by a seek; offering it again",
+                );
+                ui.withdrawn = ui.pending_next.take();
             }
             crate::audio::PlayerEvent::DeviceChanged => {
                 ui.audit.line("device", "output rerouted by the OS");
@@ -2418,6 +2429,21 @@ fn advance_here(ui: &mut Ui, ctx: &Context<'_>, forward: bool) {
 /// the queue is popped and a wrapped shuffle reseeded exactly once, at the
 /// point the decision is made. `playback.current` deliberately stays put —
 /// the track it names is still the one being heard.
+/// **What to splice on when the decoder asks** — the next track, or the splice it let go.
+///
+/// **A splice the decoder dropped is offered again** — #388. A seek in the last second sent
+/// the decoder back to the track being heard, and `Unspliced` said so; resolving afresh would
+/// skip a queued one, which `announce_next` has already popped.
+fn splice_next(ui: &mut Ui, ctx: &Context<'_>) -> Option<crate::audio::TrackSource> {
+    match ui.withdrawn.take() {
+        Some(id) => {
+            ui.pending_next = Some(id);
+            source_for(ui, ctx, id).map(|(source, _)| source)
+        }
+        None => announce_next(ui, ctx),
+    }
+}
+
 fn announce_next(ui: &mut Ui, ctx: &Context<'_>) -> Option<crate::audio::TrackSource> {
     let (id, source) = next::next_with_source(next_input(ui))?;
     match source {
@@ -20947,6 +20973,58 @@ mod tests {
         fn last_short_frames(&self) -> u32 {
             0
         }
+    }
+
+    /// **In process, a splice the decoder let go of is offered again** — #388.
+    ///
+    /// `pending_next` is a track announced and never heard. Asked again, the view must hand
+    /// back that one rather than resolve afresh, which from the queue would skip it. The
+    /// instrument is that resolving afresh *would* have answered a different track here.
+    #[test]
+    fn a_dropped_splice_is_offered_again_in_process() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        expand_to_tracks(&mut ui, &store);
+        let tracks = ui.tree.tracks_for(&ui.library);
+        assert!(
+            tracks.len() >= 2,
+            "not enough tracks to tell two answers apart"
+        );
+        let path = |ui: &Ui, id| source_for(ui, &ctx, id).map(|(s, _)| s.path);
+
+        ui.playback.current = Some(tracks[0]);
+        let afresh = next::next_with_source(next_input(&ui)).map(|(id, _)| id);
+        assert_ne!(
+            afresh,
+            Some(tracks[0]),
+            "resolving afresh gives the dropped one anyway"
+        );
+
+        // Announced and still waiting for its join: a second ask wants the track after.
+        ui.pending_next = Some(tracks[0]);
+        let after = splice_next(&mut ui, &ctx).map(|s| s.path);
+        assert_ne!(
+            after,
+            path(&ui, tracks[0]),
+            "a splice still owed its join was offered again"
+        );
+
+        // Dropped by a seek, which the decoder said.
+        ui.pending_next = None;
+        ui.withdrawn = Some(tracks[0]);
+        let offered = splice_next(&mut ui, &ctx).map(|s| s.path);
+        assert!(offered.is_some(), "nothing was offered");
+        assert_eq!(
+            offered,
+            path(&ui, tracks[0]),
+            "a different track was spliced"
+        );
+        assert_eq!(
+            ui.pending_next,
+            Some(tracks[0]),
+            "the re-offer is not owed its `Loaded`"
+        );
     }
 
     /// **A transport whose playhead never moves**, so a seek that has not landed yet is the

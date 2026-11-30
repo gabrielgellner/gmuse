@@ -303,6 +303,14 @@ pub enum PlayerEvent {
     /// the decoder gives up and finishes the track, which is simply the
     /// non-gapless behaviour rather than a failure.
     NeedNext,
+    /// **The track spliced on last was let go, unheard** — #388.
+    ///
+    /// A seek in the last second goes back to the track being heard, and the one spliced
+    /// behind it is dropped: its `Loaded` will never come. The next `NeedNext` should offer
+    /// it again rather than whatever follows it. Said, not inferred: a second `NeedNext`
+    /// with no `Loaded` between is also what a track shorter than the ring produces, and
+    /// that one wants the track *after*.
+    Unspliced,
     /// The loaded track played to its end and nothing followed it.
     Finished,
     /// Decoding or demuxing failed; the track was abandoned.

@@ -6179,9 +6179,11 @@ fn a_restarted_engine_comes_back_where_it_was_and_paused() {
     // has a second track behind it, so a pause can land on the *other* recording or on
     // nothing; either is loaded again rather than asserted on. And there is **no seek**:
     // the decoder reads ahead, on a track this short it is already inside the next file,
-    // and a seek goes where the decoder is — so seeking put the playhead 0.3 s into the
-    // other tone. Where it is paused is where the pause happened to land, which is as
-    // good a place as a chosen one so long as it is not the top of the track.
+    // and a seek went where the decoder was — so seeking put the playhead 0.3 s into the
+    // other tone. That was #388, since fixed and tested in the decoder, where the
+    // timing can be held still; this one still does not need a seek. Where it is
+    // paused is where the pause happened to land, which is as good a place as a
+    // chosen one so long as it is not the top of the track.
     let client = Client::connect(&engine.socket, "test", "0").expect("connect");
     let underway = |p: &serde_json::Value| named(p) && seconds_in(p) >= 0.15;
     let caught = |p: &serde_json::Value| underway(p) && p["state"] == "paused";
