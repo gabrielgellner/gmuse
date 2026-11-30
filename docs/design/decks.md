@@ -1,0 +1,179 @@
+# What a deck is: decks, mixer, routing and tempo
+
+**Status: proposal, not built** (#399). [`gmuse-engine-architecture.md`](gmuse-engine-architecture.md) §11.2 settles
+that decks decode fully into RAM beside the streaming player, and then defers the rest: _"buffer lifecycle, scratch
+modelling, what a deck is — is its own design phase."_ This is that phase. It also answers §16's open question 5, output
+routing.
+
+Settled with the author, and not to be reargued here: **§2's routing** (one bus graph, three ways to send it to
+hardware, and a recorder that hears only the program) and **§3's tempo model** (precise track tempo, whole-number
+targets, sync by grid). Everything else is proposal, and §9 lists what still needs a decision.
+
+## 1. A deck is a channel with a whole track in memory
+
+A **channel** is one input to the mixer: a source of frames, plus the per-channel controls of §5. There are two kinds of
+source, and the difference is the whole of what a deck is:
+
+| source            | frames come from                          | can do                                             |
+| ----------------- | ----------------------------------------- | -------------------------------------------------- |
+| **the player**    | the decoder thread, streamed through rtrb | play, pause, seek, gapless next, the queue         |
+| **a deck** (A, B) | a buffer holding the whole track, decoded | all of that, plus varispeed, loops, jumps, scratch |
+
+**The player is a channel too.** #224 settled that the player is a deck plus a queue; in the mixer that means the
+player's stream enters the same summing stage as a deck, with the same fader. So "DJ mode" is not a second engine you
+switch to: it is the mixer showing two more channels. Nothing pauses the player implicitly when a deck loads.
+
+**Ordinary playback never becomes full decode.** §11.2 is explicit and this keeps it: one song at a time, streamed, is
+what the program is for. A deck is a second way to get frames to the mixer, chosen per channel.
+
+A deck holds:
+
+- **the buffer**: the recording decoded once, at the source rate, interleaved `f32`. A six-minute stereo track at 44.1
+  kHz is about 127 MB. Decoded on a loader thread, handed to the RT side as an owned pointer through `ctl_ring`, and
+  returned through `retire_ring` to be freed off the RT thread (I2).
+- **the playhead**: a fractional source-frame position (`f64`), advanced by `rate × source/device` per output frame.
+  Fractional because varispeed reads between samples; §6 says how.
+- **the rate**: 1.0 is the track's own speed. Varispeed and sync move this and nothing else.
+- **run state**: `RunState { Paused, Armed { at }, Running }`, the deck-side type #224 deferred until something could
+  produce `Armed` (quantized start, phase 6).
+- **cue point and loops**: as data, per D-14 and `deck.loop`. A loop here is a deck feature, not a playback mode;
+  [`playback-programme.md`](playback-programme.md) keeps `repeat` with the librarian.
+
+## 2. Buses and routing — settled
+
+**What you hear and what is recorded are different mixes**, and that separation is what makes a laptop with stereo out a
+working DJ setup.
+
+- **The program bus** is every channel after its fader and the crossfader, then master gain. **The recorder taps this
+  and only this.** A deck with its fader down is not in it, so a track being prepared is never in a recording.
+- **The cue bus** is every channel with cue (pre-listen) on, taken **before** its fader, so a deck can be heard while it
+  is still silent in the program.
+
+How the two reach hardware is a **routing setting**, not an architecture:
+
+| routing      | output 1–2                                  | output 3–4 | for                                                            |
+| ------------ | ------------------------------------------- | ---------- | -------------------------------------------------------------- |
+| **combined** | program + cue, blended by a cue/master knob | —          | a laptop: mixing a recording on one stereo out                 |
+| **split**    | L: program in mono · R: cue in mono         | —          | headphones on one stereo out, cueing unheard                   |
+| **separate** | program                                     | cue        | a four-output interface: live, the room hears only the program |
+
+**Combined is the default**, because it is the one that works with nothing plugged in. The trade it makes is stated, not
+hidden: anyone listening to the speakers hears what you are cueing. The recording is never affected in any routing,
+because the recorder sits before the routing.
+
+**One device, never two.** Separate routing uses one interface's channel pairs. A cue bus on a second device (a USB
+headphone dongle) means two clocks drifting apart, which needs resampling between them; that is §16's question 5 and it
+stays out until somebody needs it. The 4-out case covers the author's setup.
+
+## 3. Tempo — settled
+
+**A track's tempo is a fact about the recording, and it is precise.** `Fact::RecordingTempoAsserted` (#138) holds it in
+hundredths, sourced: a person over an analyser over a tag. Most tags are rounded (`128`, `125.00`), so a beat analyser
+writing at the `inferred` rung is what makes them precise.
+
+**A deck plays at a target tempo the person chooses, and that can be a whole number.** Both decks at 128, the next one
+at 126. The deck's rate is computed when the target is set:
+
+```
+rate = target ÷ track tempo        (f64, at the moment it is set)
+```
+
+A 127.96 track plays at 128.00 with a rate of 1.0003. **What must be precise is the track's tempo, not the target.** At
+128 BPM, a tempo wrong by 0.5 (a rounded tag) is a 0.39% speed error, and two decks drift an audible 20 ms apart in
+about five seconds. At 0.01 BPM, about four minutes. Hundredths is therefore the floor for the stored tempo, and an
+analyser that can do better is a reason to move `Bpm` to thousandths, which is a type change and a cache bump, not a
+model change.
+
+**Sync is the grid, not the number.** Even a perfect tempo drifts, through resampling rounding and tracks that are not
+quite steady. Sync matches the **rate** from the tempos and then keeps the **phase** aligned to each deck's beat grid,
+correcting continuously by tiny rate adjustments. Stored BPM is the first guess and the grid is the answer.
+
+**Varispeed moves the pitch (vinyl mode) first.** Key lock needs time-stretching, which is a separate and harder problem
+with a dependency decision attached (§9). Vinyl mode is what every controller defaults to and is enough to beatmatch.
+
+## 4. The beat grid
+
+An **analysis artifact**, per §11.4: computed by an analysis worker, keyed by the audio hash, delivered once per load
+and never streamed (I12). The first version is the constant grid every DJ program starts from:
+
+- **tempo**, to at least the hundredth, and the reason the analyser writes `RecordingTempoAsserted` too;
+- **the first downbeat**, as a source-frame offset.
+
+A beat's position is then `first + n × (60 / tempo) × source rate`, which is all sync, beatjump (`8z` in deck mode,
+D-18) and quantize need. **Variable grids** (live drums, tempo changes) come later and do not change that interface: a
+grid answers "where is beat _n_", and how it knows is its own business.
+
+## 5. Per-channel controls
+
+Each channel, the player's included, has:
+
+- **trim**: input gain, so a quiet and a loud master meet at the fader. ReplayGain already computes this per track.
+- **a three-band EQ with full kills**: low, mid, high, each from kill (−∞) to a modest boost. An isolator rather than a
+  hi-fi EQ, because killing the bass of the incoming track is the most-used move in a mix.
+- **a filter**: one knob, low-pass below the centre and high-pass above it, flat in the middle.
+- **the channel fader**, then the **crossfader** with a selectable curve.
+
+All of it is **performance state, owned by the RT side** (I14), smoothed per §9.6 so a jump in a knob is not a click,
+and changed through the performance ring (I7) when it comes from a controller.
+
+**It has to be measured.** Three filters and a fader on three channels, every buffer, is exactly where the ~1% CPU
+target would be lost quietly. Each piece lands with a measurement inside the running engine, per the CLAUDE.md lesson
+that a throughput loop understates the real cost.
+
+## 6. What the RT callback does
+
+Today it drains one ring. With decks it does, per buffer:
+
+1. drain the player's ring into the player channel;
+2. for each running deck, read the buffer at the playhead with interpolation and advance it by the rate;
+3. apply each channel's trim, EQ, filter and fader;
+4. sum into the program and cue buses; apply the crossfader and master gain;
+5. hand the program bus to the recorder's ring, and route program and cue to the output per §2.
+
+**Reading at a fractional playhead** is the resampler question §11.3 raises. The streaming path's rubato is built for
+one ratio per track, and §11.3 marks how far its ratio can move at runtime as unverified and says it does not run in
+reverse. It already calls for a cubic or Hermite interpolator for scratching, and the proposal is that the same one
+serves varispeed. Whether its quality is good enough at small rate changes is a listening test, and rubato with a
+smoothed ratio is the fallback if it is not.
+
+Every step is bounded, allocation-free and lock-free (I2). The buffers are read, never resized; a load swaps a pointer.
+
+## 7. Loading a deck
+
+`deck.load { deck, recording }` names a **recording** (I17); the librarian resolves which file on this device, as it
+does for the player. A loader thread decodes the whole file, the beat grid comes from the analysis cache or is queued
+for analysis, and the buffer is handed over. The deck reports `loaded` when the buffer arrives, not when it is asked
+for.
+
+Load is explicit and never follows the browser cursor (D-17). Loading into a deck that is playing is refused unless
+forced, because a mis-typed load during a mix is unrecoverable live.
+
+## 8. Order of work
+
+Each step is useful on its own, and none needs the next:
+
+1. **The beat analyser**: tempo to the hundredth at the `inferred` rung, and the constant grid as an artifact.
+2. **Varispeed on the player**: rate on the streaming channel, vinyl mode, measured.
+3. **The channel strip on the player**: trim, EQ with kills, filter, measured against the CPU target.
+4. **The mixer and routing**: the summing stage, program and cue buses, the three routings of §2, and the recorder tap.
+   From here the player alone can be recorded through the strip.
+5. **Two decks**: full-decode buffers, the loader, playhead interpolation, cue, `deck.load`. From here a mix can be
+   recorded on a laptop, per §2's combined routing.
+6. **Sync and quantize**: grid phase correction, `Armed`, beatjump in beats.
+7. **The performance log and automation**: engine-architecture phases 8 and on.
+
+These map onto engine-architecture §15's phase 6 (scheduling, grids) and phase 7 (decks), split finer so each lands with
+its measurement.
+
+## 9. What still needs a decision
+
+- **Where the DSP comes from.** `vimtracker` has a biquad, smoothers, filters and an EQ already written and tested by
+  the same author. A shared crate keeps one copy and couples two release cycles; copying keeps them independent and lets
+  them drift. Either needs a Decision Log entry if it adds a dependency.
+- **Key lock.** Time-stretching that is good enough for music is either a real implementation effort in Rust or a C++
+  dependency (Rubber Band). Not needed for steps 1–6.
+- **Waveforms.** A scrolling waveform is how DJs see a phrase coming, and §1 of the brief puts visualizers out. A
+  waveform overview drawn with kitty graphics where the terminal supports it, and text where it does not, is the shape
+  this document proposes. It moves §1's boundary and needs its entry before it is built, not after.
+- **The player's channel in DJ mode.** This proposal makes it a mixer channel like any deck. The alternative, pausing
+  the player when a deck loads, is simpler and surprises nobody coming from DJ software, which has no player.
