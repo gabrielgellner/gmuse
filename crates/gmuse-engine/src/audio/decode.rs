@@ -129,12 +129,22 @@ pub(super) fn run(
     // than the ring is deep, which is why this is a queue and not an Option.
     let mut boundaries: std::collections::VecDeque<(u64, PlayerEvent)> =
         std::collections::VecDeque::new();
+    // **The track the listener is still hearing, once the next is spliced on** — #388.
+    //
+    // A splice replaces `track` a ring's depth before the join is audible, so for that second
+    // `track` is a file nobody hears yet. A seek in it landed in the *next* track: seeking back
+    // to replay an ending started the following song. Kept until its boundary is crossed, so
+    // a command that flushes the ring can go back to it. Only for a single outstanding splice:
+    // a chain of tracks shorter than the ring keeps the old behaviour.
+    let mut outgoing: Option<Track> = None;
 
     loop {
         // A spliced track becomes real when the playhead reaches it, not when
         // the decoder got there — a ring's depth earlier. Checked first so a
         // command handled below acts on the track the listener is hearing.
-        publish_crossed(&mut boundaries, &shared, &events);
+        if publish_crossed(&mut boundaries, &shared, &events) {
+            outgoing = None;
+        }
 
         // Surface device state changes once each, as events.
         surface_device(&shared, &events, &mut route);
@@ -178,6 +188,7 @@ pub(super) fn run(
                     // A load supersedes whatever was spliced on: its own
                     // `Loaded` follows, so a held-back one would be a lie.
                     boundaries.clear();
+                    outgoing = None;
                     next_answer = None;
                     asked = None;
                     shared.draining.store(false, Ordering::Release);
@@ -231,6 +242,7 @@ pub(super) fn run(
                     // Whatever was spliced on is the track that stops, so its
                     // `Loaded` is owed even though its audio never played.
                     publish_all(&mut boundaries, &events);
+                    outgoing = None;
                     next_answer = None;
                     asked = None;
                     shared.draining.store(false, Ordering::Release);
@@ -248,9 +260,16 @@ pub(super) fn run(
                 // **The rule is `cued`** — #229, D-14. One key, two meanings, and
                 // the state picks: the sender must not, for D-8's reason.
                 PlayerCmd::Cue => {
-                    // Same reasoning as `Seek`: this acts on the spliced track, so
-                    // the caller is owed its `Loaded` first.
-                    publish_all(&mut boundaries, &events);
+                    // **Returning flushes, so it can go back to the track being heard** —
+                    // #388, as `Seek` does. Marking does not flush: the ring already holds
+                    // the spliced track's head, so going back without one would play it
+                    // twice. That keeps the old reasoning — the caller is owed its `Loaded`.
+                    let returning =
+                        matches!(super::cued(state, true), super::Cueing::ReturnAndPause);
+                    if !(returning && rejoin(&mut track, &mut outgoing, &mut boundaries, &events)) {
+                        publish_all(&mut boundaries, &events);
+                        outgoing = None;
+                    }
                     let Some(t) = track.as_mut() else {
                         continue;
                     };
@@ -281,7 +300,11 @@ pub(super) fn run(
                 // #228. The release is a plain `Cue`, because a running deck
                 // already cues back to the reference and waits there.
                 PlayerCmd::CuePreview => {
-                    publish_all(&mut boundaries, &events);
+                    // It flushes, so it is about the track being heard — #388.
+                    if !rejoin(&mut track, &mut outgoing, &mut boundaries, &events) {
+                        publish_all(&mut boundaries, &events);
+                        outgoing = None;
+                    }
                     let Some(t) = track.as_mut() else {
                         continue;
                     };
@@ -298,9 +321,16 @@ pub(super) fn run(
                     continue;
                 }
                 PlayerCmd::Seek(to) => {
-                    // Same reasoning as `Stop`: seeking acts on the spliced
-                    // track, so the caller must be told it is the one playing.
-                    publish_all(&mut boundaries, &events);
+                    // **A seek is about the track being heard** — #388. Inside the last
+                    // second, once the next one is spliced, that is `outgoing`, and the
+                    // splice is dropped: its `Loaded` never happens, and `Unspliced` says
+                    // so, to be offered again. Only where the heard track was
+                    // not kept does it fall back to acting on the spliced one, which the
+                    // caller must then be told is playing.
+                    if !rejoin(&mut track, &mut outgoing, &mut boundaries, &events) {
+                        publish_all(&mut boundaries, &events);
+                        outgoing = None;
+                    }
                     if let Some(t) = track.as_mut() {
                         let now = shared
                             .position_frames
@@ -411,7 +441,10 @@ pub(super) fn run(
                                 },
                             ));
                             asked = None;
-                            *t = nt;
+                            // Kept only when this is the one splice outstanding; see
+                            // `outgoing`.
+                            let heard = std::mem::replace(t, nt);
+                            outgoing = (boundaries.len() == 1).then_some(heard);
                             continue;
                         }
                         Err(e) => {
@@ -497,21 +530,61 @@ pub(super) fn run(
 /// listener hears it. Announcing it at splice time would put the wrong title
 /// on screen for that second and make the position jump early, so the event
 /// waits here for the audio to catch up.
+///
+/// Says whether any join was crossed, because the track before it is no longer heard.
 fn publish_crossed(
     boundaries: &mut std::collections::VecDeque<(u64, PlayerEvent)>,
     shared: &Shared,
     events: &Sender<PlayerEvent>,
-) {
+) -> bool {
+    let mut crossed = false;
     while let Some(&(at, _)) = boundaries.front() {
         if shared.position_frames.load(Ordering::Relaxed) < at {
             break;
         }
+        crossed = true;
         // Before the event, so a position read prompted by it is already
         // relative to the track the event names.
         shared.track_base.store(at, Ordering::Release);
         let (_, event) = boundaries.pop_front().expect("front was just checked");
         let _ = events.try_send(event);
     }
+    crossed
+}
+
+/// **Go back to the track the listener hears, dropping the splice after it** — #388.
+///
+/// For a command that flushes the ring and acts on "this track": the spliced one is a file
+/// nobody has heard, so its `Loaded` is discarded rather than published, and the caller is
+/// told with `Unspliced` so its next answer to `NeedNext` offers the same track again. False
+/// when nothing was kept, which leaves the caller to act on `track` as before.
+///
+/// **The resampler goes back with it.** A splice at an unchanged ratio hands the filter to
+/// the next track rather than flushing it; taken back here, so a track that resamples does
+/// not come back without one. A different ratio left the filter where it was.
+fn rejoin(
+    track: &mut Option<Track>,
+    outgoing: &mut Option<Track>,
+    boundaries: &mut std::collections::VecDeque<(u64, PlayerEvent)>,
+    events: &Sender<PlayerEvent>,
+) -> bool {
+    if boundaries.len() != 1 {
+        return false;
+    }
+    let Some(mut heard) = outgoing.take() else {
+        return false;
+    };
+    if let Some(spliced) = track.as_mut()
+        && heard.resampler.is_none()
+        && heard.source_rate == spliced.source_rate
+        && heard.channels == spliced.channels
+    {
+        heard.resampler = spliced.resampler.take();
+    }
+    boundaries.clear();
+    *track = Some(heard);
+    let _ = events.try_send(PlayerEvent::Unspliced);
+    true
 }
 
 /// Emit every held-back `Loaded` immediately, whatever the playhead is doing.
@@ -1288,6 +1361,220 @@ mod tests {
 
         let samples = out.lock().unwrap().clone();
         (samples, events)
+    }
+
+    /// **Going back to the heard track takes its resampler back** — #388.
+    ///
+    /// A splice at an unchanged ratio hands the filter on rather than flushing it, so the
+    /// heard track is left with none. Rejoined without it, a 44.1 kHz file on a 48 kHz device
+    /// would play its samples as if they were 48 kHz: fast, and a semitone and a half sharp.
+    #[test]
+    fn rejoining_the_heard_track_takes_its_resampler_back() {
+        let dir = gapless_dir("rejoin-resampler");
+        let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+        write_seeded_wav(&a, 10_000, 2, 44_100, 1);
+        write_seeded_wav(&b, 10_000, 2, 44_100, 2);
+        let codecs = codec_registry();
+        let mut heard = open(&a, &codecs, 48_000, 2, Quality::Balanced, 1.0).unwrap();
+        let mut spliced = open(&b, &codecs, 48_000, 2, Quality::Balanced, 1.0).unwrap();
+        assert!(
+            heard.resampler.is_some(),
+            "the fixture does not resample, so this asks nothing"
+        );
+
+        // What the splice does at an unchanged ratio.
+        spliced.resampler = heard.resampler.take();
+        let mut track = Some(spliced);
+        let mut outgoing = Some(heard);
+        let mut boundaries = std::collections::VecDeque::from([(0u64, PlayerEvent::NeedNext)]);
+        let (tx, rx) = crossbeam_channel::unbounded();
+
+        assert!(
+            rejoin(&mut track, &mut outgoing, &mut boundaries, &tx),
+            "it did not rejoin"
+        );
+        assert!(
+            matches!(rx.try_recv(), Ok(PlayerEvent::Unspliced)),
+            "the caller was not told"
+        );
+        assert!(
+            boundaries.is_empty(),
+            "the dropped splice is still owed a `Loaded`"
+        );
+        let back = track.expect("a track");
+        assert_eq!(back.source_rate, 44_100);
+        assert!(
+            back.resampler.is_some(),
+            "the heard track came back without its resampler"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A seek inside the last second replays this track, not the next one** — #388.
+    ///
+    /// Once the next track is spliced on, the decoder's `track` is a file nobody has heard,
+    /// and the seek used to land there: seeking back to replay an ending started the following
+    /// song at that offset. Driven with a paced sink so the playhead really is a ring's depth
+    /// behind the decoder — A is shorter than the ring, so B is spliced at once and A is what
+    /// is sounding when the seek arrives.
+    ///
+    /// **Asserted on the audio**: A's window at the seek point must come out twice, once
+    /// played and once replayed. Under the bug it comes out once, and B starts mid-way.
+    #[test]
+    fn a_seek_before_the_join_replays_the_track_being_heard() {
+        let dir = gapless_dir("seek-before-join");
+        let (rate, channels) = (44_100u32, 2usize);
+        // A under the pattern's period (30,000 frames), so a window of it occurs in A once.
+        // B longer than what the one-second ring has left after A (15,100 frames), by enough
+        // that B is still being read when the seek arrives: one splice outstanding, not two.
+        let (a_frames, b_frames) = (29_000u32, 25_000u32);
+        let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+        write_seeded_wav(&a, a_frames, channels as u16, rate, 1);
+        // Seed 6, because most seeds' B holds A's window somewhere; the instrument below checks.
+        write_seeded_wav(&b, b_frames, channels as u16, rate, 6);
+        // Early, so the playhead passes the window before B's remainder fits in the ring.
+        let (seek_frame, window) = (1_000usize, 2_000usize);
+        let want = expected_pcm(a_frames, channels as u16, 1)
+            [seek_frame * channels..(seek_frame + window) * channels]
+            .to_vec();
+        let occurrences = |hay: &[f32]| {
+            hay.windows(want.len())
+                .step_by(channels)
+                .filter(|w| *w == want.as_slice())
+                .count()
+        };
+        // **The instrument, from the generator alone**: B cannot be mistaken for A here.
+        assert_eq!(occurrences(&expected_pcm(a_frames, channels as u16, 1)), 1);
+        assert_eq!(occurrences(&expected_pcm(b_frames, channels as u16, 6)), 0);
+
+        let (mut producer, mut consumer) = super::super::ring::new(rate, channels);
+        let shared = Arc::new(Shared::new());
+        let (cmd_tx, cmd_rx) = crossbeam_channel::bounded::<PlayerCmd>(64);
+        let (evt_tx, evt_rx) = crossbeam_channel::bounded::<PlayerEvent>(64);
+        let dec_shared = Arc::clone(&shared);
+        let decoder = std::thread::spawn(move || {
+            run(
+                cmd_rx,
+                evt_tx,
+                &mut producer,
+                dec_shared,
+                rate,
+                channels,
+                Quality::Balanced,
+                super::super::route::Route::on(None),
+            );
+        });
+        let out = Arc::new(std::sync::Mutex::new(Vec::<f32>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        // **Where the playhead waits for the seek**, so the test is not a race: past A's
+        // window, short of the join, and too early for B's remainder to fit in the ring.
+        let seek_at = (seek_frame + window + 1_000) as u64;
+        let held = Arc::new(AtomicBool::new(true));
+        let sink = {
+            let (out, stop, shared, held) = (
+                Arc::clone(&out),
+                Arc::clone(&stop),
+                Arc::clone(&shared),
+                Arc::clone(&held),
+            );
+            std::thread::spawn(move || {
+                let mut ack = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    // The flush first, even while held: the seek waits on it.
+                    let seq = shared.flush_seq.load(Ordering::Acquire);
+                    if seq != ack {
+                        while consumer.pop().is_ok() {}
+                        shared.position_frames.store(
+                            shared.flush_position.load(Ordering::Relaxed),
+                            Ordering::Relaxed,
+                        );
+                        ack = seq;
+                        shared.flush_ack.store(seq, Ordering::Release);
+                        continue;
+                    }
+                    if held.load(Ordering::Acquire)
+                        && shared.position_frames.load(Ordering::Relaxed) >= seek_at
+                    {
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    let mut n = consumer.slots().min(50 * channels);
+                    n -= n % channels;
+                    if n == 0 {
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    let chunk = consumer.read_chunk(n).expect("slots were just counted");
+                    let (x, y) = chunk.as_slices();
+                    out.lock().unwrap().extend_from_slice(x);
+                    out.lock().unwrap().extend_from_slice(y);
+                    chunk.commit_all();
+                    shared
+                        .position_frames
+                        .fetch_add((n / channels) as u64, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+
+        cmd_tx
+            .send(PlayerCmd::Load(TrackSource::plain(&a)))
+            .unwrap();
+        let mut asked = 0;
+        let mut loaded_b = 0;
+        let mut unspliced = 0;
+        let mut sought = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            // Seek once B is spliced and the playhead is past the window but short of the join.
+            let at = shared.position_frames.load(Ordering::Relaxed);
+            if !sought && at >= seek_at {
+                assert_eq!(
+                    asked, 1,
+                    "B's remainder was read before the seek, so two splices"
+                );
+                assert!(
+                    at < u64::from(a_frames),
+                    "the join was crossed before the seek: {at}"
+                );
+                assert_eq!(loaded_b, 0, "B was announced before the seek");
+                let to = Duration::from_secs_f64(seek_frame as f64 / f64::from(rate));
+                cmd_tx.send(PlayerCmd::Seek(SeekTo::Absolute(to))).unwrap();
+                sought = true;
+                held.store(false, Ordering::Release);
+            }
+            match evt_rx.recv_timeout(Duration::from_millis(1)) {
+                Ok(PlayerEvent::NeedNext) => {
+                    asked += 1;
+                    // B for the splice and for its re-offer; after B, nothing.
+                    let next = (asked <= 2).then(|| TrackSource::plain(&b));
+                    cmd_tx.send(PlayerCmd::SetNext(next)).unwrap();
+                }
+                Ok(PlayerEvent::Loaded { path, .. }) if path == b => loaded_b += 1,
+                Ok(PlayerEvent::Unspliced) => unspliced += 1,
+                Ok(PlayerEvent::Finished) => break,
+                Ok(_) => {}
+                Err(_) if std::time::Instant::now() > deadline => panic!("never finished"),
+                Err(_) => {}
+            }
+        }
+        cmd_tx.send(PlayerCmd::Shutdown).unwrap();
+        decoder.join().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        sink.join().unwrap();
+
+        assert!(sought, "the seek was never sent, so this asks nothing");
+        let heard = out.lock().unwrap().clone();
+        assert_eq!(
+            occurrences(&heard),
+            2,
+            "A's audio at the seek point was not replayed, so the seek went somewhere else"
+        );
+        // Three: the splice, its re-offer after the seek, and the end of B.
+        assert_eq!(asked, 3, "the dropped splice was not asked for again");
+        assert_eq!(loaded_b, 1, "B was announced {loaded_b} times");
+        assert_eq!(unspliced, 1, "the dropped splice was not reported");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn gapless_dir(name: &str) -> PathBuf {

@@ -246,6 +246,7 @@ impl Control {
                         generation: player.stream_generation(),
                         prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
                         restarted: None,
+                        withdrawn: None,
                     };
 
                     loop {
@@ -428,6 +429,8 @@ struct Held {
     /// and the second would read the stale position and restart again — so the playhead is
     /// taken as no later than the time since the restart, which it can never exceed.
     restarted: Option<std::time::Instant>,
+    /// **A splice the decoder let go of, to offer again** — #388. See [`Held::splice_next`].
+    withdrawn: Option<super::window::Cue>,
 }
 
 /// Why the loop gave up the stream.
@@ -598,7 +601,7 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                     // on the deadline. A cue that reached the window is one this device can
                     // open: an unopenable row was dropped librarian-side, which shortens the
                     // window rather than handing the decoder a path that would underrun.
-                    match held.queue.take_next() {
+                    match held.splice_next() {
                         Some(cue) => {
                             held.pending = Some(cue.recording.to_string());
                             player.set_next(Some(source_of(&cue, player.volume())));
@@ -644,6 +647,7 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 }
                 // Informational: the OS rerouted us and playback continues, so
                 // it is not a transport discontinuity.
+                PlayerEvent::Unspliced => held.unspliced(),
                 PlayerEvent::DeviceChanged | PlayerEvent::Error(_) => {}
                 // **The output we were on left** — #318. When the decoder paused for
                 // it, that is a discontinuity like any pause, and every client hears
@@ -792,6 +796,20 @@ fn wait_for_a_device(
 }
 
 impl Held {
+    /// **What to splice on when the decoder asks** — a `pop_front`, or the splice it let go.
+    ///
+    /// **A splice the decoder dropped is offered again** — #388. A seek in the last second
+    /// went back to the track being heard, and `Unspliced` said so; taking another would skip
+    /// the one the window already gave up.
+    fn splice_next(&mut self) -> Option<super::window::Cue> {
+        self.withdrawn.take().or_else(|| self.queue.take_next())
+    }
+
+    /// **The decoder let the last splice go, unheard** — #388. Kept to be offered again.
+    fn unspliced(&mut self) {
+        self.withdrawn = self.next_cue.take();
+    }
+
     /// **Spliced, and not heard yet.** `set_next` hands the decoder a track to join onto the
     /// end of the current one; nothing has played it.
     fn spliced(&mut self, cue: super::window::Cue) {
@@ -813,6 +831,7 @@ impl Held {
     /// **A load sounds now**, unlike a splice — and it abandons anything spliced behind it.
     fn loaded(&mut self, cue: super::window::Cue) {
         self.next_cue = None;
+        self.withdrawn = None;
         self.sounding = Some((cue, false));
         self.restarted = None;
     }
@@ -1177,6 +1196,7 @@ mod tests {
             generation: 0,
             prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
             restarted: None,
+            withdrawn: None,
         };
 
         let first = a_cue(1);
@@ -1225,6 +1245,7 @@ mod tests {
             generation: 0,
             prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
             restarted: None,
+            withdrawn: None,
         };
         held.loaded(a_cue(1));
         held.spliced(a_cue(2));
@@ -1301,6 +1322,7 @@ mod tests {
             generation: 0,
             prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
             restarted: None,
+            withdrawn: None,
         };
         held.loaded(a_cue(7));
 
@@ -1355,6 +1377,7 @@ mod tests {
             generation: 0,
             prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
             restarted: None,
+            withdrawn: None,
         };
         let stale = Duration::from_secs(90);
         assert_eq!(
@@ -1374,6 +1397,47 @@ mod tests {
             held.heard(stale),
             stale,
             "a load did not forget the restart"
+        );
+    }
+
+    /// **A splice the decoder let go of is offered again, not skipped** — #388.
+    ///
+    /// The queue here is empty, so anything this answers came from the dropped splice. And
+    /// **only when it was dropped**: a splice still waiting for its join is not offered
+    /// again, because a second `NeedNext` before the join is also what a track shorter than
+    /// the ring asks, and that one wants the track after.
+    #[test]
+    fn a_dropped_splice_is_offered_again() {
+        let mut held = Held {
+            queue: super::super::queue::Playing::new(),
+            playing: None,
+            pending: None,
+            next_cue: None,
+            resuming: None,
+            sounding: None,
+            announced: 0,
+            folded: 0,
+            generation: 0,
+            prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
+            restarted: None,
+            withdrawn: None,
+        };
+        assert!(
+            held.splice_next().is_none(),
+            "an empty queue offered something"
+        );
+        held.spliced(a_cue(5));
+        assert!(
+            held.splice_next().is_none(),
+            "a splice still waiting for its join was offered again"
+        );
+        held.unspliced();
+        assert_eq!(held.splice_next().map(|c| c.token), Some(5));
+        held.spliced(a_cue(5));
+        held.joined();
+        assert!(
+            held.splice_next().is_none(),
+            "a splice that joined was offered again"
         );
     }
 
