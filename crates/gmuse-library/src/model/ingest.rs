@@ -391,6 +391,11 @@ pub fn read(path: &Path) -> Result<Scanned, IngestError> {
         // musical spelling on some files and open key on others, and both
         // parse to one value here so nothing downstream sees a notation.
         key: crate::model::key::Key::parse(&get(ItemKey::InitialKey)),
+        // **Whichever frame carries it** — #138. Vorbis and iTunes write `BPM`, which may
+        // hold a fraction; ID3's `TBPM` and MP4's `tmpo` arrive as `IntegerBpm` and, in this
+        // library, still say `128.00` as often as `128`. One parser for both.
+        bpm: crate::model::spine::Bpm::parse(&get(ItemKey::Bpm))
+            .or_else(|| crate::model::spine::Bpm::parse(&get(ItemKey::IntegerBpm))),
         track_total: total(&get(ItemKey::TrackTotal), &get(ItemKey::TrackNumber)),
         disc_total: total(&get(ItemKey::DiscTotal), &get(ItemKey::DiscNumber)),
         mb_release_group: uuid::Uuid::parse_str(&get(ItemKey::MusicBrainzReleaseGroupId)).ok(),
@@ -1074,6 +1079,50 @@ mod tests {
         let p = d.join("bare.wav");
         wav(&p, 4410);
         assert_eq!(read(&p).expect("reads").key, None, "no tag, no claim");
+    }
+
+    /// **A tempo is read from whichever frame carries it** — #138.
+    ///
+    /// ID3's `TBPM` arrives as `IntegerBpm` and in this library says `128.00` as often as
+    /// `128`; both are one tempo. Written through lofty as ID3, so the frame is the one the
+    /// dance collection actually carries rather than whichever a test found convenient.
+    #[test]
+    fn a_tempo_is_read_from_the_tag_however_it_is_spelled() {
+        use crate::model::spine::Bpm;
+        let d = dir("bpm");
+        let read_bpm = |name: &str, tagged: &str| {
+            use lofty::config::WriteOptions;
+            use lofty::id3::v2::Id3v2Tag;
+            use lofty::prelude::{ItemKey, TagExt};
+            use lofty::tag::{ItemValue, Tag, TagItem};
+
+            let p = d.join(format!("{name}.wav"));
+            wav(&p, 4410);
+            let mut tag: Tag = Id3v2Tag::default().into();
+            tag.insert(TagItem::new(
+                ItemKey::IntegerBpm,
+                ItemValue::Text(tagged.into()),
+            ));
+            tag.save_to_path(&p, WriteOptions::default()).unwrap();
+            read(&p).expect("reads").bpm
+        };
+
+        assert_eq!(read_bpm("whole", "125"), Some(Bpm::from_hundredths(12_500)));
+        assert_eq!(
+            read_bpm("decimal", "128.00"),
+            Some(Bpm::from_hundredths(12_800))
+        );
+        assert_eq!(
+            read_bpm("fraction", "127.5"),
+            Some(Bpm::from_hundredths(12_750))
+        );
+        // A tagger's default and a word are nobody saying.
+        assert_eq!(read_bpm("zero", "0"), None);
+        assert_eq!(read_bpm("junk", "fast"), None);
+
+        let p = d.join("bare.wav");
+        wav(&p, 4410);
+        assert_eq!(read(&p).expect("reads").bpm, None, "no tag, no tempo");
     }
 
     /// **The totals are the second half of `3/12`** — #134.

@@ -6796,6 +6796,26 @@ Append here as decisions are made. Format: date, decision, rationale.
   queue. Steps that arrive while one is on its way are now counted and asked for together from where the first one
   lands, and the tracks in between are never loaded.
 
+- **2026-11-30** **A recording's tempo is a sourced number (#138).** `Recording::bpm` had been modelled since the spine
+  was written and set by nothing, and `bpm` was not a query field. It is now both, and the open question #138 asked
+  first is answered: **neither a facet claim nor a bare attribute.**
+  - **Not a claim, as key is (#136).** A facet holds labels, and `bpm>118` needs a number. `facet.rs` already excluded
+    tempo for that reason.
+  - **Not a bare attribute, as `domain-model.md` had it.** A tag, an analyser and a person disagree about tempo, and
+    half-time detection is the classic way the first two are wrong. Last writer wins would let the next re-import undo a
+    correction.
+  - **So: `Fact::RecordingTempoAsserted { recording, bpm, basis }`.** Every basis's value is kept, the latest within a
+    basis wins, and the field answers with the highest `Source`. That is the ladder genre and key already use, so a
+    person (`Manual`) beats an analyser (`Inferred`) beats a tag (`TagVariant`) without a new rule.
+  - **Of the recording, not the encoding.** Two copies of one performance are at one tempo, where they are not at one
+    cutoff.
+  - **Compared in hundredths.** `Bpm` was already hundredths, so `128.00` and `128` are one value. The filter reads the
+    literal with the same parser as the tag, so `bpm>127.5` means what it says.
+
+  Import reads `TBPM` (and Vorbis/iTunes `BPM`) at the tag rung. A library imported before this has no tempos until its
+  files are imported again, which adds facts and moves nothing. A view cannot send the fact yet: correcting a tempo is
+  an edit, but no gesture exists, so it goes through `shelf apply` until one does.
+
 ## 14. Prior art worth reading
 
 Read these for the audio plumbing. None of them implement cmus's library model — that part is ours.

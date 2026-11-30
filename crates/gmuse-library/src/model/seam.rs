@@ -744,7 +744,8 @@ impl Librarian {
                         _ => None,
                     },
                     recorded: None,
-                    bpm: None,
+                    // **Whoever ranks highest** — #138, `Catalogue::tempo`.
+                    bpm: cat.tempo(*id),
                     // Not filled: a recording has no length of its own.
                     // Its encodings do, and `Row` takes the one it would play.
                     length: std::time::Duration::ZERO,
@@ -1770,6 +1771,8 @@ impl Librarian {
             // **Of the copy this row shows**, absent where it shows none: a
             // slot has no bitrate, a file does.
             bitrate: shown.map(|e| e.bitrate),
+            // **Of the recording**, so every copy of one performance answers alike — #138.
+            bpm: self.spine.recordings.get(&recording).and_then(|r| r.bpm),
             // **What a `quality` pass found, where one has run.** `bitrate` is
             // what the file claims; this is where its spectrum actually stops,
             // so a 320 that came from a 128 shows up as the two disagreeing.

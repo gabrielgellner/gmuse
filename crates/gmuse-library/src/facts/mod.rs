@@ -1156,6 +1156,27 @@ pub enum Fact {
         /// instead of when it was converted.
         at: i64,
     },
+
+    /// **Somebody says this recording is at this tempo** — #138.
+    ///
+    /// A sourced number. A tag, an analyser and a person each say their own, and **all
+    /// are kept**: the fold answers with the highest [`Source`], so a person's correction
+    /// of a half-time reading survives every rescan that re-reads the tag. Within one
+    /// basis the latest wins, which is what a re-measure means.
+    ///
+    /// Not a claim on a facet, which is what key is (#136): a facet holds labels, and
+    /// `bpm>118` needs a number. Not a bare attribute either, as `domain-model.md` had it,
+    /// because analysers disagree and the disagreement is the thing worth keeping.
+    ///
+    /// Of the recording, not the encoding: two copies of one performance are at one
+    /// tempo, where they are not at one cutoff.
+    ///
+    /// **Last in the enum, and it must stay there.** Postcard writes a variant by index.
+    RecordingTempoAsserted {
+        recording: Id<Recording>,
+        bpm: crate::model::spine::Bpm,
+        basis: Source,
+    },
 }
 
 /// **How much of a projection one fact can change** — #192.
@@ -1290,7 +1311,10 @@ impl Fact {
             | Fact::RecordingRetitled { recording, .. }
             | Fact::RecordingRated { recording, .. }
             | Fact::RecordingPlayed { recording, .. }
-            | Fact::RecordingAcquired { recording, .. } => vec![Touched::Recording(*recording)],
+            | Fact::RecordingAcquired { recording, .. }
+            | Fact::RecordingTempoAsserted { recording, .. } => {
+                vec![Touched::Recording(*recording)]
+            }
             Fact::RecordingMerged { loser, winner } => {
                 vec![Touched::Recording(*loser), Touched::Recording(*winner)]
             }
@@ -1523,6 +1547,12 @@ impl Fact {
             | Fact::EncodingRestored { .. }
             | Fact::RecordingAcquired { .. } => false,
 
+            // **A tempo, and not yet from a view** — #138. A person correcting a half-time
+            // reading is exactly an edit, and `Source::Manual` is what it would carry; but no
+            // view has a gesture for it, and a fact a view may send is one the engine must
+            // then accept from any client. Through `shelf apply` until one does.
+            Fact::RecordingTempoAsserted { .. } => false,
+
             // **Who keeps a collection** — #349. Adopting a playlist is a named
             // act through `shelf apply`, never a gesture: a view that could send
             // this could take a playlist from the device that keeps it, which is
@@ -1580,6 +1610,7 @@ impl Fact {
             | Fact::RecordingRated { .. }
             | Fact::RecordingPlayed { .. }
             | Fact::RecordingAcquired { .. }
+            | Fact::RecordingTempoAsserted { .. }
             | Fact::EncodingClaimed { .. }
             | Fact::EncodingDescribed { .. }
             | Fact::EncodingProcessed { .. }

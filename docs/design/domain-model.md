@@ -667,6 +667,12 @@ and conflating them is how `label` ended up inside `albumartist`.
 relations you traverse — the circle of fifths is why #50 can be "a derived field over `key`, one function, then
 `sort: key_distance(…)`". `bpm` is a number you band with an expression.
 
+**A number is not the same as a bare value, though** (#138). `bpm` has no vocabulary, but it does have several sources
+that disagree — a tag, an analyser, a person fixing a half-time reading — so it is a **sourced number**:
+`Fact::RecordingTempoAsserted` carries a `basis`, every basis's value is kept, and the field answers with the highest by
+`Source`'s order. Not a claim on a facet, which holds labels; not last-writer-wins, which would let a rescan undo a
+correction. The test for which an attribute needs is whether two sources can disagree and one of them be a person.
+
 ### Which vocabularies get to be entities
 
 Calling something an enumeration does not say whether it is _data_ or _code_. The test is operational:

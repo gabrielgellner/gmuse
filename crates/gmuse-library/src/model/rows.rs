@@ -131,6 +131,9 @@ pub struct Listed<'a> {
     pub release_secondary: &'a std::collections::BTreeSet<crate::model::spine::ReleaseSecondary>,
     pub year: Option<i32>,
     pub bitrate: Option<u32>,
+    /// **The recording's tempo, from whoever ranks highest** — #138. Of the recording, so
+    /// every copy of one performance answers the same.
+    pub bpm: Option<crate::model::spine::Bpm>,
     /// **Where the spectrum stops, if anything has measured it.**
     ///
     /// The one technical field that is *not* read off the file's header — it
@@ -206,6 +209,7 @@ pub struct Drawn {
     pub release_secondary: std::collections::BTreeSet<crate::model::spine::ReleaseSecondary>,
     pub year: Option<i32>,
     pub bitrate: Option<u32>,
+    pub bpm: Option<crate::model::spine::Bpm>,
     pub cutoff_hz: Option<u32>,
     /// **How far it falls above the cutoff**, where anything measured it.
     /// Without this a cutoff cannot be read: an encoder's lowpass is a cliff
@@ -338,6 +342,7 @@ impl Listed<'_> {
             release_secondary: self.release_secondary.clone(),
             year: self.year,
             bitrate: self.bitrate,
+            bpm: self.bpm,
             cutoff_hz: self.cutoff_hz,
             cliff_db: self.cliff_db,
             verdict: self.verdict,
@@ -391,6 +396,7 @@ impl Drawn {
             release_secondary: &self.release_secondary,
             year: self.year,
             bitrate: self.bitrate,
+            bpm: self.bpm,
             cutoff_hz: self.cutoff_hz,
             cliff_db: self.cliff_db,
             verdict: self.verdict,
@@ -713,6 +719,7 @@ mod tests {
                 .collect(),
             year: Some(1998),
             bitrate: Some(320),
+            bpm: None,
             cutoff_hz: Some(15_700),
             cliff_db: Some(5_200),
             verdict: None,
@@ -780,6 +787,9 @@ pub struct Slip {
     pub release_secondary: std::collections::BTreeSet<crate::model::spine::ReleaseSecondary>,
     pub year: Option<i32>,
     pub bitrate: Option<u32>,
+    /// `default`, so a slip from an engine that predates #138 still reads.
+    #[serde(default)]
+    pub bpm: Option<crate::model::spine::Bpm>,
     pub cutoff_hz: Option<u32>,
     pub cliff_db: Option<u16>,
     pub verdict: Option<crate::model::encoding::Verdict>,
@@ -815,6 +825,7 @@ impl Slip {
             release_secondary: listed.release_secondary.clone(),
             year: listed.year,
             bitrate: listed.bitrate,
+            bpm: listed.bpm,
             cutoff_hz: listed.cutoff_hz,
             cliff_db: listed.cliff_db,
             verdict: listed.verdict,
@@ -846,6 +857,7 @@ impl Slip {
             release_secondary: &self.release_secondary,
             year: self.year,
             bitrate: self.bitrate,
+            bpm: self.bpm,
             cutoff_hz: self.cutoff_hz,
             cliff_db: self.cliff_db,
             verdict: self.verdict,

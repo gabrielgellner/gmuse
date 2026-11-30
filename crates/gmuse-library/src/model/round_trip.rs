@@ -72,6 +72,7 @@ fn album() -> Vec<Scanned> {
         release_kind: Default::default(),
         album_credit_is_joined: false,
         key: None,
+        bpm: None,
         // The album is two tracks long and both are here, so the round trip
         // has a `Held::Complete` to agree about (#134).
         track_total: Some(2),

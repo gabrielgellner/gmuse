@@ -116,6 +116,9 @@ pub struct Scanned {
     /// What key the tags say this is in — #136. Typed here, so a notation
     /// never travels past the boundary that read it.
     pub key: Option<crate::model::key::Key>,
+    /// What tempo the tags say — #138. `Bpm` already, so `128.00` and `128` arrive as one.
+    #[serde(default)]
+    pub bpm: Option<crate::model::spine::Bpm>,
     /// When **this pressing** came out, and when the **album** first did.
     ///
     /// Two dates because the tags carry two and they disagree for 820 files
@@ -482,6 +485,19 @@ impl Instance {
                     key,
                     Source::TagVariant,
                     Confidence::Provisional,
+                );
+            }
+
+            // **The tempo, at the tag's rung** — #138, and for key's reason: a detector wrote
+            // it, and an analyser or a person outranks it rather than overwriting it.
+            if let Some(bpm) = s.bpm {
+                self.append(
+                    now,
+                    Fact::RecordingTempoAsserted {
+                        recording,
+                        bpm,
+                        basis: Source::TagVariant,
+                    },
                 );
             }
 
@@ -2140,6 +2156,7 @@ mod containment_tests {
             release_kind: Default::default(),
             album_credit_is_joined: false,
             key: None,
+            bpm: None,
             track_total: None,
             disc_total: None,
             release_secondary: Default::default(),
@@ -2600,6 +2617,7 @@ mod credit_tests {
             release_kind: Default::default(),
             album_credit_is_joined: false,
             key: None,
+            bpm: None,
             track_total: None,
             disc_total: None,
             release_secondary: Default::default(),

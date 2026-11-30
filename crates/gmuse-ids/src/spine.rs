@@ -134,13 +134,43 @@ impl PartialDate {
 )]
 pub struct Bpm(pub u32);
 
-#[allow(
-    dead_code,
-    reason = "the model is tested ahead of its callers; exercised by tests, no production caller yet — BPM is modelled and tested; #50's harmonic nearness is where it gets a caller"
-)]
 impl Bpm {
     pub const fn from_hundredths(n: u32) -> Self {
         Bpm(n)
+    }
+
+    /// **A tempo as a tag or a person writes it** — #138. `128`, `128.00` and `127.5` all
+    /// parse, to hundredths, so `128.00` and `128` are one value: the rule this type was
+    /// written for. Parsed at the boundary (§12), so nothing downstream compares the text.
+    ///
+    /// **Nothing outside 1 to 999.99**, and no third decimal: a tag that says `0` is a tagger
+    /// writing a default, and a tempo given to the thousandth is a number nobody measured.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (whole, frac) = match text.split_once('.') {
+            // A dot promises a fraction; `128.` is a typo, not a tempo.
+            Some((_, "")) => return None,
+            Some(parts) => parts,
+            None => (text, ""),
+        };
+        if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) || whole.len() > 3 {
+            return None;
+        }
+        if frac.len() > 2 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let whole: u32 = whole.parse().ok()?;
+        let frac: u32 = match frac.len() {
+            0 => 0,
+            1 => frac.parse::<u32>().ok()? * 10,
+            _ => frac.parse().ok()?,
+        };
+        let n = whole * 100 + frac;
+        (n > 0).then_some(Bpm(n))
+    }
+
+    pub const fn hundredths(self) -> u32 {
+        self.0
     }
 
     /// Round to a band, for `bpm_band(4)` and its relatives. Integer maths, so
@@ -151,6 +181,18 @@ impl Bpm {
 
     pub fn as_f32(self) -> f32 {
         self.0 as f32 / 100.0
+    }
+}
+
+/// `128`, `127.5`, `127.25` — no trailing zeros, so a whole tempo reads as one.
+impl std::fmt::Display for Bpm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (whole, frac) = (self.0 / 100, self.0 % 100);
+        match frac {
+            0 => write!(f, "{whole}"),
+            n if n % 10 == 0 => write!(f, "{whole}.{}", n / 10),
+            n => write!(f, "{whole}.{n:02}"),
+        }
     }
 }
 
@@ -843,6 +885,32 @@ mod tests {
         assert_eq!(b.band(4), 124, "127.99 lands in the one below, every time");
         assert_eq!(Bpm::from_hundredths(13_000).band(4), 128);
         assert!((a.as_f32() - 128.0).abs() < f32::EPSILON);
+    }
+
+    /// **One tempo, however the tag spells it** — #138. `128.00` and `128` are one value,
+    /// and the text that is not a tempo is refused rather than read as one.
+    #[test]
+    fn a_tempo_parses_however_it_is_spelled() {
+        let at = |n| Some(Bpm::from_hundredths(n));
+        assert_eq!(Bpm::parse("128"), at(12_800));
+        assert_eq!(Bpm::parse("128.00"), at(12_800));
+        assert_eq!(Bpm::parse(" 127.5 "), at(12_750));
+        assert_eq!(Bpm::parse("127.25"), at(12_725));
+        for bad in [
+            "", "0", "0.00", "-120", "abc", "128.001", "1280", "128.", ".5", "12 8",
+        ] {
+            assert_eq!(Bpm::parse(bad), None, "{bad:?} read as a tempo");
+        }
+        for (n, text) in [
+            (12_800, "128"),
+            (12_750, "127.5"),
+            (12_725, "127.25"),
+            (12_705, "127.05"),
+        ] {
+            let shown = Bpm::from_hundredths(n).to_string();
+            assert_eq!(shown, text);
+            assert_eq!(Bpm::parse(&shown), at(n), "{text} does not round-trip");
+        }
     }
 
     #[test]

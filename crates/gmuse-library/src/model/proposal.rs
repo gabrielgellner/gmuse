@@ -108,6 +108,17 @@ pub enum Proposal {
         cliff_db: Option<u16>,
         analyser: u16,
     },
+    /// **A tempo, and who says so** — #138. An analyser's output (`inferred`), or a person
+    /// fixing a half-time reading (`manual`); the fold answers with the highest basis.
+    ///
+    /// **`bpm` is the number a person writes**, `128` or `127.5`, not `Bpm`'s stored
+    /// hundredths: a hand-typed `128` read as hundredths would be 1.28 BPM. Parsed at the
+    /// boundary by the tag's parser, so a value it would refuse is refused here too.
+    Tempo {
+        recording: Id<Recording>,
+        bpm: f64,
+        basis: Source,
+    },
     /// A genre, and where it came from. The genre pipeline's output — and the
     /// reason `basis` and `confidence` are on the wire rather than implied:
     /// a Discogs guess and a typed answer are the same shape and must not be
@@ -1147,6 +1158,7 @@ impl Proposal {
             | Proposal::Identified { encoding, .. }
             | Proposal::Placed { encoding, .. } => Subject::Encoding(*encoding),
             Proposal::GenreAssigned { recording, .. }
+            | Proposal::Tempo { recording, .. }
             | Proposal::QualifierAssigned { recording, .. }
             | Proposal::Rated { recording, .. }
             | Proposal::Played { recording, .. }
@@ -1417,6 +1429,16 @@ fn into_facts(
             cutoff_hz,
             cliff_db,
             analyser,
+        }],
+        Proposal::Tempo {
+            recording,
+            bpm,
+            basis,
+        } => vec![Fact::RecordingTempoAsserted {
+            recording,
+            bpm: crate::model::spine::Bpm::parse(&bpm.to_string())
+                .ok_or_else(|| format!("{bpm} is not a tempo: 1 to 999.99, to the hundredth"))?,
+            basis,
         }],
         // The genre is named rather than identified, because a tool has no way
         // to mint a concept id and should not: the vocabulary is ours (§2), so
@@ -2470,6 +2492,46 @@ pub(crate) mod tests {
                 analyser: 1,
             }
         );
+    }
+
+    /// **A tempo is proposed as a person writes it** — #138. `128` on the wire is 128 BPM,
+    /// not the 1.28 that `Bpm`'s stored hundredths would make it, and a value the tag's
+    /// parser would refuse is refused here and named.
+    #[test]
+    fn a_tempo_is_proposed_as_written_and_refused_when_it_is_not_one() {
+        use crate::model::spine::Bpm;
+        let line = |bpm: &str, basis: &str| {
+            format!(
+                r#"{{"fact":"tempo","recording":"{}","bpm":{bpm},"basis":"{basis}"}}"#,
+                rec(1)
+            )
+        };
+
+        let (records, report) = parse(&line("128", "manual"), dev(), 100, HELD);
+        assert_eq!(report.applied, 1, "{report}");
+        assert_eq!(
+            records.iter().next().unwrap().fact,
+            Fact::RecordingTempoAsserted {
+                recording: rec(1),
+                bpm: Bpm::from_hundredths(12_800),
+                basis: Source::Manual,
+            }
+        );
+        let (records, _) = parse(&line("127.5", "inferred"), dev(), 100, HELD);
+        assert!(matches!(
+            records.iter().next().unwrap().fact,
+            Fact::RecordingTempoAsserted { bpm, basis: Source::Inferred, .. } if bpm == Bpm::from_hundredths(12_750)
+        ));
+
+        for bad in ["0", "127.333", "-120", "5000"] {
+            let (records, report) = parse(&line(bad, "manual"), dev(), 100, HELD);
+            assert!(records.is_empty(), "{bad} was written as a tempo");
+            assert_eq!(
+                report.refused.len(),
+                1,
+                "{bad} was not refused by name: {report}"
+            );
+        }
     }
 
     /// **`basis` and `confidence` are on the wire.** A Discogs guess and a

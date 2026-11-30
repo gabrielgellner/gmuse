@@ -801,6 +801,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// **`bpm` is a field a filter can compare, to the hundredth** — #138.
+    ///
+    /// Three recordings, two with a tempo. `bpm>127.5` must split 128 from 127.5, which an
+    /// integer literal could not ask; `!bpm?` must find the one nobody gave a tempo, which
+    /// is how a person finds what still wants analysing.
+    #[test]
+    fn a_tempo_filter_compares_to_the_hundredth() {
+        use crate::model::reference::Source;
+        use crate::model::spine::Bpm;
+        let root = dir("tempo");
+        wav(&root.join("a.wav"), 1000);
+        wav(&root.join("b.wav"), 1200);
+        wav(&root.join("c.wav"), 1400);
+
+        let scanned = scanned_in(&root);
+        let apart = rows_from(
+            &Projected::rebuild(&scanned),
+            device(),
+            100,
+            Only::Everything,
+            Copies::Shown,
+            None,
+        );
+        assert_eq!(apart.len(), 3, "three files, three recordings");
+        let [fast, slower, none] = [0, 1, 2].map(|i| apart[i].recording.expect("minted"));
+
+        let mut log = scanned.clone();
+        log.extend(records(
+            200,
+            [
+                Fact::RecordingTempoAsserted {
+                    recording: fast,
+                    bpm: Bpm::from_hundredths(12_800),
+                    basis: Source::TagVariant,
+                },
+                Fact::RecordingTempoAsserted {
+                    recording: slower,
+                    bpm: Bpm::from_hundredths(12_750),
+                    basis: Source::TagVariant,
+                },
+            ],
+        ));
+        let projection = Projected::rebuild(&scanned_plus(&root, &log));
+        let ask = |src: &str| -> Vec<Option<Id<Recording>>> {
+            let expr = crate::query::filter::Expr::parse(src).expect("it parses");
+            rows_from(
+                &projection,
+                device(),
+                300,
+                Only::Everything,
+                Copies::Shown,
+                Some(&expr),
+            )
+            .into_iter()
+            .map(|r| r.recording)
+            .collect()
+        };
+
+        assert_eq!(ask("bpm>127.5"), [Some(fast)], "128 and not 127.5");
+        assert_eq!(ask("bpm=127.5"), [Some(slower)]);
+        assert_eq!(
+            ask("bpm<128"),
+            [Some(slower)],
+            "an integer literal means the same"
+        );
+        assert_eq!(ask("!bpm?"), [Some(none)], "the one nobody gave a tempo");
+        assert!(
+            crate::query::filter::Expr::parse("bpm>fast").is_err(),
+            "a word is refused, not read as zero"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// **A row carries both, and they are not the same thing.** The locator is
     /// good until the file moves; the id is good forever. A tool that had only
     /// the path would have to name its findings by path, which is exactly what

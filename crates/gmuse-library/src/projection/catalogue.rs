@@ -268,6 +268,12 @@ pub struct Catalogue {
     pub last_played: BTreeMap<Id<Recording>, i64>,
     /// The latest rating per recording. A fold, never a stored number.
     pub ratings: BTreeMap<Id<Recording>, u8>,
+    /// **Every basis's tempo, per recording** — #138. All kept, so the info panel can say
+    /// who said what; [`Catalogue::tempo`] is the answer.
+    pub tempos: BTreeMap<
+        Id<Recording>,
+        BTreeMap<crate::model::reference::Source, crate::model::spine::Bpm>,
+    >,
     /// Cutoff and the analyser that found it, per encoding.
     pub measurements: BTreeMap<Id<Encoding>, Spectrum>,
     pub groups: BTreeMap<Id<ReleaseGroup>, Grouped>,
@@ -1190,6 +1196,18 @@ pub(crate) fn apply_one(cat: &mut Catalogue, stamp: &Stamp, fact: &Fact) {
                 .or_insert(*at);
             *first = (*first).min(*at);
         }
+        // **The latest per basis**, because records arrive in stamp order and a re-measure
+        // replaces the measure it repeats. Bases are kept apart; `tempo` picks between them.
+        Fact::RecordingTempoAsserted {
+            recording,
+            bpm,
+            basis,
+        } => {
+            cat.tempos
+                .entry(cat.merges.resolve(*recording))
+                .or_default()
+                .insert(*basis, *bpm);
+        }
     }
 }
 
@@ -1306,6 +1324,18 @@ impl Catalogue {
             CreditOn::ReleaseGroup(g) => CreditOn::ReleaseGroup(self.group_merges.resolve(*g)),
             other => *other,
         }
+    }
+
+    /// **The tempo, from whoever ranks highest** — #138. A person over an analyser over a
+    /// tag, by [`Source`]'s order, so a corrected half-time reading survives the rescan that
+    /// re-reads the tag that got it wrong.
+    ///
+    /// [`Source`]: crate::model::reference::Source
+    pub fn tempo(&self, recording: Id<Recording>) -> Option<crate::model::spine::Bpm> {
+        self.tempos
+            .get(&self.merges.resolve(recording))?
+            .last_key_value()
+            .map(|(_, bpm)| *bpm)
     }
 }
 
@@ -1737,6 +1767,57 @@ mod merge_tests {
                 fact,
             })
             .collect()
+    }
+
+    /// **A person's tempo survives the rescan that re-reads the tag** — #138.
+    ///
+    /// The case the sourced number exists for: a tag says 64 (half-time), a person says
+    /// 128, and then the tag is read again. Ordered so the tag is the *latest* fact — a
+    /// last-writer rule would answer 64, and that is the failure being ruled out.
+    #[test]
+    fn the_highest_basis_answers_the_tempo_whatever_came_last() {
+        use crate::model::reference::Source;
+        use crate::model::spine::Bpm;
+        let (song, other) = (rec(1), rec(2));
+        let said = |recording, n, basis| Fact::RecordingTempoAsserted {
+            recording,
+            bpm: Bpm::from_hundredths(n),
+            basis,
+        };
+        let cat = fold(&log([
+            said(song, 6_400, Source::TagVariant),
+            said(song, 12_800, Source::Manual),
+            said(song, 6_400, Source::TagVariant),
+            // Within one basis the latest wins: a re-measure replaces what it repeats.
+            said(other, 12_000, Source::TagVariant),
+            said(other, 12_400, Source::TagVariant),
+        ]));
+
+        assert_eq!(cat.tempo(song), Some(Bpm::from_hundredths(12_800)));
+        assert_eq!(cat.tempo(other), Some(Bpm::from_hundredths(12_400)));
+        // **Both kept**, so a reader can say who said what.
+        assert_eq!(cat.tempos.get(&song).map(|t| t.len()), Some(2));
+        assert_eq!(cat.tempo(rec(3)), None, "nobody said, so no tempo");
+    }
+
+    /// **A tempo said of the loser is the winner's** — #138, as a rating is.
+    #[test]
+    fn a_tempo_follows_a_merge() {
+        use crate::model::reference::Source;
+        use crate::model::spine::Bpm;
+        let (old, new) = (rec(1), rec(2));
+        let cat = fold(&log([
+            Fact::RecordingTempoAsserted {
+                recording: old,
+                bpm: Bpm::from_hundredths(12_800),
+                basis: Source::TagVariant,
+            },
+            Fact::RecordingMerged {
+                loser: old,
+                winner: new,
+            },
+        ]));
+        assert_eq!(cat.tempo(new), Some(Bpm::from_hundredths(12_800)));
     }
 
     /// **The case that actually happened**, in miniature: a rating and two
