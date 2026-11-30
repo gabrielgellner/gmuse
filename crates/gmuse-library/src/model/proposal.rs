@@ -972,6 +972,12 @@ pub struct Queried {
     /// distinct from a low cutoff and from a clean one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cutoff_hz: Option<u32>,
+    /// **The recording's tempo, from whoever ranks highest** — #138, #401. A number a
+    /// person reads (`127.5`), as `Proposal::Tempo` takes it, so a tool reads and writes
+    /// one form. Here so an analyser can choose its octave from what the library already
+    /// says rather than re-reading a tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cliff_db: Option<u16>,
     /// **The MusicBrainz recording id, where the library rests on one** —
@@ -3383,6 +3389,7 @@ pub(crate) mod tests {
             locator: Some("/m/a.mp3".into()),
             length_ms: Some(320_000),
             cutoff_hz: Some(15_700),
+            bpm: None,
             cliff_db: Some(5_200),
             title: "Callisto".into(),
             artist: "Bodzin & Romboy".into(),
@@ -3478,6 +3485,7 @@ pub(crate) mod tests {
             locator: None,
             length_ms: None,
             cutoff_hz: None,
+            bpm: None,
             cliff_db: None,
             title: "Wanted".into(),
             artist: "Someone".into(),

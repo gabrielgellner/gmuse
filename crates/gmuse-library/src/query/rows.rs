@@ -217,6 +217,9 @@ pub fn rows(
             }
             out.push(Queried {
                 recording: Some(*recording),
+                bpm: catalogue
+                    .tempo(*recording)
+                    .map(|b| f64::from(b.hundredths()) / 100.0),
                 encoding,
                 locator,
                 title: recorded.title.clone(),
@@ -381,6 +384,8 @@ pub fn rows(
         }
         out.push(Queried {
             recording: None,
+            // Nothing named these bytes, so there is no recording to have a tempo.
+            bpm: None,
             encoding: Some(*encoding),
             locator,
             title: title.clone(),
@@ -867,6 +872,23 @@ mod tests {
             "an integer literal means the same"
         );
         assert_eq!(ask("!bpm?"), [Some(none)], "the one nobody gave a tempo");
+
+        // **The row says it too** (#401), as a number a tool reads back as it writes it.
+        let said = |r: Id<Recording>| {
+            rows_from(
+                &projection,
+                device(),
+                300,
+                Only::Everything,
+                Copies::Shown,
+                None,
+            )
+            .into_iter()
+            .find(|q| q.recording == Some(r))
+            .and_then(|q| q.bpm)
+        };
+        assert_eq!(said(slower), Some(127.5));
+        assert_eq!(said(none), None);
         assert!(
             crate::query::filter::Expr::parse("bpm>fast").is_err(),
             "a word is refused, not read as zero"
