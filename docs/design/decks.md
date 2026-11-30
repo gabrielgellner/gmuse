@@ -7,7 +7,7 @@ routing.
 
 Settled with the author, and not to be reargued here: **§2's routing** (one bus graph, three ways to send it to
 hardware, and a recorder that hears only the program) and **§3's tempo model** (precise track tempo, whole-number
-targets, sync by grid). Everything else is proposal, and §9 lists what still needs a decision.
+targets, sync by grid). Everything else is proposal, and §9 records the four decisions made on it since.
 
 ## 1. A deck is a channel with a whole track in memory
 
@@ -165,15 +165,15 @@ Each step is useful on its own, and none needs the next:
 These map onto engine-architecture §15's phase 6 (scheduling, grids) and phase 7 (decks), split finer so each lands with
 its measurement.
 
-## 9. What still needs a decision
+## 9. Decided (2026-11-30)
 
-- **Where the DSP comes from.** `vimtracker` has a biquad, smoothers, filters and an EQ already written and tested by
-  the same author. A shared crate keeps one copy and couples two release cycles; copying keeps them independent and lets
-  them drift. Either needs a Decision Log entry if it adds a dependency.
-- **Key lock.** Time-stretching that is good enough for music is either a real implementation effort in Rust or a C++
-  dependency (Rubber Band). Not needed for steps 1–6.
-- **Waveforms.** A scrolling waveform is how DJs see a phrase coming, and §1 of the brief puts visualizers out. A
-  waveform overview drawn with kitty graphics where the terminal supports it, and text where it does not, is the shape
-  this document proposes. It moves §1's boundary and needs its entry before it is built, not after.
-- **The player's channel in DJ mode.** This proposal makes it a mixer channel like any deck. The alternative, pausing
-  the player when a deck loads, is simpler and surprises nobody coming from DJ software, which has no player.
+Recorded in the brief's Decision Log.
+
+- **DSP is copied from `vimtracker`**, not shared through a crate, so the two projects stay uncoupled. A copied file
+  names its origin in its header.
+- **Waveforms are in, and the TUI requires kitty graphics.** Visualizers came off §1's "decided out" list: a waveform, a
+  meter or an EQ curve is an instrument. The TUI needs the kitty graphics and keyboard protocols; the engine, `ctl`, the
+  media keys and `shelf` do not.
+- **Varispeed moves the pitch, like a record.** Key lock is a future direction (time-stretching is hard, or a C++
+  dependency) and none of steps 1–6 need it.
+- **The player keeps playing when a deck loads**, as the third channel of §1, shown in the mixer like any other.

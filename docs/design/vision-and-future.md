@@ -239,6 +239,9 @@ answer is not to relax the rule but to take the Elektron thought seriously and a
 representation of "where am I in this track and what is coming" would be. If that genuinely fails, the move is arguable
 — with the same standard applied, and recorded.
 
+_Decided 2026-11-30: the move was made, on that standard. A waveform is an instrument, visualizers came off the brief's
+§1 list, and the TUI requires kitty graphics (Decision Log; `decks.md` §9)._
+
 **Scripting** — a small expression language at the `:` line is already here and is right. The line to hold is that gmuse
 does not grow an embedded programming language; past a certain complexity the work moves to §5's editor and comes back
 as data.
