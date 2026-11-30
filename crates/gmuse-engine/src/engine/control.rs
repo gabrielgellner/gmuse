@@ -936,6 +936,11 @@ fn apply(
             player.seek(to);
             true
         }
+        // A discontinuity like a seek: the position's rate changed, so §7.8 says publish.
+        Instruction::Speed(to) => {
+            player.set_speed(to);
+            true
+        }
         // **Skip to the next track, which the engine answers** — #232 gave it the
         // queue, so `next` no longer needs a view to resolve it.
         //
@@ -1092,8 +1097,9 @@ fn sounded(
     // **Into this track, not into the stream** — I13, I17, #246.
     //
     // A gapless transition deliberately does not flush, so the frame counter runs
-    // straight across the join and `Shared::track_base` is what makes it mean
-    // anything to a person; `PlayerHandle::position` has always subtracted it. The
+    // straight across the join and the segment is what makes it mean anything to a
+    // person (`track_base` before #405, which was a segment at speed 1);
+    // `PlayerHandle::position` has always read it. The
     // wire carried the raw stream offset, so an attached view's clock never reset at
     // a join and ran past the track's own duration — honest locally, silently wrong
     // one process away, which is #212's shape exactly.
@@ -1101,12 +1107,14 @@ fn sounded(
     // Subtracted here rather than sent as a second field, because a stream offset is
     // not a user-facing grain (I17) and nothing asks for one. It also makes a track
     // change the position discontinuity §7.8 already lists it as.
-    let base = shared.track_base.load(std::sync::atomic::Ordering::Acquire);
+    // **Track frames, at whatever speed** — #405. One read, so the position and the rate
+    // below come from the same segment.
+    let segment = shared.segment();
     Sounded {
         entry,
         state: player.state(),
         recording: recording.map(str::to_owned),
-        pos_frames: sounding.map(|s| s.frame.saturating_sub(base)),
+        pos_frames: sounding.map(|s| segment.track_at(s.frame)),
         generation: shared.generation(),
         sample_rate: player.device_rate(),
         // **Zero when nothing is sounding** — #212, I13.
@@ -1117,11 +1125,11 @@ fn sounded(
         // by construction and a remote one was not: it took the frozen position, reset
         // its own clock, and advanced forever while nothing played.
         //
-        // `rate` is the field that already means this. It was the constant 1.0 with a
-        // note that varispeed does not exist yet; a stalled stream is rate 0, which is
-        // the same quantity honestly measured rather than a fourth run state invented
-        // for the case.
-        rate: if lost { 0.0 } else { 1.0 },
+        // `rate` is the field that already means this, and since #405 it is the speed: a
+        // client extrapolates track time at it, which is what §7.8 always said it was for.
+        // A stalled stream is rate 0, the same quantity honestly measured rather than a
+        // fourth run state invented for the case.
+        rate: if lost { 0.0 } else { segment.speed },
         fader: player.volume(),
     }
 }
@@ -1585,7 +1593,11 @@ mod tests {
         shared.map_latency_nanos.store(0, Ordering::Relaxed);
         // Even, so the mapping reads as complete rather than mid-write.
         shared.map_seq.store(2, Ordering::Release);
-        shared.track_base.store(47_616, Ordering::Release);
+        shared.set_segment(crate::audio::Segment {
+            device: 47_616,
+            track: 0,
+            speed: 1.0,
+        });
 
         // **The instrument is attached**, and this is the assertion that proves it:
         // `sounding()` refuses a torn or stale mapping by returning `None`, and

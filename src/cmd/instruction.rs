@@ -62,6 +62,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
         Command::Cue => Ok(Instruction::Cue),
         Command::CuePreview => Ok(Instruction::CuePreview),
         Command::Next => Ok(Instruction::Next),
+        Command::Speed(pct) => Ok(Instruction::Speed(1.0 + pct / 100.0)),
         Command::Prev => Ok(Instruction::Prev),
         Command::Rescan => Ok(Instruction::Rescan),
         // **Shuffle on is already a reshuffle**: the engine's `set_mode` draws the next
@@ -177,6 +178,14 @@ mod tests {
             "the instrument: the other setting in milliseconds is still refused"
         );
         assert!(of("toggle prev_restarts_after").is_err());
+    }
+
+    /// **`speed +4` reaches the engine as the factor 1.04** — #405, so `gmuse ctl speed +4`
+    /// and a view's key mean one thing.
+    #[test]
+    fn speed_reaches_the_engine_as_a_factor() {
+        assert!(matches!(of("speed +4"), Ok(Instruction::Speed(f)) if (f - 1.04).abs() < 1e-12));
+        assert!(matches!(of("speed 0"), Ok(Instruction::Speed(f)) if f == 1.0));
     }
 
     /// **`reshuffle` is shuffle on**, which the engine answers with a seed it has not used
