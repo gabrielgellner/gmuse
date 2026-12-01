@@ -82,13 +82,17 @@ impl Library {
     ///
     /// A spec this refuses is a spec the `:` line refuses, and the error names
     /// what it choked on rather than returning nothing.
-    #[pyo3(signature = (filter = None, unidentified = false, every_copy = false))]
+    ///
+    /// `view` is a `:view` stack — `in="Dance"`, `saved="dance"` — as `shelf query --view`
+    /// takes it (#447).
+    #[pyo3(signature = (filter = None, unidentified = false, every_copy = false, view = None))]
     fn query(
         &self,
         py: Python<'_>,
         filter: Option<&str>,
         unidentified: bool,
         every_copy: bool,
+        view: Option<&str>,
     ) -> PyResult<Py<PyList>> {
         let parsed = filter
             .map(crate::query::filter::Expr::parse)
@@ -100,6 +104,18 @@ impl Library {
         // a place that says so.
         let library = crate::model::seam::Librarian::from_catalogue(self.projection.catalogue());
         let heard = crate::projection::heard::Heard::of(self.projection.catalogue());
+        let within = view
+            .map(|source| {
+                crate::view::recordings_in(
+                    source,
+                    self.projection.catalogue(),
+                    &library,
+                    &heard,
+                    crate::history::now_ms(),
+                )
+            })
+            .transpose()
+            .map_err(|e| PyValueError::new_err(format!("view: {e}")))?;
         let rows = crate::query::rows(
             self.projection.catalogue(),
             &library,
@@ -123,6 +139,11 @@ impl Library {
         // cannot drift: one `Serialize`, two renderings.
         let out = PyList::empty(py);
         for row in rows {
+            if let Some(within) = &within
+                && !row.recording.is_some_and(|r| within.contains(&r))
+            {
+                continue;
+            }
             let json = serde_json::to_string(&row)
                 .map_err(|e| PyValueError::new_err(format!("row: {e}")))?;
             out.append(py.import("json")?.call_method1("loads", (json,))?)?;

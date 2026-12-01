@@ -2266,6 +2266,7 @@ fn run_library(
             unidentified,
             every_copy,
             filter,
+            view,
         } => {
             let only = if *unidentified {
                 gmuse::query::Only::Unidentified
@@ -2289,6 +2290,19 @@ fn run_library(
                 gmuse::librarian::reading(&loaded.data_dir, device, gmuse::history::now_ms());
             let library = gmuse::model::seam::Librarian::from_catalogue(projection.catalogue());
             let heard = gmuse::projection::heard::Heard::of(projection.catalogue());
+            let within = view
+                .as_deref()
+                .map(|source| {
+                    gmuse::view::recordings_in(
+                        source,
+                        projection.catalogue(),
+                        &library,
+                        &heard,
+                        gmuse::history::now_ms(),
+                    )
+                })
+                .transpose()
+                .map_err(|e| format!("--view: {e}"))?;
             for row in gmuse::query::rows(
                 projection.catalogue(),
                 &library,
@@ -2299,6 +2313,12 @@ fn run_library(
                 copies,
                 filter.as_ref(),
             ) {
+                // A row the library has not named a recording for is in no view.
+                if let Some(within) = &within
+                    && !row.recording.is_some_and(|r| within.contains(&r))
+                {
+                    continue;
+                }
                 println!("{}", serde_json::to_string(&row)?);
             }
         }

@@ -35,6 +35,7 @@ is skipped: a missing tempo is honest, a wrong one would outrank the tag.
 
     uv run --extra beats gmuse-tools beats propose          # tracks with a tempo already
     uv run --extra beats gmuse-tools beats propose --all    # every track
+    uv run --extra beats gmuse-tools beats propose --all --view 'in="Dance"'   # one collection
     gmuse shelf apply tools/out/beats-proposals.jsonl --write
 """
 
@@ -301,7 +302,7 @@ def measure(a2b: Tracker, row: dict[str, Any], known: float | None, tally: Tally
             tally.grids += 1
 
 
-def propose(out: Path, *, everything: bool, device: str | None) -> None:
+def propose(out: Path, *, everything: bool, device: str | None, view: str | None = None) -> None:
     """Measure each recording once, and propose the tempos it is sure of.
 
     **One copy per recording**, because a tempo is of the performance (#138): two files of
@@ -313,7 +314,7 @@ def propose(out: Path, *, everything: bool, device: str | None) -> None:
     a2b = tracker(device or best_device())
     tally = Tally()
     seen: set[str] = set()
-    rows = [r for r in lib.query(every_copy=True) if r.get("recording")]
+    rows = [r for r in lib.query(every_copy=True, view=view) if r.get("recording")]
     for n, row in enumerate(rows, 1):
         recording, encoding, locator = row["recording"], row.get("encoding"), row.get("locator")
         known = row.get("bpm")
@@ -362,6 +363,7 @@ def register(app: typer.Typer) -> None:
         everything: bool = typer.Option(False, "--all", help="every recording, not only those with a tempo"),  # noqa: FBT001, FBT003
         device: str | None = typer.Option(None, help="torch device; the Apple GPU when there is one"),
         out: Path = typer.Option(None, help="where to write the proposals"),
+        view: str | None = typer.Option(None, help='only what a `:view` stack holds, e.g. in="Dance" (#447)'),
     ) -> None:
         """Measure tempos to the hundredth and propose the ones it is sure of."""
-        propose(out or out_path("beats-proposals.jsonl"), everything=everything, device=device)
+        propose(out or out_path("beats-proposals.jsonl"), everything=everything, device=device, view=view)
