@@ -259,8 +259,9 @@ so a hold that does not behave like a hold explains itself rather than looking b
 
 ## Transport mode
 
-`i` enters it and `escape` leaves, as in vim. While you are in it the status line says `-- TRANSPORT --`, and the
-keyboard means playback rather than navigation.
+`i` enters it and `escape` leaves, as in vim. The badge at the start of the status line says which mode you are in —
+`NORMAL` or `TRANSPORT` — and while it says `TRANSPORT` the keyboard means playback rather than navigation. What was
+just said, and the `:` line, have the row beneath it, so a message never hides what is playing.
 
     x            play what the cursor is on
     c            pause

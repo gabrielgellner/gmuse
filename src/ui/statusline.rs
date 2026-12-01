@@ -32,6 +32,15 @@ pub fn tabs(theme: &Theme, current: View) -> Paragraph<'static> {
     Paragraph::new(Line::from(spans))
 }
 
+/// **The second row: what was just said, or nothing** — #425, vimtracker's message line.
+/// The `:` line takes this row when it is open, as vim's command line does.
+pub fn message<'a>(ui: &'a Ui) -> Paragraph<'a> {
+    Paragraph::new(Line::from(Span::styled(
+        ui.status.as_str(),
+        ui.theme.get(Role::StatusNotice),
+    )))
+}
+
 /// The `:` or `/` line being typed.
 pub fn prompt_line<'a>(theme: &Theme, prompt: &'a Prompt) -> Paragraph<'a> {
     Paragraph::new(Line::from(vec![
@@ -46,21 +55,18 @@ pub fn status<'a>(ui: &'a Ui, ctx: &Context<'_>) -> Paragraph<'a> {
     let mut spans = Vec::new();
 
     let theme = &ui.theme;
-    // First, and unconditional while the mode is on. #33 calls a mode you
-    // cannot see non-negotiable, and putting it behind the notice would mean
-    // exactly that for four seconds after every message — which is precisely
-    // when you are least sure what the keyboard is doing.
-    //
-    // Nothing is drawn in normal mode, as vim draws nothing for it.
-    if ui.mode == crate::cmd::Mode::Transport {
-        spans.push(Span::styled("-- TRANSPORT --  ", theme.get(Role::Mode)));
-    }
-    if !ui.status.is_empty() {
-        spans.push(Span::styled(
-            ui.status.clone(),
-            theme.get(Role::StatusNotice),
-        ));
-    } else if let Some(id) = ui.playback.current
+    // **First, and always** — #425, transport-keymap-spec D-16. #33 called a mode you
+    // cannot see non-negotiable; it was `-- TRANSPORT --` in transport mode and nothing in
+    // normal mode, as vim draws it. A badge in both, as vimtracker's is, means the mode
+    // is always one glance in the same place rather than the absence of a word.
+    let (badge, role) = match ui.mode {
+        crate::cmd::Mode::Normal => (" NORMAL ", Role::BadgeNormal),
+        crate::cmd::Mode::Transport => (" TRANSPORT ", Role::BadgeTransport),
+    };
+    spans.push(Span::styled(badge, theme.get(role)));
+    spans.push(Span::raw(" "));
+    // **A notice no longer hides what is playing** — #425. It is the second row's now.
+    if let Some(id) = ui.playback.current
         && let Some(track) = {
             let files: &dyn crate::model::rows::Listing = ctx.library;
             files.listed(id)

@@ -55,6 +55,13 @@ pub enum Role {
     CompletionSelected,
     /// vim's `~` on the lines past the end of a buffer.
     Filler,
+    /// **The mode badge in normal mode** — #425, vimtracker's ` NORMAL `. A colour behind
+    /// the word rather than a word in colour, so it reads as where you are and not as a
+    /// message; see the default for how that is done without a dark foreground.
+    BadgeNormal,
+    /// The badge in transport mode — `Mode`'s colour, so the badge and the floating panel
+    /// say the same thing.
+    BadgeTransport,
     /// **A track the library knows about and holds no file for** — #155.
     ///
     /// Its own role rather than a reuse of [`Role::Gutter`]'s grey, because
@@ -92,6 +99,8 @@ impl Role {
             Role::CompletionSelected => "completion_selected",
             Role::Filler => "filler",
             Role::Absent => "absent",
+            Role::BadgeNormal => "badge_normal",
+            Role::BadgeTransport => "badge_transport",
         }
     }
 
@@ -126,6 +135,8 @@ impl Role {
         Role::SelectionPlaying,
         Role::CompletionSelected,
         Role::Absent,
+        Role::BadgeNormal,
+        Role::BadgeTransport,
     ];
 }
 
@@ -274,6 +285,16 @@ impl Default for Theme {
                     .bg(surface)
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
+                // **Reversed, not a dark foreground on a colour.** The rule above holds:
+                // the ANSI sixteen have nothing dark enough to read on blue. `REVERSED`
+                // swaps the colour behind and puts the terminal's own background in
+                // front, which is vimtracker's base-on-colour badge on any terminal.
+                Role::BadgeNormal => Style::default()
+                    .fg(Color::Blue)
+                    .add_modifier(Modifier::REVERSED | Modifier::BOLD),
+                Role::BadgeTransport => Style::default()
+                    .fg(Color::Magenta)
+                    .add_modifier(Modifier::REVERSED | Modifier::BOLD),
             };
             styles.insert(role, style);
         }
