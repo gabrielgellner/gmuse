@@ -121,6 +121,11 @@ pub enum Ask {
         force: bool,
         reply: Sender<Result<(), String>>,
     },
+    /// **A deck's overview** — #426, for a view that attached after it was said.
+    DeckOverview {
+        deck: crate::audio::deck::DeckId,
+        reply: Sender<Option<crate::audio::deck::Overview>>,
+    },
 }
 
 /// What is sounding, for a client that asked instead of waiting.
@@ -531,6 +536,10 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 held.queue.start(recording, within, order);
                 false
             }
+            Ok(Ask::DeckOverview { deck, reply }) => {
+                let _ = reply.send(player.deck_overview(deck));
+                false
+            }
             Ok(Ask::LoadDeck {
                 deck,
                 path,
@@ -723,11 +732,17 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 PlayerEvent::Deck { deck, news } => {
                     if let Some(engine) = engine.get().and_then(|weak| weak.upgrade()) {
                         let said = match news {
-                            crate::audio::deck::DeckNews::Loaded { path, duration } => {
+                            crate::audio::deck::DeckNews::Loaded {
+                                path,
+                                duration,
+                                overview,
+                            } => {
                                 serde_json::json!({
                                     "deck": deck.label(),
                                     "loaded": path,
                                     "duration": duration.as_secs_f64(),
+                                    // Once a load, so a view drawing the deck needs no second ask.
+                                    "overview": &*overview,
                                 })
                             }
                             crate::audio::deck::DeckNews::Failed { path, why } => {

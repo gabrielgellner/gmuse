@@ -78,6 +78,34 @@ impl DeckId {
     }
 }
 
+/// **A track's overview**: the peak of each of [`OVERVIEW_BINS`] equal stretches, scaled so
+/// 255 is full scale. Shared, because the news, the handle and a request all hand out the one.
+pub type Overview = Arc<[u8]>;
+
+/// How many stretches an overview has: more than any strip is wide, and a few hundred bytes.
+pub const OVERVIEW_BINS: usize = 512;
+
+/// **The overview of interleaved stereo `samples`** — #426. On the loader thread, once a load,
+/// beside the decode it follows; never on the render step.
+pub fn overview(samples: &[f32]) -> Overview {
+    let frames = samples.len() / BUS;
+    if frames == 0 {
+        return Arc::from(vec![0u8; OVERVIEW_BINS]);
+    }
+    (0..OVERVIEW_BINS)
+        .map(|bin| {
+            let from = bin * frames / OVERVIEW_BINS;
+            let to = ((bin + 1) * frames / OVERVIEW_BINS)
+                .max(from + 1)
+                .min(frames);
+            let peak = samples[from * BUS..to * BUS]
+                .iter()
+                .fold(0.0f32, |m, s| m.max(s.abs()));
+            (peak.min(1.0) * 255.0).round() as u8
+        })
+        .collect()
+}
+
 /// **The whole recording, decoded once**: stereo-interleaved `f32` at the file's own rate.
 /// Nothing is resampled here; the playhead reads it at whatever rate the device runs.
 #[derive(Debug)]
@@ -179,6 +207,10 @@ impl DeckShared {
     }
 }
 
+/// **Each deck's overview, for asking** — #426. A lock, because it is the loader and whoever
+/// asks that share it, and the render step never sees it.
+pub type Overviews = Arc<std::sync::Mutex<[Option<Overview>; DECKS]>>;
+
 /// What the loader said about a load.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeckNews {
@@ -187,6 +219,8 @@ pub enum DeckNews {
     Loaded {
         path: PathBuf,
         duration: Duration,
+        /// **The whole track at a glance** — #426: [`OVERVIEW_BINS`] peaks, 0 to 255.
+        overview: Overview,
     },
     Failed {
         path: PathBuf,
@@ -228,12 +262,13 @@ pub(super) fn run(
     mut handoff: Handoff,
     shared: Arc<Shared>,
     events: Sender<PlayerEvent>,
+    overviews: Overviews,
 ) {
     let mut next_id = 1u64;
     // Decoded and waiting for room in the ring, in the order they were asked for.
-    let mut waiting: VecDeque<(Load, PathBuf)> = VecDeque::new();
+    let mut waiting: VecDeque<(Load, PathBuf, Overview)> = VecDeque::new();
     // Handed over, and not yet seen on the deck.
-    let mut handed: Vec<(DeckId, u64, PathBuf, Duration)> = Vec::new();
+    let mut handed: Vec<(DeckId, u64, PathBuf, Duration, Overview)> = Vec::new();
     let say = |deck: DeckId, news: DeckNews| {
         let _ = events.try_send(PlayerEvent::Deck { deck, news });
     };
@@ -241,13 +276,14 @@ pub(super) fn run(
         match cmds.recv_timeout(LOADER_TICK) {
             Ok(LoadCmd::Load { deck, path }) => match super::decode::whole(&path) {
                 Ok((samples, rate)) => {
+                    let glance = overview(&samples);
                     let buffer = Box::new(Buffer {
                         samples,
                         rate,
                         id: next_id,
                     });
                     next_id += 1;
-                    waiting.push_back((Load { deck, buffer }, path));
+                    waiting.push_back((Load { deck, buffer }, path, glance));
                 }
                 Err(e) => say(
                     deck,
@@ -261,22 +297,28 @@ pub(super) fn run(
             Err(RecvTimeoutError::Disconnected) => break,
         }
         while handoff.loads.slots() > 0
-            && let Some((load, path)) = waiting.pop_front()
+            && let Some((load, path, glance)) = waiting.pop_front()
         {
             let duration =
                 Duration::from_secs_f64(load.buffer.frames() as f64 / f64::from(load.buffer.rate));
-            handed.push((load.deck, load.buffer.id, path, duration));
+            handed.push((load.deck, load.buffer.id, path, duration, glance));
             // The ring had a slot, and only this thread pushes.
             let _ = handoff.loads.push(load);
         }
-        handed.retain(|(deck, id, path, duration)| {
+        handed.retain(|(deck, id, path, duration, glance)| {
             let on = shared.decks[deck.index()].loaded.load(Ordering::Acquire);
             if on == *id {
+                // **Kept where anyone may ask for it**, then said: a view that attaches later
+                // asks the handle rather than waiting for a load that has been and gone.
+                if let Ok(mut held) = overviews.lock() {
+                    held[deck.index()] = Some(Arc::clone(glance));
+                }
                 say(
                     *deck,
                     DeckNews::Loaded {
                         path: path.clone(),
                         duration: *duration,
+                        overview: Arc::clone(glance),
                     },
                 );
             }
@@ -669,6 +711,36 @@ mod tests {
             (cue_down - cue).abs() < 1e-6 && cue > 0.45,
             "the cue is pre-fader: {cue_down} with it down, {cue} with it up"
         );
+    }
+
+    /// **An overview is each stretch's peak, in order** — #426. A track loud for its first
+    /// half and silent for its second reads full then empty, with the change at the middle
+    /// bin; and the peak is of the magnitude, so a negative excursion counts.
+    #[test]
+    fn an_overview_is_each_stretchs_peak_in_order() {
+        let frames = OVERVIEW_BINS * 10;
+        let samples: Vec<f32> = (0..frames)
+            .flat_map(|f| {
+                let s = if f < frames / 2 { -0.5 } else { 0.0 };
+                [s, s]
+            })
+            .collect();
+        let glance = overview(&samples);
+        assert_eq!(glance.len(), OVERVIEW_BINS);
+        let half = OVERVIEW_BINS / 2;
+        assert!(
+            glance[..half].iter().all(|b| *b == 128),
+            "{:?}",
+            &glance[..half]
+        );
+        assert!(
+            glance[half..].iter().all(|b| *b == 0),
+            "{:?}",
+            &glance[half..]
+        );
+        // Shorter than the bins, and empty: still the full count, never a panic.
+        assert_eq!(overview(&[0.25, 0.25, 1.0, 1.0]).len(), OVERVIEW_BINS);
+        assert!(overview(&[]).iter().all(|b| *b == 0));
     }
 
     /// **The meters say what the outputs carried** — #426. Deck b alone, cued, on separate
