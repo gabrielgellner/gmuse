@@ -3415,9 +3415,10 @@ fn the_meters_reach_a_subscriber_and_stop_when_it_unsubscribes() {
             && event.topic == gmuse_proto::Topic::Meters
         {
             events += 1;
-            let peak = event.body["meters"]["program"]["peak"]
-                .as_f64()
-                .unwrap_or(0.0);
+            // Left and right, since #426's meters are stereo: the louder of the two.
+            let peak = (0..2)
+                .filter_map(|c| event.body["meters"]["program"]["peak"][c].as_f64())
+                .fold(0.0, f64::max);
             loudest = loudest.max(peak);
         }
     }
@@ -3445,7 +3446,7 @@ fn the_meters_reach_a_subscriber_and_stop_when_it_unsubscribes() {
         use gmuse::ui::transport::Transport;
         remote.want_meters(true);
         assert!(
-            wait_until(|| remote.meters().is_some_and(|m| m.program.peak > 0.01)),
+            wait_until(|| remote.meters().is_some_and(|m| m.program.peak[0] > 0.01)),
             "the view never heard a level: {:?}",
             remote.meters()
         );

@@ -6938,3 +6938,8 @@ Read these for the audio plumbing. None of them implement cmus's library model �
     `main` built alongside: two decks playing 1.65 and 1.70% before, 1.70 and 1.65% after; the player alone scattered
     0.30–0.95% before and 0.30–1.10% after, run to run, more than the two differed. No cost measurable above the noise,
     and the arithmetic agrees: three passes of abs, max and multiply-add over 96,000 samples a second.
+  - **Stereo, and drawn as vimtracker's main meter**, the same day: left and right per meter, so a channel is two
+    atomics more and the same pass. The fall (24 dB/s), the hold (1.5 s) and the 0.3 s average are the view's, frame by
+    frame, so the socket still carries only windows. Measured again against `main` alongside, pair by pair: 1.90/1.90,
+    2.10/3.25 and then 3.50/3.35, 3.35/3.40, 3.45/3.45 with two decks playing as the machine's load rose from 12 to 70 —
+    the outlier was the load, and the pairs agree.
