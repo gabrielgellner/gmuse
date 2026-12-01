@@ -2221,6 +2221,10 @@ fn drain_notices(ui: &mut Ui, ctx: &Context<'_>) {
     for notice in player.notices() {
         match notice {
             transport::Notice::DeviceGone { left, paused } => say_device_gone(ui, &left, paused),
+            transport::Notice::Recorder(said) => {
+                ui.audit.line("record", &said);
+                ui.notify(said);
+            }
         }
     }
 }
@@ -2270,6 +2274,11 @@ fn drain_player_events(ui: &mut Ui, ctx: &Context<'_>) {
                     "the splice was dropped by a seek; offering it again",
                 );
                 ui.withdrawn = ui.pending_next.take();
+            }
+            crate::audio::PlayerEvent::Recorder(news) => {
+                let said = news.said();
+                ui.audit.line("record", &said);
+                ui.notify(said);
             }
             crate::audio::PlayerEvent::DeviceChanged => {
                 ui.audit.line("device", "output rerouted by the OS");
@@ -4006,6 +4015,12 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         Command::Sweep(pct) => {
             if let Some(p) = ctx.player {
                 p.set_filter(pct / 100.0);
+            }
+        }
+        // **The recorder** — #412, whoever has the mixer has it.
+        Command::Record(on) => {
+            if let Some(p) = ctx.player {
+                p.record(on);
             }
         }
         // **The mixer's pre-fader listen** — #412, to whoever has the mixer.
@@ -10371,6 +10386,7 @@ mod tests {
         fn set_band(&self, _band: Option<crate::audio::Band>, _gain: f32) {}
         fn set_filter(&self, _knob: f32) {}
         fn set_pfl(&self, _to: Option<bool>) {}
+        fn record(&self, _on: bool) {}
         fn volume(&self) -> f32 {
             1.0
         }
@@ -10470,6 +10486,7 @@ mod tests {
             fn set_band(&self, _band: Option<crate::audio::Band>, _gain: f32) {}
             fn set_filter(&self, _knob: f32) {}
             fn set_pfl(&self, _to: Option<bool>) {}
+            fn record(&self, _on: bool) {}
             fn volume(&self) -> f32 {
                 1.0
             }
@@ -21052,6 +21069,7 @@ mod tests {
         fn set_band(&self, _band: Option<crate::audio::Band>, _gain: f32) {}
         fn set_filter(&self, _knob: f32) {}
         fn set_pfl(&self, _to: Option<bool>) {}
+        fn record(&self, _on: bool) {}
         fn volume(&self) -> f32 {
             self.2.lock().expect("noted").unwrap_or(1.0)
         }
@@ -21185,6 +21203,7 @@ mod tests {
         fn set_band(&self, _band: Option<crate::audio::Band>, _gain: f32) {}
         fn set_filter(&self, _knob: f32) {}
         fn set_pfl(&self, _to: Option<bool>) {}
+        fn record(&self, _on: bool) {}
         fn volume(&self) -> f32 {
             1.0
         }

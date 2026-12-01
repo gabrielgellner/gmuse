@@ -657,6 +657,16 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 // it, that is a discontinuity like any pause, and every client hears
                 // of it on `playback`. The reason goes on `engine`, which §7.8 gives
                 // status; a view that wants to say *why* it paused reads it there.
+                // **What the recorder did** — #412, on `engine` beside `device_gone`, as one
+                // line a view shows: it is news about the engine, not about what is playing.
+                PlayerEvent::Recorder(news) => {
+                    if let Some(engine) = engine.get().and_then(|weak| weak.upgrade()) {
+                        engine.publish(&Event::new(
+                            Topic::Engine,
+                            serde_json::json!({ "recorder": news.said() }),
+                        ));
+                    }
+                }
                 PlayerEvent::DeviceGone { left, paused } => {
                     moved |= paused;
                     if let Some(engine) = engine.get().and_then(|weak| weak.upgrade()) {
@@ -978,6 +988,14 @@ fn apply(
         }
         Instruction::CueMix(mix) => {
             player.set_cue_mix(mix);
+            false
+        }
+        Instruction::Record(on) => {
+            if on {
+                player.record();
+            } else {
+                player.stop_recording();
+            }
             false
         }
         // **Every track to this tempo, starting with the one sounding** — #407. Off puts the
@@ -1341,6 +1359,7 @@ mod tests {
                 resample: Default::default(),
                 volume: 1.0,
                 on_device_gone: Default::default(),
+                recordings: None,
             },
             null::Pace::Fast,
         )
@@ -1558,6 +1577,7 @@ mod tests {
             resample: Default::default(),
             volume: 0.25,
             on_device_gone: Default::default(),
+            recordings: None,
         };
         let open = |asked: PlayerConfig| {
             // **The config is passed through unchanged**, which is the decision: a
@@ -1603,6 +1623,7 @@ mod tests {
             resample: Default::default(),
             volume: 1.0,
             on_device_gone: Default::default(),
+            recordings: None,
         };
         let never = |_: PlayerConfig| Err(crate::audio::AudioError::Device("gone".into()));
         let waited = std::time::Instant::now();
@@ -1644,6 +1665,7 @@ mod tests {
                 resample: Default::default(),
                 volume: 1.0,
                 on_device_gone: Default::default(),
+                recordings: None,
             },
             null::Pace::Fast,
         )
@@ -1712,6 +1734,7 @@ mod tests {
                 resample: Default::default(),
                 volume: 1.0,
                 on_device_gone: Default::default(),
+                recordings: None,
             },
             null::Pace::Fast,
         )

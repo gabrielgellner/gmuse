@@ -66,6 +66,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
         Command::Tempo(target) => Ok(Instruction::Tempo(*target)),
         Command::Eq(band, level) => Ok(Instruction::Eq(*band, level.gain())),
         Command::Sweep(pct) => Ok(Instruction::Filter(pct / 100.0)),
+        Command::Record(on) => Ok(Instruction::Record(*on)),
         Command::Pfl(to) => Ok(Instruction::Pfl(match to {
             None => Switch::Flip,
             Some(true) => Switch::On,
@@ -238,6 +239,8 @@ mod tests {
         }
         assert!(matches!(of("set cue_mix=25"), Ok(Instruction::CueMix(m)) if m == 0.25));
         assert!(of("toggle routing").is_err());
+        assert!(matches!(of("record"), Ok(Instruction::Record(true))));
+        assert!(matches!(of("record stop"), Ok(Instruction::Record(false))));
     }
 
     /// **`reshuffle` is shuffle on**, which the engine answers with a seed it has not used

@@ -135,6 +135,8 @@ pub fn momentary(running: bool, phase: KeyPhase) -> Momentary {
 pub enum Notice {
     /// The output playback was on left — #318. `paused` says whether the engine paused for it.
     DeviceGone { left: String, paused: bool },
+    /// **What the recorder did**, as the engine said it — #412.
+    Recorder(String),
 }
 
 pub trait Transport {
@@ -272,6 +274,10 @@ pub trait Transport {
     /// **Pre-fader listen on the player's channel** — #412: `None` flips it.
     fn set_pfl(&self, to: Option<bool>);
 
+    /// **Record the program bus, or stop** — #412. What happened comes back as news: an
+    /// event from a player in this process, a notice from an engine.
+    fn record(&self, on: bool);
+
     /// **Hand a tempo target to whoever owns the queue** — #407, and the same answer `skip`
     /// gives: `true` means it was dealt with. An attached engine computes each track's
     /// speed itself; a player in this process says `false`, and the view does it. Not sent
@@ -370,6 +376,13 @@ impl Transport for crate::audio::PlayerHandle {
     }
     fn set_filter(&self, knob: f32) {
         crate::audio::PlayerHandle::set_filter(self, knob);
+    }
+    fn record(&self, on: bool) {
+        if on {
+            crate::audio::PlayerHandle::record(self);
+        } else {
+            crate::audio::PlayerHandle::stop_recording(self);
+        }
     }
     fn set_pfl(&self, to: Option<bool>) {
         let on = to.unwrap_or(!crate::audio::PlayerHandle::pfl(self));
@@ -488,6 +501,9 @@ mod tests {
         }
         fn set_pfl(&self, to: Option<bool>) {
             self.note(format!("pfl {to:?}"));
+        }
+        fn record(&self, on: bool) {
+            self.note(format!("record {on}"));
         }
         fn volume(&self) -> f32 {
             *self.volume.lock().expect("volume")

@@ -111,6 +111,10 @@ impl Drop for ReaderStop {
 /// close a moment later, `engine_gone` goes true, and the status line already says so in the
 /// one place it is always said. Two messages for one event would be the second one too many.
 fn notice_of(body: &serde_json::Value) -> Option<Notice> {
+    // **The recorder's news** — #412, already a sentence.
+    if let Some(said) = body["recorder"].as_str() {
+        return Some(Notice::Recorder(said.to_string()));
+    }
     let left = body["device_gone"].as_str()?;
     Some(Notice::DeviceGone {
         left: left.to_string(),
@@ -444,6 +448,11 @@ impl Transport for Remote {
 
     fn set_filter(&self, knob: f32) {
         self.line(&format!("sweep {}", knob * 100.0));
+    }
+
+    /// The engine's recorder — #412. Where the file goes is the engine's to know.
+    fn record(&self, on: bool) {
+        self.line(if on { "record" } else { "record stop" });
     }
 
     /// The engine's mixer, so the engine's `pfl` — #412.
