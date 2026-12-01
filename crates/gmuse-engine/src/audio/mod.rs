@@ -1053,6 +1053,32 @@ impl PlayerHandle {
         Ok(())
     }
 
+    /// **Do one thing to a deck**, resolved against the deck as it is — #416.
+    pub fn deck_do(&self, deck: deck::DeckId, op: crate::instruction::DeckOp) {
+        use crate::instruction::{DeckOp, Fader, Switch};
+        match op {
+            DeckOp::Play => self.deck_play(deck, true),
+            DeckOp::Pause => self.deck_play(deck, false),
+            DeckOp::Toggle => self.deck_play(deck, !self.deck_playing(deck)),
+            DeckOp::Cue => self.deck_cue(deck),
+            DeckOp::Seek(SeekTo::Absolute(to)) => self.deck_seek(deck, to),
+            DeckOp::Seek(SeekTo::Relative(by)) => {
+                if let Some(at) = self.deck_position(deck) {
+                    self.deck_seek(
+                        deck,
+                        Duration::from_secs_f64((at.as_secs_f64() + by).max(0.0)),
+                    );
+                }
+            }
+            DeckOp::Speed(rate) => self.set_deck_rate(deck, rate),
+            DeckOp::Fader(Fader::To(at)) => self.set_deck_fader(deck, at),
+            DeckOp::Fader(Fader::By(by)) => self.set_deck_fader(deck, self.deck_fader(deck) + by),
+            DeckOp::Pfl(Switch::On) => self.set_deck_pfl(deck, true),
+            DeckOp::Pfl(Switch::Off) => self.set_deck_pfl(deck, false),
+            DeckOp::Pfl(Switch::Flip) => self.set_deck_pfl(deck, !self.deck_pfl(deck)),
+        }
+    }
+
     /// Whether a deck holds a track.
     pub fn deck_loaded(&self, deck: deck::DeckId) -> bool {
         self.deck(deck).loaded.load(Ordering::Acquire) != 0
@@ -1715,6 +1741,72 @@ pub(crate) mod tests {
         assert!(
             player.deck_position(DeckId::B).unwrap() < at,
             "a load starts at the top"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A deck does what each op says, resolved against the deck as it is** — #416. A toggle
+    /// flips what it is, a relative fader and seek move from where they are, a rate past the
+    /// pitch fader stops at its end. Each is read back through the deck's own readout, and
+    /// the starting point is read before the op rather than assumed.
+    #[test]
+    fn a_deck_does_what_each_op_says() {
+        use crate::instruction::{DeckOp, Fader, Switch};
+        use deck::{DeckId, DeckNews};
+        let dir = std::env::temp_dir().join(format!("gmuse-deck-ops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 4);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        player.load_deck(DeckId::A, track, false).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        let a = DeckId::A;
+        let settle = || std::thread::sleep(Duration::from_millis(60));
+
+        let was = player.deck_playing(a);
+        player.deck_do(a, DeckOp::Toggle);
+        assert_eq!(player.deck_playing(a), !was);
+        player.deck_do(a, DeckOp::Toggle);
+        assert_eq!(player.deck_playing(a), was);
+
+        let pfl = player.deck_pfl(a);
+        player.deck_do(a, DeckOp::Pfl(Switch::Flip));
+        assert_eq!(player.deck_pfl(a), !pfl);
+        player.deck_do(a, DeckOp::Pfl(Switch::Flip));
+        assert_eq!(
+            player.deck_pfl(a),
+            pfl,
+            "a flip from on did not turn it off"
+        );
+
+        player.deck_do(a, DeckOp::Fader(Fader::To(0.5)));
+        let at = player.deck_fader(a);
+        player.deck_do(a, DeckOp::Fader(Fader::By(0.1)));
+        assert!((player.deck_fader(a) - (at + 0.1)).abs() < 1e-6);
+
+        player.deck_do(a, DeckOp::Speed(1.5));
+        assert_eq!(player.deck_rate(a), *SPEED_RANGE.end());
+
+        player.deck_do(a, DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(2))));
+        settle();
+        let at = player.deck_position(a).unwrap();
+        player.deck_do(a, DeckOp::Seek(SeekTo::Relative(-0.5)));
+        settle();
+        let back = player.deck_position(a).unwrap();
+        assert!(
+            (at.as_secs_f64() - 0.5 - back.as_secs_f64()).abs() < 1e-3,
+            "from {at:?} back half a second is not {back:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

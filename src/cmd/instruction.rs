@@ -67,6 +67,43 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
         Command::Eq(band, level) => Ok(Instruction::Eq(*band, level.gain())),
         Command::Sweep(pct) => Ok(Instruction::Filter(pct / 100.0)),
         Command::Record(on) => Ok(Instruction::Record(*on)),
+        Command::Deck(deck, verb) => {
+            use crate::cmd::DeckVerb;
+            use gmuse_engine::instruction::DeckOp;
+            let switch = |to: Option<bool>| match to {
+                None => Switch::Flip,
+                Some(true) => Switch::On,
+                Some(false) => Switch::Off,
+            };
+            Ok(Instruction::Deck(
+                *deck,
+                match verb {
+                    // **A load takes the selection**, which the engine has no cursor for;
+                    // `deck.load` names a recording instead.
+                    DeckVerb::Load { .. } => {
+                        return Err(
+                            "`deck … load` loads the selected track, and the engine has no cursor — `deck.load` names a recording",
+                        );
+                    }
+                    DeckVerb::Play => DeckOp::Play,
+                    DeckVerb::Pause => DeckOp::Pause,
+                    DeckVerb::Toggle => DeckOp::Toggle,
+                    DeckVerb::Cue => DeckOp::Cue,
+                    DeckVerb::Seek(SeekSpec::Absolute(secs)) => {
+                        DeckOp::Seek(crate::audio::SeekTo::Absolute(
+                            std::time::Duration::from_secs_f64(secs.max(0.0)),
+                        ))
+                    }
+                    DeckVerb::Seek(SeekSpec::Relative(by)) => {
+                        DeckOp::Seek(crate::audio::SeekTo::Relative(*by))
+                    }
+                    DeckVerb::Speed(pct) => DeckOp::Speed(1.0 + pct / 100.0),
+                    DeckVerb::Fader(VolSpec::Absolute(v)) => DeckOp::Fader(Fader::To(*v)),
+                    DeckVerb::Fader(VolSpec::Relative(d)) => DeckOp::Fader(Fader::By(*d)),
+                    DeckVerb::Pfl(to) => DeckOp::Pfl(switch(*to)),
+                },
+            ))
+        }
         Command::Pfl(to) => Ok(Instruction::Pfl(match to {
             None => Switch::Flip,
             Some(true) => Switch::On,
@@ -241,6 +278,46 @@ mod tests {
         assert!(of("toggle routing").is_err());
         assert!(matches!(of("record"), Ok(Instruction::Record(true))));
         assert!(matches!(of("record stop"), Ok(Instruction::Record(false))));
+    }
+
+    /// **The decks reach the engine, and a load does not** — #416. Each verb arrives as the
+    /// deck op it names, with the arguments resolved as the player's own verbs resolve
+    /// them; a load needs the selection, so the engine refuses it and says what to use.
+    #[test]
+    fn the_decks_reach_the_engine() {
+        use crate::audio::SeekTo;
+        use crate::audio::deck::DeckId;
+        use gmuse_engine::instruction::{DeckOp, Fader, Switch};
+        let deck = |line: &str| match of(line) {
+            Ok(Instruction::Deck(d, op)) => (d, op),
+            other => panic!("{line}: {other:?}"),
+        };
+        assert_eq!(deck("deck a play"), (DeckId::A, DeckOp::Play));
+        assert_eq!(deck("deck b pause"), (DeckId::B, DeckOp::Pause));
+        assert_eq!(deck("deck b toggle"), (DeckId::B, DeckOp::Toggle));
+        assert_eq!(deck("deck a cue"), (DeckId::A, DeckOp::Cue));
+        assert_eq!(deck("deck a pfl"), (DeckId::A, DeckOp::Pfl(Switch::Flip)));
+        assert_eq!(
+            deck("deck a pfl off"),
+            (DeckId::A, DeckOp::Pfl(Switch::Off))
+        );
+        // The arguments as the player's verbs resolve them, asked of those verbs.
+        let Ok(Instruction::Speed(fast)) = of("speed +2") else {
+            panic!()
+        };
+        assert_eq!(deck("deck b speed +2"), (DeckId::B, DeckOp::Speed(fast)));
+        let Ok(Instruction::Seek(back)) = of("seek -10") else {
+            panic!()
+        };
+        assert_eq!(deck("deck a seek -10"), (DeckId::A, DeckOp::Seek(back)));
+        assert!(matches!(back, SeekTo::Relative(_)));
+        let Ok(Instruction::Volume(level)) = of("vol 80") else {
+            panic!()
+        };
+        assert_eq!(deck("deck a fader 80"), (DeckId::A, DeckOp::Fader(level)));
+        assert!(matches!(level, Fader::To(_)));
+        let refused = of("deck a load").expect_err("a load reached the engine");
+        assert!(refused.contains("deck.load"), "{refused}");
     }
 
     /// **`reshuffle` is shuffle on**, which the engine answers with a seed it has not used

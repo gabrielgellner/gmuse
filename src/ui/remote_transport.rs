@@ -115,6 +115,20 @@ fn notice_of(body: &serde_json::Value) -> Option<Notice> {
     if let Some(said) = body["recorder"].as_str() {
         return Some(Notice::Recorder(said.to_string()));
     }
+    // **A deck's news** — #416: loaded, failed or refused, said as one line.
+    if let Some(deck) = body["deck"].as_str() {
+        let said = if let Some(path) = body["loaded"].as_str() {
+            format!("deck {deck} loaded {path}")
+        } else if let Some(path) = body["failed"].as_str() {
+            format!(
+                "deck {deck} could not load {path}: {}",
+                body["why"].as_str().unwrap_or("no reason given")
+            )
+        } else {
+            body["refused"].as_str()?.to_string()
+        };
+        return Some(Notice::Deck(said));
+    }
     let left = body["device_gone"].as_str()?;
     Some(Notice::DeviceGone {
         left: left.to_string(),
@@ -450,6 +464,39 @@ impl Transport for Remote {
         self.line(&format!("sweep {}", knob * 100.0));
     }
 
+    /// **The engine's decks, as lines** — #416, what `gmuse ctl deck a play` sends too.
+    fn deck(&self, deck: crate::audio::deck::DeckId, verb: crate::cmd::DeckVerb) {
+        self.line(&crate::cmd::parse::format(&crate::cmd::Command::Deck(
+            deck, verb,
+        )));
+    }
+
+    /// **By recording, as `player.load` is** — #416. Sent without waiting, so a refusal
+    /// comes back as the engine's news rather than as this call's answer.
+    fn load_deck(
+        &self,
+        deck: crate::audio::deck::DeckId,
+        what: Loading,
+        force: bool,
+    ) -> Result<(), String> {
+        let Some(recording) = what.recording else {
+            return Err(
+                "that file is not in the library yet, so an attached view cannot \
+                        ask for it — `:import`"
+                    .to_string(),
+            );
+        };
+        let _ = self.client.notify(
+            gmuse_proto::request::method::DECK_LOAD,
+            Some(serde_json::json!({
+                "deck": deck.label(),
+                "recording": recording.to_string(),
+                "force": force,
+            })),
+        );
+        Ok(())
+    }
+
     /// The engine's recorder — #412. Where the file goes is the engine's to know.
     fn record(&self, on: bool) {
         self.line(if on { "record" } else { "record stop" });
@@ -543,6 +590,31 @@ mod tests {
             None
         );
         assert_eq!(notice_of(&serde_json::json!({ "state": "paused" })), None);
+    }
+
+    /// **A deck's news is a notice**, in each of its three shapes — #416. The bodies are the
+    /// ones the engine publishes; a deck body that is none of them is not news.
+    #[test]
+    fn a_decks_news_is_a_notice() {
+        let said = |body: serde_json::Value| match notice_of(&body) {
+            Some(Notice::Deck(said)) => said,
+            other => panic!("{body}: {other:?}"),
+        };
+        let loaded =
+            said(serde_json::json!({ "deck": "a", "loaded": "/m/x.flac", "duration": 3.0 }));
+        assert!(
+            loaded.contains("deck a") && loaded.contains("/m/x.flac"),
+            "{loaded}"
+        );
+        let failed =
+            said(serde_json::json!({ "deck": "b", "failed": "/m/y.flac", "why": "no track" }));
+        assert!(
+            failed.contains("could not load") && failed.contains("no track"),
+            "{failed}"
+        );
+        let refused = said(serde_json::json!({ "deck": "b", "refused": "deck b is playing" }));
+        assert_eq!(refused, "deck b is playing");
+        assert_eq!(notice_of(&serde_json::json!({ "deck": "a" })), None);
     }
 
     /// **A `playback.get` snapshot seeds the cache the same way an event does** —

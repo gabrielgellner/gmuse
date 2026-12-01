@@ -22,8 +22,9 @@
 //! `mapping.*`. Their payloads are `DeckId`, `When`, `Lane` and `BindingTarget`
 //! — types that arrive with phases 6 to 8. Declaring the variants now would mean
 //! inventing those types to hold nothing, and **a method name is public API**
-//! (§7.4): shipping `deck.load` that accepts a shape nobody has designed is
-//! harder to correct than not shipping it.
+//! (§7.4): shipping a method that accepts a shape nobody has designed is
+//! harder to correct than not shipping it. `deck.load` is here since its shape was
+//! designed (`decks.md` §7, #416): a deck as `a` or `b`, and a recording.
 
 use serde::{Deserialize, Serialize};
 
@@ -346,12 +347,10 @@ pub enum Request {
     /// Play this recording on the main player — #230.
     ///
     /// **The one method here that §7.4's table does not list.** That table has
-    /// `queue.enqueue` and `deck.load`, and the engine has neither a queue nor a
-    /// deck: this is the single player stream it already has code for, reached
-    /// over the socket. It is named `player.load` rather than folded into
-    /// `deck.load` because #224 settled that the player is a deck *plus a
-    /// queue* rather than a deck, so claiming the deck spelling would claim a
-    /// deck exists.
+    /// `queue.enqueue` and `deck.load`, and this is neither: it is the single player
+    /// stream, reached over the socket. It is named `player.load` rather than folded
+    /// into `deck.load` because #224 settled that the player is a deck *plus a
+    /// queue* rather than a deck, and decks are a separate pair of channels (#416).
     PlayerLoad {
         recording: String,
         /// The view the play came from, in the same terms `query.tree` takes — so
@@ -360,6 +359,19 @@ pub enum Request {
         /// **The playlist the play came from**, as recordings in its order — #329. When
         /// present, what follows is these and nothing else, and `view` is not consulted.
         playlist: Option<Vec<String>>,
+    },
+    /// **Load a recording onto a deck** — #416, §7.4's `deck.load`.
+    ///
+    /// The engine resolves which copy this device holds, as it does for `player.load`. The
+    /// answer is whether it was taken, not whether it loaded: a deck decodes its whole track
+    /// first, and says it is on the deck as `{"deck", "loaded"}` on the `engine` topic.
+    /// Refused while that deck plays unless `force`, because a mistyped load mid-mix cannot
+    /// be taken back.
+    DeckLoad {
+        /// `a` or `b`.
+        deck: String,
+        recording: String,
+        force: bool,
     },
     /// **Play, pause and toggle, as three distinct verbs** — #225,
     /// `transport-keymap-spec.md` D-6 to D-8.
@@ -585,6 +597,7 @@ pub mod method {
     pub const ENGINE_SHUTDOWN: &str = "engine.shutdown";
     pub const TIME_NOW: &str = "time.now";
     pub const PLAYER_LOAD: &str = "player.load";
+    pub const DECK_LOAD: &str = "deck.load";
     pub const PLAYER_TRANSPORT: &str = "player.transport";
     pub const PLAYER_SEEK: &str = "player.seek";
     pub const PLAYBACK_GET: &str = "playback.get";
@@ -635,6 +648,7 @@ pub mod method {
         ENGINE_SHUTDOWN,
         TIME_NOW,
         PLAYER_LOAD,
+        DECK_LOAD,
         PLAYBACK_GET,
         QUERY_PARSE,
         QUERY_RUN,
@@ -750,6 +764,21 @@ impl Request {
                     recording: p.recording,
                     view: p.view,
                     playlist: p.playlist,
+                })
+            }
+            method::DECK_LOAD => {
+                #[derive(Deserialize)]
+                struct Load {
+                    deck: String,
+                    recording: String,
+                    #[serde(default)]
+                    force: bool,
+                }
+                let p: Load = typed(method, params)?;
+                Ok(Self::DeckLoad {
+                    deck: p.deck,
+                    recording: p.recording,
+                    force: p.force,
                 })
             }
             // **`format` is optional and absent is not empty.** A caller that wants
@@ -1129,6 +1158,7 @@ impl Request {
             Self::EngineShutdown => method::ENGINE_SHUTDOWN,
             Self::TimeNow => method::TIME_NOW,
             Self::PlayerLoad { .. } => method::PLAYER_LOAD,
+            Self::DeckLoad { .. } => method::DECK_LOAD,
             Self::PlayerTransport { .. } => method::PLAYER_TRANSPORT,
             Self::PlayerSeek { .. } => method::PLAYER_SEEK,
             Self::PlaybackGet { .. } => method::PLAYBACK_GET,
@@ -1198,7 +1228,7 @@ mod tests {
                 "{name} is advertised but not handled"
             );
         }
-        assert_eq!(method::ALL.len(), 40, "a new method needs adding to ALL");
+        assert_eq!(method::ALL.len(), 41, "a new method needs adding to ALL");
     }
 
     /// Asking for nothing asks for everything, so a client does not have to
@@ -1306,9 +1336,10 @@ mod tests {
 
     #[test]
     fn an_unknown_method_is_not_found_rather_than_bad_params() {
-        let e = of("deck.load", serde_json::json!({})).unwrap_err();
+        // `deck.sync`, now that `deck.load` exists (#416).
+        let e = of("deck.sync", serde_json::json!({})).unwrap_err();
         assert_eq!(e.code, code::METHOD_NOT_FOUND);
-        assert!(e.message.contains("deck.load"), "{}", e.message);
+        assert!(e.message.contains("deck.sync"), "{}", e.message);
     }
 
     /// **The two failures are told apart.** A client that sent the wrong shape

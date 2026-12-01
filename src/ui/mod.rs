@@ -2221,6 +2221,10 @@ fn drain_notices(ui: &mut Ui, ctx: &Context<'_>) {
     for notice in player.notices() {
         match notice {
             transport::Notice::DeviceGone { left, paused } => say_device_gone(ui, &left, paused),
+            transport::Notice::Deck(said) => {
+                ui.audit.line("deck", &said);
+                ui.notify(said);
+            }
             transport::Notice::Recorder(said) => {
                 ui.audit.line("record", &said);
                 ui.notify(said);
@@ -4038,6 +4042,37 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         Command::Record(on) => {
             if let Some(p) = ctx.player {
                 p.record(on);
+            }
+        }
+        // **A deck** — #416. A load takes the selected track, as `play` does; everything else
+        // goes to whoever holds the decks.
+        Command::Deck(deck, crate::cmd::DeckVerb::Load { force }) => {
+            let Some(id) = ui.selected_track(ctx) else {
+                ui.notify("nothing selected to load");
+                return;
+            };
+            let Some((source, _)) = source_for(ui, ctx, id) else {
+                ui.notify("no copy of that is held");
+                return;
+            };
+            if let Some(p) = ctx.player
+                && let Err(why) = p.load_deck(
+                    deck,
+                    crate::ui::transport::Loading {
+                        recording: recording_of(ctx, id),
+                        view: None,
+                        playlist: None,
+                        source,
+                    },
+                    force,
+                )
+            {
+                ui.notify(why);
+            }
+        }
+        Command::Deck(deck, verb) => {
+            if let Some(p) = ctx.player {
+                p.deck(deck, verb);
             }
         }
         // **The mixer's pre-fader listen** — #412, to whoever has the mixer.
@@ -10404,6 +10439,15 @@ mod tests {
         fn set_filter(&self, _knob: f32) {}
         fn set_pfl(&self, _to: Option<bool>) {}
         fn record(&self, _on: bool) {}
+        fn deck(&self, _deck: crate::audio::deck::DeckId, _verb: crate::cmd::DeckVerb) {}
+        fn load_deck(
+            &self,
+            _deck: crate::audio::deck::DeckId,
+            _what: transport::Loading,
+            _force: bool,
+        ) -> Result<(), String> {
+            Ok(())
+        }
         fn volume(&self) -> f32 {
             1.0
         }
@@ -10504,6 +10548,15 @@ mod tests {
             fn set_filter(&self, _knob: f32) {}
             fn set_pfl(&self, _to: Option<bool>) {}
             fn record(&self, _on: bool) {}
+            fn deck(&self, _deck: crate::audio::deck::DeckId, _verb: crate::cmd::DeckVerb) {}
+            fn load_deck(
+                &self,
+                _deck: crate::audio::deck::DeckId,
+                _what: transport::Loading,
+                _force: bool,
+            ) -> Result<(), String> {
+                Ok(())
+            }
             fn volume(&self) -> f32 {
                 1.0
             }
@@ -10855,6 +10908,50 @@ mod tests {
             "a play from the playlist did not carry it"
         );
         assert_eq!(loads[1], None, "a play from the queue carried a playlist");
+    }
+
+    /// **`:deck b load` loads the selected track onto deck b** — #416, as `play` would
+    /// play it, and the player is left alone. The instrument is the row's own locator, read
+    /// from the listing rather than through `source_for`, so a load that named some other
+    /// file fails rather than agreeing with itself; and a play of the same row afterwards is
+    /// seen by the same double, so the absence of a `load` before it means something.
+    #[test]
+    fn deck_load_loads_the_selected_track_and_leaves_the_player() {
+        let store = fixture();
+        let noted = Noted::default();
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        let id = ui.selected_track(&ctx).expect("a selected track");
+        let files: &dyn Listing = ctx.library;
+        let locator = files.playable(id).expect("a held row").locator;
+        let current = ui.playback.current;
+
+        execute(
+            &mut ui,
+            &ctx,
+            Command::Deck(
+                crate::audio::deck::DeckId::B,
+                crate::cmd::DeckVerb::Load { force: true },
+            ),
+        );
+        assert_eq!(
+            noted.asked(),
+            [format!("load deck b {locator} force=true")],
+            "the deck was not handed the selected file, or the player was asked too"
+        );
+        assert_eq!(ui.playback.current, current, "a deck load moved the player");
+
+        execute(
+            &mut ui,
+            &ctx,
+            Command::Deck(crate::audio::deck::DeckId::A, crate::cmd::DeckVerb::Play),
+        );
+        start(&mut ui, &ctx);
+        assert_eq!(noted.asked()[1..], ["deck a Play", "load"]);
     }
 
     #[test]
@@ -21087,6 +21184,22 @@ mod tests {
         fn set_filter(&self, _knob: f32) {}
         fn set_pfl(&self, _to: Option<bool>) {}
         fn record(&self, _on: bool) {}
+        fn deck(&self, deck: crate::audio::deck::DeckId, verb: crate::cmd::DeckVerb) {
+            self.note(&format!("deck {} {verb:?}", deck.label()));
+        }
+        fn load_deck(
+            &self,
+            deck: crate::audio::deck::DeckId,
+            what: transport::Loading,
+            force: bool,
+        ) -> Result<(), String> {
+            self.note(&format!(
+                "load deck {} {} force={force}",
+                deck.label(),
+                what.source.path.display()
+            ));
+            Ok(())
+        }
         fn volume(&self) -> f32 {
             self.2.lock().expect("noted").unwrap_or(1.0)
         }
@@ -21221,6 +21334,15 @@ mod tests {
         fn set_filter(&self, _knob: f32) {}
         fn set_pfl(&self, _to: Option<bool>) {}
         fn record(&self, _on: bool) {}
+        fn deck(&self, _deck: crate::audio::deck::DeckId, _verb: crate::cmd::DeckVerb) {}
+        fn load_deck(
+            &self,
+            _deck: crate::audio::deck::DeckId,
+            _what: transport::Loading,
+            _force: bool,
+        ) -> Result<(), String> {
+            Ok(())
+        }
         fn volume(&self) -> f32 {
             1.0
         }

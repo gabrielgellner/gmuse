@@ -137,6 +137,8 @@ pub enum Notice {
     DeviceGone { left: String, paused: bool },
     /// **What the recorder did**, as the engine said it — #412.
     Recorder(String),
+    /// **What a deck did**: loaded, failed or refused, as a sentence — #416.
+    Deck(String),
 }
 
 pub trait Transport {
@@ -278,6 +280,19 @@ pub trait Transport {
     /// event from a player in this process, a notice from an engine.
     fn record(&self, on: bool);
 
+    /// **Something done to a deck** — #416. Not a load, which takes [`Transport::load_deck`].
+    fn deck(&self, deck: crate::audio::deck::DeckId, verb: crate::cmd::DeckVerb);
+
+    /// **A track onto a deck** — #416. `Err` is why not, as a sentence: a deck playing and
+    /// the load not forced, or a file an attached engine cannot be told about. Whether it
+    /// loaded comes back as news, because a deck decodes its whole track first.
+    fn load_deck(
+        &self,
+        deck: crate::audio::deck::DeckId,
+        what: Loading,
+        force: bool,
+    ) -> Result<(), String>;
+
     /// **Hand a tempo target to whoever owns the queue** — #407, and the same answer `skip`
     /// gives: `true` means it was dealt with. An attached engine computes each track's
     /// speed itself; a player in this process says `false`, and the view does it. Not sent
@@ -376,6 +391,23 @@ impl Transport for crate::audio::PlayerHandle {
     }
     fn set_filter(&self, knob: f32) {
         crate::audio::PlayerHandle::set_filter(self, knob);
+    }
+    fn deck(&self, deck: crate::audio::deck::DeckId, verb: crate::cmd::DeckVerb) {
+        // Through the same translation an engine applies, so the two cannot differ.
+        if let Ok(gmuse_engine::instruction::Instruction::Deck(deck, op)) =
+            crate::cmd::instruction::instruction_of(&crate::cmd::Command::Deck(deck, verb))
+        {
+            crate::audio::PlayerHandle::deck_do(self, deck, op);
+        }
+    }
+    fn load_deck(
+        &self,
+        deck: crate::audio::deck::DeckId,
+        what: Loading,
+        force: bool,
+    ) -> Result<(), String> {
+        crate::audio::PlayerHandle::load_deck(self, deck, what.source.path, force)
+            .map_err(|e| e.to_string())
     }
     fn record(&self, on: bool) {
         if on {
@@ -504,6 +536,22 @@ mod tests {
         }
         fn record(&self, on: bool) {
             self.note(format!("record {on}"));
+        }
+        fn deck(&self, deck: crate::audio::deck::DeckId, verb: crate::cmd::DeckVerb) {
+            self.note(format!("deck {} {verb:?}", deck.label()));
+        }
+        fn load_deck(
+            &self,
+            deck: crate::audio::deck::DeckId,
+            what: Loading,
+            force: bool,
+        ) -> Result<(), String> {
+            self.note(format!(
+                "load deck {} {} force={force}",
+                deck.label(),
+                what.source.path.display()
+            ));
+            Ok(())
         }
         fn volume(&self) -> f32 {
             *self.volume.lock().expect("volume")

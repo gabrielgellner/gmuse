@@ -105,6 +105,21 @@ pub enum Ask {
     ///
     /// [`Resync`]: Ask::Resync
     ResyncHere,
+    /// **Load a file onto a deck** — #416, `deck.load`.
+    ///
+    /// A path, where [`Ask::Load`] carries a recording: the socket handler holds the
+    /// library and resolves which copy this device has, as `player.load`'s programme does,
+    /// and a deck has no programme to ask for. Refused while the deck plays unless forced,
+    /// and the refusal is said on `engine` as well as answered, so a view that sent it
+    /// without waiting hears it.
+    ///
+    /// [`Ask::Load`]: Ask::Load
+    LoadDeck {
+        deck: crate::audio::deck::DeckId,
+        path: std::path::PathBuf,
+        force: bool,
+        reply: Sender<Result<(), String>>,
+    },
 }
 
 /// What is sounding, for a client that asked instead of waiting.
@@ -500,6 +515,26 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
             }) => {
                 held.resuming = None;
                 held.queue.start(recording, within, order);
+                false
+            }
+            Ok(Ask::LoadDeck {
+                deck,
+                path,
+                force,
+                reply,
+            }) => {
+                let done = player
+                    .load_deck(deck, path, force)
+                    .map_err(|e| e.to_string());
+                if let Err(why) = &done
+                    && let Some(engine) = engine.get().and_then(|weak| weak.upgrade())
+                {
+                    engine.publish(&Event::new(
+                        Topic::Engine,
+                        serde_json::json!({ "deck": deck.label(), "refused": why }),
+                    ));
+                }
+                let _ = reply.send(done);
                 false
             }
             // The same ask a play gesture makes, with what to do when it lands.
@@ -994,6 +1029,12 @@ fn apply(
         }
         Instruction::Filter(knob) => {
             player.set_filter(knob);
+            false
+        }
+        // **A deck** — #416. A channel of the mixer beside the player; nothing the queue or the
+        // player's playhead cares about.
+        Instruction::Deck(deck, op) => {
+            player.deck_do(deck, op);
             false
         }
         // **The mixer** — #412. Nothing the queue or the playhead cares about.

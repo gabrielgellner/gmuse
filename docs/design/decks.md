@@ -171,7 +171,18 @@ Every step is bounded, allocation-free and lock-free (I2). The buffers are read,
   first frame and nothing of the start reaches a recording.
 - **Cue is D-14's**, as the player's: running returns to the cue point and pauses, stopped marks it.
 - A deck plays to its end and stops there. A second load into a playing deck is refused unless forced (§7).
-- **Not yet**: the verbs (`deck.load`, `:deck`, step 5b), the strip on a deck, a crossfader, a master gain, the grid.
+- **Not yet**: the strip on a deck, a crossfader, a master gain, the grid, and anything on screen.
+
+### What step 5b built (#416)
+
+- **`deck.load {deck, recording, force}`** names a recording, as `player.load` does. The socket handler, which holds the
+  library, resolves the copy this device has and hands the control thread a path; a refusal is the call's answer and is
+  also said on `engine`, so a view that sent it without waiting hears it.
+- **Everything else is a line**, `deck a play` and the rest, so `gmuse ctl` and an attached view send the same text. An
+  `Instruction::Deck` carries a `DeckOp`, and toggles and relative moves are resolved by the engine against the deck as
+  it is. `deck a load` on the line takes the selection, so the engine refuses it and names `deck.load`.
+- **The arguments are the player's own verbs'**: `seek` as `:seek`, `speed` as `:speed`, `fader` as `:vol`, `pfl` as
+  `:pfl`, parsed by the same functions so the two cannot drift.
 
 ## 7. Loading a deck
 

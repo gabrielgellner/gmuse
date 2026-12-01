@@ -78,6 +78,9 @@ pub enum Instruction {
     CueMix(f32),
     /// **Record the program bus**, or stop — #412. Where it goes is the engine's to know.
     Record(bool),
+    /// **Something done to a deck** — #416. Loading one is not here: it names a recording,
+    /// which an `Instruction` cannot carry, and goes as `deck.load`.
+    Deck(crate::audio::deck::DeckId, DeckOp),
     /// Skip forward, which the engine answers from the queue it owns.
     Next,
     /// **And backward, which is the pool's previous.** Not the inverse of `Next`:
@@ -97,6 +100,23 @@ pub enum Instruction {
     PrevRestartsAfter(std::time::Duration),
     /// Reconcile the roots the engine was started with.
     Rescan,
+}
+
+/// **What can be done to a loaded deck** — #416. Each is resolved by the engine against the
+/// deck as it is, for the reason `Toggle` is: a toggle or a relative move computed by the
+/// sender races itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DeckOp {
+    Play,
+    Pause,
+    Toggle,
+    /// D-14's cue: a running deck returns to its cue point and pauses, a stopped one marks it.
+    Cue,
+    Seek(crate::audio::SeekTo),
+    /// The rate as a factor, 1.04 is +4%; clamped to the pitch fader's range.
+    Speed(f64),
+    Fader(Fader),
+    Pfl(Switch),
 }
 
 /// Where to put the fader.
