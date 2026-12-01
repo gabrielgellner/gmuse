@@ -7,9 +7,9 @@
 //! each of which is a command from [`cmd::param`](crate::cmd::param), so it is the line's
 //! own `:set`.
 //!
-//! **The first view written as a module of its own**, rather than inside `ui/mod.rs`. A
-//! struct and not a `Page` trait, because a trait with one implementor is a struct (§12);
-//! the mixer (#424) is the second, and the trait is what it brings.
+//! **The first view written as a module of its own**, rather than inside `ui/mod.rs`. Not a
+//! `Page` trait: the mixer (#424) is the second, and what they share is three functions
+//! that `ui::field_here` and the cursor matches call by view — see there.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;

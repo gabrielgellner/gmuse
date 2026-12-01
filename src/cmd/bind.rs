@@ -199,6 +199,7 @@ pub const DEFAULTS: &[&str] = &[
     "bind common \"<leader> 1\" view 1",
     "bind common \"<leader> 2\" view 2",
     "bind common \"<leader> 3\" view 3",
+    "bind common \"<leader> 4\" view 4",
     "bind common \"<leader> 5\" view 5",
     "bind common \"<leader> 6\" view 6",
     "bind common \"<leader> 7\" view 7",
@@ -366,6 +367,17 @@ pub const DEFAULTS: &[&str] = &[
     "bind settings x reset",
     "bind settings K choose",
     "bind settings enter type",
+    // **View 4's fields take view 5's keys** — #424, one set for every field. `h` and `l`
+    // cross the strips, which are panes side by side.
+    "bind mixer = step +",
+    "bind mixer - step -",
+    "bind mixer + step ++",
+    "bind mixer _ step --",
+    "bind mixer x reset",
+    "bind mixer K choose",
+    "bind mixer enter type",
+    "bind mixer h pane-left",
+    "bind mixer l pane-right",
 ];
 
 /// Build the default table.
