@@ -14,6 +14,7 @@ pub mod holding_remote;
 pub mod list;
 pub mod picker;
 pub mod remote_transport;
+mod sources;
 pub mod statusline;
 pub mod theme;
 pub mod transport;
@@ -3202,7 +3203,7 @@ fn open_picker(ui: &mut Ui, ctx: &Context<'_>, source: crate::ui::picker::Source
 /// at 20k rows and this library is a third of that. Measured before it was
 /// built rather than after it felt slow.
 fn refresh_picker(ui: &mut Ui, ctx: &Context<'_>) {
-    use crate::ui::picker::{Candidate, Chosen, Source};
+    use crate::ui::picker::Source;
 
     let Some(picker) = ui.picker.as_mut() else {
         return;
@@ -3222,195 +3223,95 @@ fn refresh_picker(ui: &mut Ui, ctx: &Context<'_>) {
     if let Source::Among(_) = source {
         let offered = picker.offered.clone();
         let shown = crate::ui::picker::rank(offered, &needle);
-        let picker = ui.picker.as_mut().expect("still open");
-        picker.selected = picker.selected.min(shown.len().saturating_sub(1));
-        picker.shown = shown;
+        ui.picker.as_mut().expect("still open").show(shown);
         return;
     }
-    let candidates: Vec<Candidate> = match source {
-        // Returned above; the branch is here so adding a source is a compile
-        // error rather than an empty list.
-        Source::Among(_) => unreachable!("a handed-over set is ranked above"),
-        Source::Tracks => {
-            let rows: &dyn Listing = ctx.library;
-            // **The predicate narrows before the needle ranks**, which is what
-            // makes the two halves compose rather than compete.
-            let matches = predicate
-                .as_deref()
-                .and_then(|src| crate::query::filter::Filter::parse(src).ok())
-                .map(|f| {
-                    let env = crate::query::filter::Env {
-                        listened: Some(&*ui.listened),
-                        named: None,
-                        now: crate::history::now(),
-                    };
-                    let compiled = f.compile(env);
-                    Listing::rows(rows)
-                        .into_iter()
-                        // `Listing::subject` is gone (#261): a slip is owned and the subject
-                        // borrows it, which is what lets a filter run over a remote library.
-                        .filter(|id| {
-                            Listing::listed(rows, *id).is_some_and(|slip| {
-                                compiled(&crate::model::rows::Subject {
-                                    row: slip.listed(),
-                                    locator: None,
-                                    recording: Listing::recording_of(rows, *id),
-                                })
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_else(|| Listing::rows(rows));
-            matches
-                .into_iter()
-                .filter_map(|id| {
-                    let row = Listing::listed(rows, id)?;
-                    // **The rendered row, not the raw fields** — what you see
-                    // is what you match, the rule the completion menu follows.
-                    Some(Candidate {
-                        label: ui
-                            .track_line
-                            .render_about(&row.listed(), about_row(&ui.listened, rows, id)),
-                        detail: String::new(),
-                        chosen: Chosen::Track(id),
-                    })
-                })
-                .collect()
-        }
-        // **Two kinds, kept apart rather than merged** (#119). "Is this a list
-        // somebody made or a rule that recomputes" is what you most need to
-        // know before choosing one.
-        Source::Groups => {
-            let mut out: Vec<Candidate> = ui
-                .listened
-                .collections
-                .values()
-                .map(|c| Candidate {
-                    label: c.name.clone(),
-                    detail: if c.ordered {
-                        "collection · ordered".into()
-                    } else {
-                        "collection".into()
-                    },
-                    chosen: Chosen::Collection(c.name.clone()),
-                })
-                .collect();
-            out.extend(ui.listened.views.values().map(|v| Candidate {
-                label: v.name.clone(),
-                detail: format!("saved view · {}", v.source),
-                chosen: Chosen::Saved(v.name.clone()),
-            }));
-            out.sort_by(|a, b| a.label.cmp(&b.label));
-            out
-        }
-        Source::Views => {
-            // **In the order the numbers are in**, because the tab strip is
-            // numbered and a picker that reordered them would be teaching a
-            // second layout of the same five things.
-            //
-            // `6` is absent: it *is* a picker (the groups one), and a row that
-            // opens another picker is a corridor rather than a choice. `4` is
-            // absent because the queue stopped being a place you go — `gq` puts
-            // it beside what you are doing (#284).
-            [
-                (ViewId::Library, "view 1 · grouped"),
-                (ViewId::Sorted, "view 2 · one row a track"),
-                (ViewId::Playlist, "view 3"),
-                (ViewId::Guide, "view 7 · how to do things"),
-                (ViewId::Info, "view 8 · what the library says"),
-            ]
-            .into_iter()
-            .map(|(id, detail)| Candidate {
-                // **The key first, read from the table** — #420. A view's key is what
-                // the picker is teaching; `view 1` is only the fallback for a view a
-                // person has unbound.
-                detail: match bind::key_for(
-                    &ui.bindings,
-                    crate::cmd::Context::Common,
-                    &[Command::View(id)],
-                ) {
-                    Some(key) => format!(
-                        "{key} · {}",
-                        detail.split_once(" · ").map_or("", |(_, d)| d)
-                    )
-                    .trim_end_matches(" · ")
-                    .to_string(),
-                    None => detail.to_string(),
-                },
-                label: match id {
-                    // The two drawings of view 1 need telling apart, and the
-                    // strip cannot do it: it has one tab for both.
-                    ViewId::Sorted => "library, flat".to_string(),
-                    _ => View::from_id(id).title().to_string(),
-                },
-                chosen: Chosen::Show(id),
-            })
-            .collect()
-        }
-        Source::Crates => {
-            let known = crates(ui);
-            let mut out: Vec<Candidate> = known
-                .iter()
-                .map(|(name, n)| Candidate {
-                    label: name.clone(),
-                    detail: format!("crate · {n}"),
-                    chosen: Chosen::File(name.clone()),
-                })
-                .collect();
-            // **A name nobody has used is a crate to make.** Offered last so the fuzzy
-            // ranking above it still finds the one you meant when you typed half of it.
-            let typed = needle.trim();
-            if !typed.is_empty() && !known.iter().any(|(name, _)| name == typed) {
-                out.push(Candidate {
-                    label: typed.to_string(),
-                    detail: "new crate".into(),
-                    chosen: Chosen::File(typed.to_string()),
-                });
-            }
-            out
-        }
-    };
-
+    let candidates = sources::candidates(ui, ctx, source, predicate.as_deref(), &needle);
     let shown = crate::ui::picker::rank(candidates, &needle);
     if let Some(picker) = ui.picker.as_mut() {
-        picker.selected = picker.selected.min(shown.len().saturating_sub(1));
-        picker.shown = shown;
+        picker.show(shown);
     }
 }
 
 /// The picker's own keymap, which is small on purpose.
 fn handle_picker_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
+    use crate::ui::picker::Focus;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let Some(p) = ui.picker.as_mut() else {
+        return;
+    };
+    // **Either focus**: the arrows and `C-n`/`C-p` move, `enter` chooses.
     match key.code {
-        KeyCode::Esc => ui.picker = None,
-        KeyCode::Enter => choose_from_picker(ui, ctx),
-        KeyCode::Down | KeyCode::Char('n') if !ctrl || key.code == KeyCode::Down => {
-            if let Some(p) = ui.picker.as_mut() {
-                p.move_by(1);
+        KeyCode::Esc => {
+            // **Out of a search started from the list, the list** — #421. The search is
+            // dropped with it, so `escape` is "undo the typing", then "close".
+            if p.focus == Focus::Search && p.opened_on == Focus::List {
+                p.focus = Focus::List;
+                p.input.clear();
+                refresh_picker(ui, ctx);
+            } else {
+                ui.picker = None;
             }
+            return;
         }
-        KeyCode::Up => {
-            if let Some(p) = ui.picker.as_mut() {
-                p.move_by(-1);
+        KeyCode::Enter => {
+            // **A number typed in the list picks that row** — vimtracker's digits, so a
+            // short list is chosen from without moving at all.
+            // A number no row has chooses nothing, rather than the row under the cursor:
+            // `9 enter` meaning "whatever I was on" would be a guess.
+            if let Some(n) = p.take_count()
+                && !p.select_number(n)
+            {
+                ui.notify(format!("no row {n}"));
+                return;
             }
+            choose_from_picker(ui, ctx);
+            return;
         }
-        KeyCode::Backspace => {
-            if let Some(p) = ui.picker.as_mut() {
-                p.input.pop();
-            }
+        KeyCode::Down => return p.move_by(1),
+        KeyCode::Up => return p.move_by(-1),
+        KeyCode::Char('n') if ctrl => return p.move_by(1),
+        KeyCode::Char('p') if ctrl => return p.move_by(-1),
+        _ => {}
+    }
+    match (p.focus, key.code) {
+        // **The list: moving, counting, and any other letter starts a search with itself.**
+        (Focus::List, KeyCode::Char(c @ '0'..='9')) if c != '0' || !p.count.is_empty() => {
+            p.count.push(c);
+        }
+        (Focus::List, KeyCode::Char('j')) => {
+            let by = p.take_count().unwrap_or(1);
+            p.move_by(by as isize);
+        }
+        (Focus::List, KeyCode::Char('k')) => {
+            let by = p.take_count().unwrap_or(1);
+            p.move_by(-(by as isize));
+        }
+        (Focus::List, KeyCode::Char('g')) => {
+            p.count.clear();
+            p.selected = 0;
+        }
+        (Focus::List, KeyCode::Char('G')) => {
+            p.count.clear();
+            p.selected = p.shown.len().saturating_sub(1);
+        }
+        (Focus::List, KeyCode::Char('/')) => {
+            p.count.clear();
+            p.focus = Focus::Search;
+        }
+        (Focus::List, KeyCode::Char(c)) => {
+            p.count.clear();
+            p.focus = Focus::Search;
+            p.input.push(c);
             refresh_picker(ui, ctx);
         }
-        KeyCode::Char(c) => {
-            if let Some(p) = ui.picker.as_mut() {
-                match (c, ctrl) {
-                    ('n', true) => p.move_by(1),
-                    ('p', true) => p.move_by(-1),
-                    _ => {
-                        p.input.push(c);
-                        refresh_picker(ui, ctx);
-                    }
-                }
-            }
+        (Focus::Search, KeyCode::Backspace) => {
+            p.input.pop();
+            refresh_picker(ui, ctx);
+        }
+        (Focus::Search, KeyCode::Char(c)) => {
+            p.input.push(c);
+            refresh_picker(ui, ctx);
         }
         _ => {}
     }
@@ -3443,30 +3344,9 @@ fn choose_from_picker(ui: &mut Ui, ctx: &Context<'_>) {
                 point_sorted_at(ui, at);
             }
         }
-        // **Through `Command::View`**, so the picker cannot drift from `:view 2`
-        // — that arm is where a digit's other meaning lives (#277).
-        Chosen::Show(id) => execute(ui, ctx, Command::View(id)),
-        Chosen::Collection(name) => {
-            ui.composed.set(crate::view::What::Collection(name));
-            rebuild_library(ui, ctx);
-            say_view(ui);
-        }
-        Chosen::Saved(name) => {
-            ui.composed.set(crate::view::What::Saved(name));
-            rebuild_library(ui, ctx);
-            say_view(ui);
-        }
-        // **Picked to look at, not to go to** (#130). The others move the
-        // library under you; this opens the panel on what was picked.
-        Chosen::Look(focus) => {
-            ui.focus = vec![focus];
-            ui.info_sel = 0;
-            show_info(ui);
-            relocate_to(ui, ctx, focus);
-        }
-        // The view under the picker is still the one the crate was offered for, so the
-        // subjects are read now rather than carried.
-        Chosen::File(name) => file_into(ui, ctx, &name),
+        // **Whatever the row runs, as if typed** — #421. The arms that were here did
+        // what `:view in=…`, `:info` and `:file` do, by code of their own.
+        Chosen::Run(cmd) => execute(ui, ctx, cmd),
     }
 }
 
@@ -4528,20 +4408,6 @@ fn saved_views(ui: &Ui) -> Vec<(String, String)> {
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
-}
-
-/// What the view is now, or what is wrong with it.
-fn say_view(ui: &mut Ui) {
-    if let Some(problem) = ui.view_problem.clone() {
-        ui.notify(problem);
-        return;
-    }
-    let said = if ui.composed.is_empty() {
-        "view: all".to_string()
-    } else {
-        format!("view: {}", ui.composed.label())
-    };
-    ui.notify(format!("{said} ({} tracks)", ui.library.len()));
 }
 
 /// Why an edit to view 3 was refused.
@@ -8675,10 +8541,12 @@ fn land(
                 what,
                 several
                     .into_iter()
-                    .map(|(focus, name)| crate::ui::picker::Candidate {
-                        label: name,
-                        detail: focus.kind().to_string(),
-                        chosen: crate::ui::picker::Chosen::Look(focus),
+                    .map(|(focus, name)| {
+                        crate::ui::picker::Candidate::runs(
+                            name,
+                            Command::Info(Some(crate::cmd::Named::Exactly(focus))),
+                        )
+                        .category(focus.kind().to_string())
                     })
                     .collect(),
             ));
@@ -8917,14 +8785,30 @@ fn draw_picker(frame: &mut Frame, body: Rect, ui: &Ui, picker: &crate::ui::picke
     let theme = &ui.theme;
     frame.render_widget(ratatui::widgets::Clear, area);
 
+    use crate::ui::picker::Focus;
     let mut lines: Vec<Line> = Vec::new();
     // The line you are typing, with a block cursor — the same shape the `:`
-    // line uses, so the two read as one idea.
-    lines.push(Line::from(vec![
-        Span::styled("  > ", theme.get(theme::Role::StatusNotice)),
-        Span::styled(picker.input.clone(), theme.get(theme::Role::StatusText)),
-        Span::styled("█", theme.get(theme::Role::StatusNotice)),
-    ]));
+    // line uses, so the two read as one idea. **In the list there is no cursor**,
+    // because typing there moves rather than writes; it shows the count instead, or
+    // what a letter would do.
+    lines.push(match picker.focus {
+        Focus::Search => Line::from(vec![
+            Span::styled("  > ", theme.get(theme::Role::StatusNotice)),
+            Span::styled(picker.input.clone(), theme.get(theme::Role::StatusText)),
+            Span::styled("█", theme.get(theme::Role::StatusNotice)),
+        ]),
+        Focus::List => Line::from(vec![
+            Span::styled("  > ", theme.get(theme::Role::StatusDim)),
+            Span::styled(
+                if picker.count.is_empty() {
+                    "j k to move · a number picks · type to search".to_string()
+                } else {
+                    picker.count.clone()
+                },
+                theme.get(theme::Role::StatusDim),
+            ),
+        ]),
+    });
     lines.push(Line::from(""));
 
     if picker.shown.is_empty() {
@@ -8933,6 +8817,29 @@ fn draw_picker(frame: &mut Frame, body: Rect, ui: &Ui, picker: &crate::ui::picke
             theme.get(theme::Role::StatusDim),
         )));
     }
+    // **Numbered when opened on the list**, because that is where a number picks.
+    let numbered = picker.opened_on == Focus::List;
+    let inner = usize::from(PICKER_WIDTH).saturating_sub(2);
+    let category = picker
+        .shown
+        .iter()
+        .filter_map(|c| c.category.as_ref().map(|k| k.chars().count()))
+        .max()
+        .unwrap_or(0);
+    let detail = picker
+        .shown
+        .iter()
+        .map(|c| c.detail.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(32);
+    // marker (2) + number (4 when numbered) + current mark (2) + gaps around the columns.
+    // One more at the end, so the last column does not touch the border.
+    let label_width = inner
+        .saturating_sub(5 + if numbered { 4 } else { 0 })
+        .saturating_sub(detail + 2)
+        .saturating_sub(if category > 0 { category + 2 } else { 0 })
+        .max(12);
     // Two rows of chrome above, one border below.
     let room = usize::from(PICKER_HEIGHT).saturating_sub(5);
     let first = picker.selected.saturating_sub(room.saturating_sub(1));
@@ -8943,12 +8850,41 @@ fn draw_picker(frame: &mut Frame, body: Rect, ui: &Ui, picker: &crate::ui::picke
         } else {
             theme.get(theme::Role::StatusText)
         };
-        let width = usize::from(PICKER_WIDTH).saturating_sub(28);
-        lines.push(Line::from(vec![
-            Span::styled(if selected { "  > " } else { "    " }, body_style),
-            Span::styled(format!("{:<width$}", clip(&c.label, width)), body_style),
-            Span::styled(c.detail.clone(), theme.get(theme::Role::StatusDim)),
-        ]));
+        let dim = theme.get(theme::Role::StatusDim);
+        let mut spans = vec![Span::styled(if selected { "> " } else { "  " }, body_style)];
+        if numbered {
+            spans.push(Span::styled(format!("{:>3} ", picker.number_of(at)), dim));
+        }
+        // **The value it already has** — #421.
+        spans.push(Span::styled(
+            if c.current { "• " } else { "  " },
+            body_style,
+        ));
+        // **The letters the needle matched, drawn** — #421, so a fuzzy match says why
+        // it matched rather than leaving you to guess.
+        let clipped = clip(&c.label, label_width);
+        let hit = theme.get(theme::Role::SearchMatch);
+        for (i, ch) in clipped.chars().enumerate() {
+            let style = if c.hits.contains(&i) {
+                body_style.patch(hit)
+            } else {
+                body_style
+            };
+            spans.push(Span::styled(ch.to_string(), style));
+        }
+        let used = clipped.chars().count();
+        spans.push(Span::styled(
+            " ".repeat(label_width.saturating_sub(used) + 2),
+            body_style,
+        ));
+        spans.push(Span::styled(
+            format!("{:<detail$}", clip(&c.detail, detail)),
+            dim,
+        ));
+        if let Some(kind) = &c.category {
+            spans.push(Span::styled(format!("  {kind:>category$}"), dim));
+        }
+        lines.push(Line::from(spans));
     }
 
     frame.render_widget(
@@ -14280,6 +14216,109 @@ mod tests {
         );
     }
 
+    /// **A short list opens on the list, on where you are** — #421.
+    ///
+    /// `j`/`k` move, a number and `enter` pick by position, any other letter starts a
+    /// search with itself, and `escape` goes back out of the search before it closes.
+    #[test]
+    fn the_view_picker_opens_on_the_list_and_on_where_you_are() {
+        use crate::ui::picker::Focus;
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        ui.set_view(View::Playlist);
+
+        press(&mut ui, &ctx, "<leader> <leader>");
+        let p = ui.picker.as_ref().expect("no picker");
+        assert_eq!(p.focus, Focus::List);
+        let under = p.under_cursor().expect("a row").label.clone();
+        assert_eq!(
+            under, "playlist",
+            "it opened on {under:?}, not where you are"
+        );
+        assert!(p.shown.iter().filter(|c| c.current).count() == 1);
+
+        // `j` moves rather than typing.
+        press(&mut ui, &ctx, "j");
+        let p = ui.picker.as_ref().unwrap();
+        assert!(p.input.is_empty(), "`j` was typed: {:?}", p.input);
+        assert_ne!(p.under_cursor().unwrap().label, "playlist");
+
+        // A letter that is not a key starts a search with itself; escape undoes it.
+        press(&mut ui, &ctx, "i");
+        let p = ui.picker.as_ref().unwrap();
+        assert_eq!((p.focus, p.input.as_str()), (Focus::Search, "i"));
+        press(&mut ui, &ctx, "escape");
+        let p = ui
+            .picker
+            .as_ref()
+            .expect("escape out of the search closed the picker");
+        assert_eq!((p.focus, p.input.as_str()), (Focus::List, ""));
+
+        // **A view's number picks it**, as `<leader>7` does: `7` is the guide though it is
+        // the fourth row, and a number no view has picks nothing.
+        press(&mut ui, &ctx, "9 enter");
+        assert!(ui.picker.is_some(), "`9` chose something");
+        press(&mut ui, &ctx, "7 enter");
+        assert!(ui.picker.is_none());
+        assert_eq!(ui.view(), View::Guide);
+
+        press(&mut ui, &ctx, "<leader> <leader>");
+        press(&mut ui, &ctx, "escape");
+        assert!(ui.picker.is_none(), "escape on the list did not close it");
+    }
+
+    /// **What the picker draws: the number, the current mark, and the letters matched** —
+    /// #421. The hits are a colour, so they are read off the buffer's styles.
+    #[test]
+    fn the_picker_draws_numbers_the_current_mark_and_the_matched_letters() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        ui.set_view(View::Playlist);
+        press(&mut ui, &ctx, "<leader> <leader>");
+
+        let out = render(&ui, &ctx, 110, 30);
+        let row = out
+            .lines()
+            .find(|l| l.contains("playlist") && l.contains('•'))
+            .unwrap_or_else(|| panic!("no marked playlist row:\n{out}"));
+        assert!(row.contains("  3 • playlist"), "{row}");
+        assert!(
+            out.contains("  7   guide"),
+            "the guide is numbered by position:\n{out}"
+        );
+        assert!(
+            !out.lines().any(|l| l.contains("• library")),
+            "a second row is marked:\n{out}"
+        );
+
+        // Search for `guid`: those four letters of `guide` are drawn as a match, and the
+        // `e` after them is not.
+        press(&mut ui, &ctx, "/ g u i d");
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        terminal.draw(|f| draw(f, &ui, &ctx)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let hit = ui.theme.get(theme::Role::SearchMatch).fg.expect("a colour");
+        let (x, y) = (0..buf.area.height)
+            .find_map(|y| {
+                let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+                // The picker's row, not the tab strip's `7:guide`.
+                line.contains("space 7")
+                    .then(|| line.find("guide"))
+                    .flatten()
+                    .map(|at| (line[..at].chars().count() as u16, y))
+            })
+            .expect("no guide row");
+        let fg = |dx: u16| buf[(x + dx, y)].fg;
+        assert_eq!(
+            [fg(0), fg(1), fg(2), fg(3)],
+            [hit; 4],
+            "the match was not drawn"
+        );
+        assert_ne!(fg(4), hit, "the `e` was drawn as matched");
+    }
+
     /// **`2gt` and `:view 2` are one thing** — #280, and the assertion that was
     /// missing.
     ///
@@ -16755,7 +16794,15 @@ mod tests {
             .expect("no picker")
             .shown
             .iter()
-            .map(|c| format!("{} · {}", c.label, c.detail))
+            // The kind is the category now (#421), and the count the detail.
+            .map(|c| {
+                format!(
+                    "{} · {} · {}",
+                    c.label,
+                    c.category.as_deref().unwrap_or(""),
+                    c.detail
+                )
+            })
             .collect();
         assert!(
             offered
@@ -17052,10 +17099,10 @@ mod tests {
         let picker = ui.picker.as_ref().expect("no picker offered");
         assert!(picker.shown.len() > 1, "{:?}", picker.shown);
         assert!(
-            picker
-                .shown
-                .iter()
-                .all(|c| matches!(c.chosen, crate::ui::picker::Chosen::Look(_))),
+            picker.shown.iter().all(|c| matches!(
+                c.chosen,
+                crate::ui::picker::Chosen::Run(Command::Info(Some(crate::cmd::Named::Exactly(_))))
+            )),
             "the candidates do not lead anywhere"
         );
         assert!(picker.title().contains("artist"), "{}", picker.title());
@@ -17071,7 +17118,9 @@ mod tests {
         type_line(&mut ui, &ctx, r#"info artist="a""#);
 
         let wanted = match ui.picker.as_ref().expect("a picker").shown[0].chosen {
-            crate::ui::picker::Chosen::Look(focus) => focus,
+            crate::ui::picker::Chosen::Run(Command::Info(Some(crate::cmd::Named::Exactly(
+                focus,
+            )))) => focus,
             ref other => panic!("not a focus: {other:?}"),
         };
         press(&mut ui, &ctx, "enter");
@@ -18520,7 +18569,12 @@ mod tests {
         press(&mut ui, &ctx, "space f g");
 
         let p = ui.picker.as_ref().expect("no picker");
-        let kinds: Vec<&str> = p.shown.iter().map(|c| c.detail.as_str()).collect();
+        // Said by the category since #421, which is what the right-hand column draws.
+        let kinds: Vec<&str> = p
+            .shown
+            .iter()
+            .filter_map(|c| c.category.as_deref())
+            .collect();
         assert!(
             kinds.iter().any(|d| d.starts_with("collection")),
             "{kinds:?}"
@@ -18530,10 +18584,20 @@ mod tests {
             "{kinds:?}"
         );
 
-        // Choosing one sets the view to it.
+        // Choosing one sets the view to it — the collection, which is first because the
+        // collections come before the saved views, and as a collection (#421): the row runs
+        // `:view in=…`, so the view says so.
+        let first = p.shown[0].clone();
+        assert_eq!(first.category.as_deref(), Some("collection"), "{first:?}");
         press(&mut ui, &ctx, "enter");
         assert!(ui.picker.is_none());
         assert_eq!(ui.library.len(), narrowed, "{}", ui.status);
+        assert_eq!(
+            ui.composed.label(),
+            format!("in={:?}", first.label),
+            "{}",
+            ui.status
+        );
     }
 
     /// **A saved view is a fact, and it is recalled by name** — #119.

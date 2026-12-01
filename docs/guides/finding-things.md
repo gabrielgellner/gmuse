@@ -35,6 +35,17 @@ collection or a saved view instead, and shows which kind each is.
 bindings, so a `:bind` changes it — which makes the picker the place to learn the keys: **`library, flat`** is
 `<leader>2`, the one drawing the numbered strip has no tab for.
 
+**A short list opens on the list rather than the input.** The view picker starts on the view you are in, marked `•`, and
+the keys move instead of typing:
+
+    j k          down and up
+    7 enter      the row numbered 7 — for views, the view's own number
+    /            search instead; any other letter does too, starting with itself
+    escape       out of the search, then out of the picker
+
+The letters a search matched are drawn in the search colour, so a fuzzy match shows why it matched. The kind of each row
+— collection, saved view, crate — sits on the right, and is matched as well: `saved` finds the saved views.
+
 This is not what `/` is for. `/` moves the cursor inside the list you are looking at; the picker searches everything and
 takes you there.
 
