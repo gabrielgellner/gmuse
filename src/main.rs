@@ -54,7 +54,9 @@ use gmuse::shelf::Shelf;
 /// flag that could disagree.
 enum Playback {
     /// This process owns the device, which is every launch that is not attached.
-    Local(PlayerHandle),
+    /// Boxed because the handle is several hundred bytes on Linux and the other arm is a
+    /// handful (clippy's `large_enum_variant`, #416).
+    Local(Box<PlayerHandle>),
     /// The engine owns it and this is a view. No device, no lock, and nothing
     /// it does on the way in or out disturbs what is playing.
     Attached(gmuse::ui::remote_transport::Remote),
@@ -63,7 +65,7 @@ enum Playback {
 impl Playback {
     fn transport(&self) -> &dyn gmuse::ui::transport::Transport {
         match self {
-            Self::Local(player) => player,
+            Self::Local(player) => player.as_ref(),
             Self::Attached(remote) => remote,
         }
     }
@@ -74,7 +76,7 @@ impl Playback {
     /// queue it owns (#232), which is where that responsibility went.
     fn gapless(&self) -> Option<&PlayerHandle> {
         match self {
-            Self::Local(player) => Some(player),
+            Self::Local(player) => Some(player.as_ref()),
             Self::Attached(_) => None,
         }
     }
@@ -263,7 +265,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         let player = PlayerHandle::new(args.player_config())?;
         println!("gmuse — device at {} Hz", player.device_rate());
-        Playback::Local(player)
+        Playback::Local(Box::new(player))
     };
 
     // Read the config first: it defines the catalogs, which decide what to
