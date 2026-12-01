@@ -310,6 +310,12 @@ pub trait Transport {
     fn volume(&self) -> f32;
     fn set_volume(&self, position: f32);
 
+    /// **Every knob the engine holds besides the fader**, as it has them now — #419.
+    /// `None` where nothing can say, which is a test double or an engine from before.
+    fn mixing(&self) -> Option<crate::audio::mixing::Mixing> {
+        None
+    }
+
     /// Move the fader by `by`, resolved **where the value lives** — #366.
     ///
     /// Not `set_volume(volume() + by)` at the call site. That is D-8's read-modify-write:
@@ -434,6 +440,9 @@ impl Transport for crate::audio::PlayerHandle {
     }
     fn set_volume(&self, position: f32) {
         crate::audio::PlayerHandle::set_volume(self, position);
+    }
+    fn mixing(&self) -> Option<crate::audio::mixing::Mixing> {
+        Some(crate::audio::PlayerHandle::mixing(self))
     }
     fn underruns(&self) -> u32 {
         crate::audio::PlayerHandle::underruns(self)

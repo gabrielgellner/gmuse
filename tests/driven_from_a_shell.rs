@@ -3269,6 +3269,75 @@ fn an_attached_view_knows_the_fader_and_steps_it_from_there() {
     );
 }
 
+/// **An attached view reads every knob back from the engine** — #419.
+///
+/// The fader's test (#366) with the rest of the mixer: set before the view exists so only
+/// the snapshot can tell it, then changed by another client so only `params` can. The
+/// tempo target is the control thread's and the mid band and deck b are one of three and
+/// one of two, so a reading from the wrong place shows.
+#[test]
+fn an_attached_view_reads_the_mixer_back() {
+    use gmuse::ui::transport::Transport;
+
+    let engine = start("mixer");
+    let driver = Client::connect(&engine.socket, "driver", "0").expect("connect");
+    let line = |text: &str| {
+        driver
+            .call("cmd.exec_line", Some(serde_json::json!({ "line": text })))
+            .unwrap_or_else(|e| panic!("{text}: {e}"))
+    };
+    let snapshot = || driver.call("playback.get", None).expect("playback.get")["mixer"].clone();
+
+    // **Read first, so the targets are not where it already was.**
+    let before = snapshot();
+    assert_eq!(before["pfl"], false, "{before}");
+    assert_eq!(before["tempo"], serde_json::Value::Null, "{before}");
+    assert_eq!(before["eq"]["mid"], 1.0, "{before}");
+    assert_eq!(before["decks"][1]["fader"], 1.0, "{before}");
+
+    line("pfl on");
+    line("tempo 124");
+    line("eq mid kill");
+    line("deck b fader 30");
+    let all_set = |m: &serde_json::Value| {
+        m["pfl"] == true
+            && m["tempo"] == 124.0
+            && m["eq"]["mid"] == 0.0
+            && m["decks"][1]["fader"]
+                .as_f64()
+                .is_some_and(|f| (f - 0.30).abs() < 0.005)
+    };
+    assert!(
+        wait_until(|| all_set(&snapshot())),
+        "the engine's snapshot never showed all four: {}",
+        snapshot()
+    );
+
+    let client = std::sync::Arc::new(Client::connect(&engine.socket, "tui", "0").expect("connect"));
+    let remote = gmuse::ui::remote_transport::Remote::attach(client).expect("attach");
+    // **At once, not waited for**: nothing moves from here, so no `params` is coming.
+    let seen = remote
+        .mixing()
+        .expect("a view attached to this engine knows the mixing");
+    assert!(seen.pfl, "{seen:?}");
+    assert_eq!(seen.tempo, Some(124.0), "{seen:?}");
+    assert_eq!(
+        (seen.eq.low, seen.eq.mid, seen.eq.high),
+        (1.0, 0.0, 1.0),
+        "{seen:?}"
+    );
+    assert_eq!(seen.decks[0].fader, 1.0, "{seen:?}");
+    assert!((seen.decks[1].fader - 0.30).abs() < 0.005, "{seen:?}");
+
+    // Another client's change, which this view did nothing to cause.
+    line("pfl off");
+    assert!(
+        wait_until(|| remote.mixing().is_some_and(|m| !m.pfl)),
+        "another client turned pre-listen off and the view still has {:?}",
+        remote.mixing()
+    );
+}
+
 /// **The second implementor of the seam, over a real socket** — #219.
 ///
 /// This is what lets the TUI hold no audio device: it asks the engine and renders
