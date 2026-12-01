@@ -72,6 +72,10 @@ pub const VERBS: &[&str] = &[
     "go",
     "place",
     "help",
+    "step",
+    "reset",
+    "choose",
+    "type",
     "back",
     "info",
     "freeze",
@@ -426,6 +430,12 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
             Some(crate::query::filter::Filter::parse(rest)?)
         }),
         "help" => Command::Help,
+        // **The field verbs** — #423. `step +`, `step -`, `step ++` and `step --`: one sign
+        // is a nudge and two are a jump, as `=` and `+` are one key apart.
+        "step" => step_spec(rest)?,
+        "reset" => Command::Reset,
+        "choose" => Command::Choose,
+        "type" => Command::TypeValue,
         "quit" | "q" => Command::Quit,
         // **Four spellings and no `!` parser.** vim's bang is exactly the right convention for
         // "do it anyway", and there is no general one here — so these are verbs in their own
@@ -766,6 +776,19 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         other => return Err(ParseError::Bad(other.into(), VERBS)),
     };
     Ok((deck, verb))
+}
+
+/// `step +`, `step -`, `step ++`, `step --` — #423. Its own function so the verb scan over
+/// `command` does not read a sign as a verb.
+fn step_spec(rest: &str) -> Result<Command, ParseError> {
+    let (up, large) = match rest.trim() {
+        "+" => (true, false),
+        "-" => (false, false),
+        "++" => (true, true),
+        "--" => (false, true),
+        other => return Err(ParseError::Bad(other.into(), "step +, -, ++ or --")),
+    };
+    Ok(Command::Step { up, large })
 }
 
 /// `pfl`, `pfl on`, `pfl off` — #412. Bare flips it.
@@ -1356,6 +1379,18 @@ pub fn format(cmd: &Command) -> String {
         Command::SearchNext => "search-next".into(),
         Command::SearchPrev => "search-prev".into(),
         Command::Help => "help".into(),
+        Command::Step { up, large } => format!(
+            "step {}",
+            match (up, large) {
+                (true, false) => "+",
+                (false, false) => "-",
+                (true, true) => "++",
+                (false, true) => "--",
+            }
+        ),
+        Command::Reset => "reset".into(),
+        Command::Choose => "choose".into(),
+        Command::TypeValue => "type".into(),
         Command::Quit => "quit".into(),
         Command::QuitAll { force: false } => "qa".into(),
         Command::QuitAll { force: true } => "qa!".into(),
@@ -2042,6 +2077,7 @@ mod tests {
                 "go" => "go parent".to_string(),
                 "in" => "in tree down".to_string(),
                 "deck" => "deck a play".to_string(),
+                "step" => "step +".to_string(),
                 "search" | "rsearch" => format!("{verb} text"),
                 other => other.to_string(),
             };
