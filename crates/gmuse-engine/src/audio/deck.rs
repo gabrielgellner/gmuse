@@ -671,6 +671,55 @@ mod tests {
         );
     }
 
+    /// **The meters say what the outputs carried** — #426. Deck b alone, cued, on separate
+    /// routing: its meter and the program's are the program outputs' peak, the cue's is the
+    /// cue outputs', and deck a and the player read silence. The outputs are the instrument,
+    /// measured from the buffer the device was handed rather than from the meters.
+    #[test]
+    fn the_meters_say_what_the_outputs_carried() {
+        let (mut rt, mut handoff, shared) = renderer(4);
+        shared
+            .routing
+            .store(Routing::Separate as u8, Ordering::Relaxed);
+        put(&mut handoff, DeckId::B, tone(440.0, 48_000, 48_000, 1));
+        run(&mut rt, 4, 1);
+        let b = &shared.decks[1];
+        // **Half its fader**, so the program (post-fader) and the cue (pre-fader) differ and
+        // a meter reading the wrong bus shows.
+        b.fader.store(0.5f32.to_bits(), Ordering::Relaxed);
+        b.pfl.store(true, Ordering::Relaxed);
+        b.playing.store(true, Ordering::Relaxed);
+        let _ = shared.meters.take();
+        let out = run(&mut rt, 4, 8);
+        let meters = shared.meters.take();
+        let peak = |c: usize| {
+            out.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|f| f[c].abs())
+                .fold(0.0, f32::max)
+        };
+        let (program, cue) = (peak(0).max(peak(1)), peak(2).max(peak(3)));
+        assert!(cue > 0.45, "nothing cued: {cue}");
+        assert!(
+            program > 0.2 && program < cue - 0.1,
+            "the fader did not halve it: {program}, {cue}"
+        );
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        assert!(
+            close(meters.program.peak, program),
+            "{meters:?} vs {program}"
+        );
+        assert!(
+            close(meters.decks[1].peak, program),
+            "{meters:?} vs {program}"
+        );
+        assert!(close(meters.cue.peak, cue), "{meters:?} vs {cue}");
+        assert_eq!(meters.decks[0].peak, 0.0, "deck a read deck b's level");
+        assert_eq!(meters.player.peak, 0.0, "the player read deck b's level");
+        assert!(meters.program.rms > 0.0 && meters.program.rms < meters.program.peak);
+    }
+
     /// **Two decks cued are both on the cue** — the cue bus is a sum, not the last channel
     /// written to it. The same tone in phase on both decks must cue at twice the level of
     /// one deck cued alone, measured the same way in the same harness.

@@ -499,6 +499,12 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
     // **The mixing last put on `params`, and when** — #419. `when` is what a reader
     // extrapolates a deck's playhead from, so it is what decides whether one has strayed.
     let mut mixed: Option<(Mixing, std::time::Instant)> = None;
+    // **Whether the last meters said anything** — #426, so silence is said once and not
+    // twenty times a second.
+    let mut metered = false;
+    // **And when they were last read**, so a burst of requests waking this loop cannot push
+    // the topic past §7.8's 30 Hz: a window is at least a thirtieth of a second.
+    let mut metered_at = std::time::Instant::now();
 
     while !stop.load(Ordering::Acquire) {
         // **A timeout, not a blocking receive.** §5.1: this thread must wake on
@@ -828,6 +834,24 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 engine.publish(&mixer_event(&mixing));
             }
             mixed = Some((mixing, std::time::Instant::now()));
+        }
+
+        // **The meters, on the tick** — #426, §7.8's `meters` topic: peak and RMS per channel
+        // and bus, at the tick's 20 Hz and never at audio rate (I12). A window per tick, so
+        // a peak between two ticks is in the next one rather than lost.
+        if metered_at.elapsed() >= Duration::from_millis(33) {
+            metered_at = std::time::Instant::now();
+            let meters = player.take_meters();
+            if !meters.silent() || metered {
+                if let Some(engine) = engine.get().and_then(|weak| weak.upgrade()) {
+                    engine.publish(&Event::keyed(
+                        Topic::Meters,
+                        "meters",
+                        serde_json::json!({ "meters": meters }),
+                    ));
+                }
+                metered = !meters.silent();
+            }
         }
 
         // **After the event, so every client knows before the stream changes.**

@@ -71,6 +71,9 @@ struct Heard {
     /// **Every other knob, and when it arrived** — #419, from `params` and the snapshot.
     /// `None` until the engine has said, which an engine too old to say never will.
     mixing: Option<(crate::audio::mixing::Mixing, Instant)>,
+    /// **The last meters, and when** — #426. Stale is silence: the engine says silence once
+    /// and then nothing, and a dropped subscription says nothing at all.
+    meters: Option<(crate::audio::meter::Meters, Instant)>,
 }
 
 impl Default for Heard {
@@ -84,6 +87,7 @@ impl Default for Heard {
             at: Instant::now(),
             fader: 1.0,
             mixing: None,
+            meters: None,
         }
     }
 }
@@ -250,6 +254,14 @@ impl Remote {
                                 Topic::Params => {
                                     let mut held = heard.lock().expect("heard");
                                     absorb_params(&mut held, &event.body);
+                                }
+                                Topic::Meters => {
+                                    if let Ok(meters) =
+                                        serde_json::from_value(event.body["meters"].clone())
+                                    {
+                                        heard.lock().expect("heard").meters =
+                                            Some((meters, Instant::now()));
+                                    }
                                 }
                                 Topic::Engine => {
                                     if let Some(notice) = notice_of(&event.body) {
@@ -547,6 +559,24 @@ impl Transport for Remote {
         self.heard.lock().expect("heard").fader
     }
 
+    /// **The last meters, or silence once they are a quarter-second old** — #426.
+    fn meters(&self) -> Option<crate::audio::meter::Meters> {
+        let held = self.heard.lock().expect("heard");
+        Some(match held.meters {
+            Some((meters, at)) if at.elapsed() < Duration::from_millis(250) => meters,
+            _ => crate::audio::meter::Meters::default(),
+        })
+    }
+
+    fn want_meters(&self, on: bool) {
+        let topics = [Topic::Meters];
+        let _ = if on {
+            self.client.subscribe(&topics)
+        } else {
+            self.client.unsubscribe(&topics)
+        };
+    }
+
     /// **The last mixing the engine said, moved on to now** — #419.
     fn mixing(&self) -> Option<crate::audio::mixing::Mixing> {
         let held = self.heard.lock().expect("heard");
@@ -706,6 +736,7 @@ mod tests {
             at: Instant::now() - Duration::from_secs(1),
             fader: 1.0,
             mixing: None,
+            meters: None,
         };
 
         let running = Remote::extrapolated(&held(1.0));

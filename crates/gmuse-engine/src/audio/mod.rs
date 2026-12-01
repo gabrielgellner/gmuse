@@ -14,6 +14,7 @@
 pub mod deck;
 mod decode;
 pub mod device;
+pub mod meter;
 pub mod mix;
 pub mod mixing;
 pub mod null;
@@ -580,6 +581,8 @@ pub struct Shared {
     /// **The recorder's tap is open** — #412. Set by the writer once its file exists, cleared
     /// to stop; the render step copies the program bus only while it is up.
     pub recording: AtomicBool,
+    /// **The meters** — #426: what the render step measured, for whoever reads them.
+    pub meters: meter::MeterShared,
     /// What the render step last saw `recording` as, so the writer knows when the last
     /// buffer it may be owed has been taken.
     pub record_heard: AtomicBool,
@@ -780,6 +783,7 @@ impl Shared {
             cue_mix: AtomicU32::new(0.5f32.to_bits()),
             routing: AtomicU8::new(Routing::Combined as u8),
             recording: AtomicBool::new(false),
+            meters: meter::MeterShared::default(),
             record_heard: AtomicBool::new(false),
             record_dropped: AtomicU64::new(0),
             device_channels: AtomicU32::new(BUS_CHANNELS as u32),
@@ -1425,6 +1429,12 @@ impl PlayerHandle {
 
     pub fn routing(&self) -> Routing {
         Routing::from_u8(self.shared.routing.load(Ordering::Relaxed))
+    }
+
+    /// **Every meter since the last read, and a fresh window** — #426. One reader: the
+    /// control thread in an engine, the view in a player that is its own.
+    pub fn take_meters(&self) -> meter::Meters {
+        self.shared.meters.take()
     }
 
     /// **Every knob, as the engine has it** — #419. The tempo target is the control

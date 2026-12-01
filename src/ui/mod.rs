@@ -893,6 +893,9 @@ pub struct Ui {
     pub settings_scroll: Scroll,
     /// View 4's cursor, over [`mixer::fields`] — #424.
     pub mixer_sel: usize,
+    /// **Whether the meters are asked for** — #426: while the mixer is on screen, and not
+    /// otherwise, because they are twenty events a second.
+    pub metering: bool,
     /// The page last built, and what it was built for — #128.
     ///
     /// **A frame redraws every 200ms whether or not anything moved**, and
@@ -1014,6 +1017,7 @@ impl Ui {
             settings_sel: 0,
             settings_scroll: Scroll::default(),
             mixer_sel: 0,
+            metering: false,
             // **The fact log starts folded** (#128). Eleven facts is fine
             // and eleven hundred is not, and what a reader opened the panel
             // for is almost never the log. One keystroke opens it.
@@ -1261,22 +1265,28 @@ impl Ui {
     /// which case only what is left of it, so the popup appears when it is due
     /// rather than when the tick next comes round.
     fn tick(&self, now: Instant) -> Duration {
-        const TICK: Duration = Duration::from_millis(200);
+        // **A thirtieth of a second while meters are drawn** — #426. At five frames a second
+        // a meter is a slideshow; everywhere else the position display is all that moves.
+        let tick = if self.metering {
+            Duration::from_millis(33)
+        } else {
+            Duration::from_millis(200)
+        };
         if self.pending.is_empty() {
-            return TICK;
+            return tick;
         }
         // Once it is due there is nothing left to wait for, so fall back to the
         // ordinary tick. Returning the remaining zero would spin the loop for
         // as long as the popup stayed up.
         let Some(started) = self.pending_since else {
-            return TICK;
+            return tick;
         };
         match self
             .which_key_delay
             .checked_sub(now.saturating_duration_since(started))
         {
-            Some(left) if !left.is_zero() => left.min(TICK),
-            _ => TICK,
+            Some(left) if !left.is_zero() => left.min(tick),
+            _ => tick,
         }
     }
 
@@ -1560,12 +1570,24 @@ where
         drain_player_events(ui, ctx);
         drain_notices(ui, ctx);
         keep_up(ui, ctx);
+        follow_the_meters(ui, ctx);
         note_play_progress(ui, ctx);
         audit_underruns(ui, ctx);
         note_finished_scans(ui);
         ui.expire_status();
     }
     Ok(Stop::Quit)
+}
+
+/// **Ask for the meters while the mixer is on screen, and stop when it is not** — #426.
+pub fn follow_the_meters(ui: &mut Ui, ctx: &Context<'_>) {
+    let want = ui.view() == View::Mixer;
+    if want != ui.metering {
+        if let Some(p) = ctx.player {
+            p.want_meters(want);
+        }
+        ui.metering = want;
+    }
 }
 
 /// **What a tick does to stay in step with an engine**, in the order that makes it safe.
@@ -14915,6 +14937,89 @@ mod tests {
         assert!(out.contains("nothing has said what the mixer is"), "{out}");
     }
 
+    /// **Each strip's meter, and the buses'** — #426. Deck a at half scale is -6 dB on deck
+    /// a's strip; full scale on the program is 0 dB, in the error colour.
+    #[test]
+    fn the_mixer_draws_each_level_where_it_belongs() {
+        use crate::audio::meter::{Level, Meters};
+        let store = fixture();
+        let noted = Noted::default();
+        *noted.3.lock().unwrap() = Some(a_mixing());
+        *noted.4.lock().unwrap() = Some(Meters {
+            decks: [
+                Level {
+                    peak: 0.5,
+                    rms: 0.3,
+                },
+                Level::default(),
+            ],
+            program: Level {
+                peak: 1.0,
+                rms: 0.7,
+            },
+            ..Meters::default()
+        });
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        press(&mut ui, &ctx, "<leader> 4");
+        let out = render(&ui, &ctx, 130, 34);
+        let column = |needle: &str| {
+            out.lines()
+                .find_map(|l| l.find(needle).map(|at| l[..at].chars().count()))
+                .unwrap_or_else(|| panic!("no {needle:?}:\n{out}"))
+        };
+        assert_eq!(
+            out.matches("level   -6dB").count(),
+            1,
+            "deck a's level twice:\n{out}"
+        );
+        let six = column("level   -6dB");
+        assert!(
+            column("deck a") < six && six < column("deck b"),
+            "deck a's level is not on deck a:\n{out}"
+        );
+        assert!(out.contains("program 0dB"), "{out}");
+        // A silent channel says so rather than a number.
+        assert!(out.contains("level   —"), "{out}");
+    }
+
+    /// **The meters are asked for while the mixer is on screen, and only then** — #426.
+    #[test]
+    fn the_meters_are_asked_for_only_while_the_mixer_shows() {
+        let store = fixture();
+        let noted = Noted::default();
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        let meters = |n: &Noted| {
+            n.asked()
+                .into_iter()
+                .filter(|a| a.starts_with("meters"))
+                .collect::<Vec<_>>()
+        };
+        follow_the_meters(&mut ui, &ctx);
+        assert!(meters(&noted).is_empty(), "asked off the mixer");
+        press(&mut ui, &ctx, "<leader> 4");
+        follow_the_meters(&mut ui, &ctx);
+        follow_the_meters(&mut ui, &ctx);
+        assert_eq!(meters(&noted), ["meters on"], "asked once, on arriving");
+        assert!(
+            ui.tick(Instant::now()) < Duration::from_millis(50),
+            "the tick did not quicken"
+        );
+        press(&mut ui, &ctx, "<leader> 1");
+        follow_the_meters(&mut ui, &ctx);
+        assert_eq!(meters(&noted), ["meters on", "meters off"]);
+        assert_eq!(ui.tick(Instant::now()), Duration::from_millis(200));
+    }
+
     /// **The mixer's fields take the settings' keys, and `h`/`l` cross the strips** — #424.
     #[test]
     fn the_mixers_keys_edit_the_field_under_the_cursor() {
@@ -22046,6 +22151,8 @@ mod tests {
         std::sync::Mutex<Option<f32>>,
         /// What `mixing` answers, nothing when unset — #422.
         std::sync::Mutex<Option<crate::audio::mixing::Mixing>>,
+        /// What `meters` answers, nothing when unset — #426.
+        std::sync::Mutex<Option<crate::audio::meter::Meters>>,
     );
 
     impl Noted {
@@ -22060,6 +22167,12 @@ mod tests {
     impl transport::Transport for Noted {
         fn mixing(&self) -> Option<crate::audio::mixing::Mixing> {
             self.3.lock().expect("noted").clone()
+        }
+        fn meters(&self) -> Option<crate::audio::meter::Meters> {
+            *self.4.lock().expect("noted")
+        }
+        fn want_meters(&self, on: bool) {
+            self.note(if on { "meters on" } else { "meters off" });
         }
         fn state(&self) -> crate::audio::State {
             crate::audio::State::Playing
