@@ -201,6 +201,47 @@ pub enum Verdict {
     Good,
 }
 
+/// **Where a file's beats fall** — #442: a constant grid, `decks.md` §4.
+///
+/// In whole units so it is exact in the log: thousandths of a BPM, because hundredths drift two
+/// decks 20 ms apart in about four minutes at 128 (§3); microseconds for the first beat.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct Grid {
+    /// The tempo, in thousandths of a beat a minute.
+    pub bpm_milli: u32,
+    /// Where the first beat falls, in microseconds from the start of the file.
+    pub first_beat_us: u64,
+    /// **Which beat opens a bar**, counting the first as 0: a downbeat is beat `bar_phase`,
+    /// `bar_phase + 4`, and so on. Four beats a bar, which is the dance music this is for.
+    pub bar_phase: u8,
+    /// Which analyser measured it, so a better one can re-measure what an older one did.
+    pub analyser: u16,
+}
+
+impl Grid {
+    /// The tempo, in beats a minute.
+    pub fn bpm(&self) -> f64 {
+        f64::from(self.bpm_milli) / 1000.0
+    }
+
+    /// Seconds between beats.
+    pub fn period(&self) -> f64 {
+        60.0 / self.bpm()
+    }
+
+    /// Where beat `n` falls, in seconds from the start — negative `n` before the first.
+    pub fn beat(&self, n: i64) -> f64 {
+        self.first_beat_us as f64 / 1e6 + n as f64 * self.period()
+    }
+
+    /// **Which beat a moment is on**, as a fraction: 3.5 is halfway from beat 3 to beat 4.
+    pub fn beats_at(&self, seconds: f64) -> f64 {
+        (seconds - self.first_beat_us as f64 / 1e6) / self.period()
+    }
+}
+
 /// An encoding of a recording.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Encoding {
@@ -247,6 +288,8 @@ pub struct Encoding {
     /// ReplayGain as the tags claim it — what a fader applies. Not
     /// [`Encoding::gain`], which is what an analyser found.
     pub levels: Levels,
+    /// **Where its beats fall** — #442, measured; `None` until the beat analyser has been.
+    pub grid: Option<Grid>,
     /// Encoder delay and padding, for correcting a cue point across encodings
     /// of one source. The canonical timeline is the decoded signal with this
     /// removed.
@@ -595,6 +638,7 @@ mod tests {
             gain: None,
             levels: Levels::default(),
             encoder_delay: None,
+            grid: None,
         }
     }
 

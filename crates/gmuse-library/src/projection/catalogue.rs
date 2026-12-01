@@ -276,6 +276,8 @@ pub struct Catalogue {
     >,
     /// Cutoff and the analyser that found it, per encoding.
     pub measurements: BTreeMap<Id<Encoding>, Spectrum>,
+    /// **Where each file's beats fall** — #442, per encoding.
+    pub grids: BTreeMap<Id<Encoding>, crate::facts::Grid>,
     pub groups: BTreeMap<Id<ReleaseGroup>, Grouped>,
     /// Which recordings have been folded into which.
     ///
@@ -1122,6 +1124,10 @@ pub(crate) fn apply_one(cat: &mut Catalogue, stamp: &Stamp, fact: &Fact) {
                     title_on_release: title_on_release.clone(),
                 },
             );
+        }
+        // Last measurement wins, as a cutoff's does.
+        Fact::EncodingGridMeasured { encoding, grid } => {
+            cat.grids.insert(*encoding, *grid);
         }
         Fact::EncodingMeasured {
             encoding,

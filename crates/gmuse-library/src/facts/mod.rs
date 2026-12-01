@@ -60,6 +60,9 @@ pub struct Spectrum {
     pub analyser: u16,
 }
 
+/// A file's beat grid — #442. Defined beside the encoding it is of.
+pub use crate::model::encoding::Grid;
+
 /// When something held: from a date, until one where anybody said.
 ///
 /// Open-ended is the ordinary case, not a gap — a moniker somebody still
@@ -1028,6 +1031,18 @@ pub enum Fact {
         analyser: u16,
     },
 
+    /// **Where this file's beats fall** — #442, `decks.md` §4: what two decks are kept in time
+    /// by.
+    ///
+    /// **A fact, not an artifact** (Decision Log, 2026-12-01). §4 said an analysis artifact in
+    /// a cache; but a grid is a measurement of the bytes as a cutoff is, so it is kept as
+    /// [`Fact::EncodingMeasured`] is — durable, queryable, and not lost with a cache. Keyed by
+    /// the **encoding**, because two files of one performance can start at different moments
+    /// and their first beats with them.
+    ///
+    /// Last measurement wins, which is what a re-measure means.
+    EncodingGridMeasured { encoding: Id<Encoding>, grid: Grid },
+
     /// Another name for something, so a name that was once right stays
     /// findable.
     ///
@@ -1335,7 +1350,8 @@ impl Fact {
             | Fact::EncodingRetired { encoding }
             | Fact::EncodingRestored { encoding }
             | Fact::EncodingLevelled { encoding, .. }
-            | Fact::EncodingMeasured { encoding, .. } => vec![Touched::Encoding(*encoding)],
+            | Fact::EncodingMeasured { encoding, .. }
+            | Fact::EncodingGridMeasured { encoding, .. } => vec![Touched::Encoding(*encoding)],
             // **The recordings too**, because binding moves the encoding from
             // one to the other and both rows change.
             Fact::EncodingBound { encoding, from, to } => {
@@ -1542,6 +1558,7 @@ impl Fact {
             | Fact::EncodingPlaced { .. }
             | Fact::EncodingLevelled { .. }
             | Fact::EncodingMeasured { .. }
+            | Fact::EncodingGridMeasured { .. }
             | Fact::EncodingProcessed { .. }
             | Fact::EncodingRetired { .. }
             | Fact::EncodingRestored { .. }
@@ -1616,6 +1633,7 @@ impl Fact {
             | Fact::EncodingProcessed { .. }
             | Fact::EncodingLevelled { .. }
             | Fact::EncodingMeasured { .. }
+            | Fact::EncodingGridMeasured { .. }
             | Fact::EncodingPlaced { .. }
             | Fact::EncodingRetired { .. }
             | Fact::EncodingRestored { .. }

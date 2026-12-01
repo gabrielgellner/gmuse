@@ -6957,3 +6957,12 @@ Read these for the audio plumbing. None of them implement cmus's library model �
     is the nearest guess, and a theme that gives exact colours is exact.
   - **Without the protocol it is text**, eighth-blocks rising from the bottom, and every test terminal is that. The
     question is asked before the screen is taken, like the keyboard's, and `GMUSE_GRAPHICS=0` skips it.
+- **2026-12-01** **A beat grid is a fact, not an artifact (#442).** `decks.md` §4 and the engine's §11.4 said beat grids
+  are analysis artifacts in a cache keyed by the audio hash. Asked before building, the author chose a fact:
+  `Fact::EncodingGridMeasured { encoding, grid }`, kept as `EncodingMeasured` is. CLAUDE.md's rule decided it — **the
+  measurement is the record** — and so did the cost: a cache that is cleared loses what took the analyser hours to find.
+  - **Per encoding**, not per recording: a grid is of the bytes, and two copies can start at different moments.
+  - **Whole units**: thousandths of a BPM, because hundredths drift two decks apart in minutes (§3); microseconds for
+    the first beat; and which of four beats opens a bar.
+  - `gmuse-tools beats` already fitted the first beat and found the downbeats, and threw both away; it proposes the grid
+    now beside the tempo. `FORMAT_VERSION` 10 → 11, since the catalogue changed shape.

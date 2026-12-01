@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::operations::scan::Holdings;
 
 /// Bump on any change to `Held`, `Holdings`, `Scanned`, or this envelope.
-const FORMAT_VERSION: u32 = 10;
+const FORMAT_VERSION: u32 = 11;
 const MAGIC: &[u8; 5] = b"gmuse";
 
 #[derive(Serialize, Deserialize)]

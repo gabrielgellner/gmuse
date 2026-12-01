@@ -432,7 +432,9 @@ impl Transport for crate::audio::PlayerHandle {
         what: Loading,
         force: bool,
     ) -> Result<(), String> {
-        crate::audio::PlayerHandle::load_deck(self, deck, what.source.path, force)
+        // **No grid in a player of its own** (#442): `Loading` carries a path and not the
+        // encoding it is of. An attached engine resolves the copy itself and has it.
+        crate::audio::PlayerHandle::load_deck(self, deck, what.source.path, None, force)
             .map_err(|e| e.to_string())
     }
     fn record(&self, on: bool) {

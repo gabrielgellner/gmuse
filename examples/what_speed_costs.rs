@@ -68,7 +68,7 @@ fn main() {
     use gmuse::audio::deck::DeckId;
     for deck in &DeckId::ALL[..decks] {
         player
-            .load_deck(*deck, file.clone().into(), false)
+            .load_deck(*deck, file.clone().into(), None, false)
             .expect("an idle deck");
         player.set_deck_rate(*deck, speed);
     }
