@@ -66,6 +66,11 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
         Command::Tempo(target) => Ok(Instruction::Tempo(*target)),
         Command::Eq(band, level) => Ok(Instruction::Eq(*band, level.gain())),
         Command::Sweep(pct) => Ok(Instruction::Filter(pct / 100.0)),
+        Command::Pfl(to) => Ok(Instruction::Pfl(match to {
+            None => Switch::Flip,
+            Some(true) => Switch::On,
+            Some(false) => Switch::Off,
+        })),
         Command::Prev => Ok(Instruction::Prev),
         Command::Rescan => Ok(Instruction::Rescan),
         // **Shuffle on is already a reshuffle**: the engine's `set_mode` draws the next
@@ -110,6 +115,10 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                 )),
                 (None, SettingValue::Scope(mode)) => Ok(Instruction::Scope(ScopeTo::Set(*mode))),
                 (None, SettingValue::OnDeviceGone(to)) => Ok(Instruction::OnDeviceGone(*to)),
+                (None, SettingValue::Routing(to)) => Ok(Instruction::Routing(*to)),
+                (None, SettingValue::Percent(p)) if *key == crate::cmd::SettingKey::CueMix => {
+                    Ok(Instruction::CueMix(f32::from(*p) / 100.0))
+                }
                 (None, SettingValue::Millis(ms))
                     if *key == crate::cmd::SettingKey::PrevRestartsAfter =>
                 {
@@ -209,6 +218,26 @@ mod tests {
         );
         assert!(matches!(of("eq flat"), Ok(Instruction::Eq(None, g)) if g == 1.0));
         assert!(matches!(of("sweep -40"), Ok(Instruction::Filter(k)) if (k + 0.4).abs() < 1e-6));
+    }
+
+    /// **The mixer reaches the engine** — #412: `pfl` as a switch, the routing as itself and
+    /// the cue mix as a fraction.
+    #[test]
+    fn the_mixer_reaches_the_engine() {
+        use crate::audio::Routing;
+        use gmuse_engine::instruction::Switch;
+        assert!(matches!(of("pfl"), Ok(Instruction::Pfl(Switch::Flip))));
+        assert!(matches!(of("pfl on"), Ok(Instruction::Pfl(Switch::On))));
+        assert!(matches!(of("pfl off"), Ok(Instruction::Pfl(Switch::Off))));
+        for to in Routing::ALL {
+            let got = of(&format!("set routing={}", to.label()));
+            assert!(
+                matches!(got, Ok(Instruction::Routing(r)) if r == to),
+                "{to:?}: {got:?}"
+            );
+        }
+        assert!(matches!(of("set cue_mix=25"), Ok(Instruction::CueMix(m)) if m == 0.25));
+        assert!(of("toggle routing").is_err());
     }
 
     /// **`reshuffle` is shuffle on**, which the engine answers with a seed it has not used

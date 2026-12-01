@@ -269,6 +269,9 @@ pub trait Transport {
     /// **The channel strip's filter knob**, −1 low-pass, 0 none, +1 high-pass — #409.
     fn set_filter(&self, knob: f32);
 
+    /// **Pre-fader listen on the player's channel** — #412: `None` flips it.
+    fn set_pfl(&self, to: Option<bool>);
+
     /// **Hand a tempo target to whoever owns the queue** — #407, and the same answer `skip`
     /// gives: `true` means it was dealt with. An attached engine computes each track's
     /// speed itself; a player in this process says `false`, and the view does it. Not sent
@@ -312,6 +315,18 @@ pub trait Transport {
     /// which `apply_setting` sends for every key `not_the_engines` admits. Only a
     /// player in this process has a stream of its own to tell.
     fn set_on_device_gone(&self, _to: crate::audio::OnDeviceGone) {}
+
+    /// **The mixer's routing and cue mix** — #412. No-ops by default for
+    /// [`Self::set_on_device_gone`]'s reason: over a socket they reach the engine as `set`
+    /// lines, and only a player in this process has a mixer of its own to tell.
+    fn set_routing(&self, _to: crate::audio::Routing) {}
+    fn set_cue_mix(&self, _mix: f32) {}
+
+    /// **How many outputs the device has**, where this process can see it — #412. `None`
+    /// over a socket, where the engine's device is not this view's to count.
+    fn outputs(&self) -> Option<usize> {
+        None
+    }
 }
 
 impl Transport for crate::audio::PlayerHandle {
@@ -355,6 +370,19 @@ impl Transport for crate::audio::PlayerHandle {
     }
     fn set_filter(&self, knob: f32) {
         crate::audio::PlayerHandle::set_filter(self, knob);
+    }
+    fn set_pfl(&self, to: Option<bool>) {
+        let on = to.unwrap_or(!crate::audio::PlayerHandle::pfl(self));
+        crate::audio::PlayerHandle::set_pfl(self, on);
+    }
+    fn set_routing(&self, to: crate::audio::Routing) {
+        crate::audio::PlayerHandle::set_routing(self, to);
+    }
+    fn set_cue_mix(&self, mix: f32) {
+        crate::audio::PlayerHandle::set_cue_mix(self, mix);
+    }
+    fn outputs(&self) -> Option<usize> {
+        Some(crate::audio::PlayerHandle::outputs(self))
     }
     fn volume(&self) -> f32 {
         crate::audio::PlayerHandle::volume(self)
@@ -457,6 +485,9 @@ mod tests {
         }
         fn set_filter(&self, knob: f32) {
             self.note(format!("filter {knob:+.2}"));
+        }
+        fn set_pfl(&self, to: Option<bool>) {
+            self.note(format!("pfl {to:?}"));
         }
         fn volume(&self) -> f32 {
             *self.volume.lock().expect("volume")

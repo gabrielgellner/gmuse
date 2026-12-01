@@ -4008,6 +4008,12 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 p.set_filter(pct / 100.0);
             }
         }
+        // **The mixer's pre-fader listen** — #412, to whoever has the mixer.
+        Command::Pfl(to) => {
+            if let Some(p) = ctx.player {
+                p.set_pfl(to);
+            }
+        }
         Command::Tempo(target) => {
             if let Some(p) = ctx.player
                 && !p.set_tempo(target)
@@ -4075,6 +4081,14 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 }
                 SettingKey::PrevRestartsAfter => {
                     ui.notify("prev_restarts_after needs :set, it is a number");
+                    return;
+                }
+                SettingKey::Routing => {
+                    ui.notify("routing needs :set, combined, split or separate");
+                    return;
+                }
+                SettingKey::CueMix => {
+                    ui.notify("cue_mix needs :set, it is a percentage");
                     return;
                 }
             };
@@ -6465,6 +6479,27 @@ fn apply_setting(ui: &mut Ui, ctx: &Context<'_>, key: SettingKey, value: Setting
         (SettingKey::OnDeviceGone, SettingValue::OnDeviceGone(to)) => {
             if let Some(p) = ctx.player {
                 p.set_on_device_gone(to);
+            }
+        }
+        // **Told to a mixer in this process**, as `on_device_gone` is (#412). A routing this
+        // device cannot carry is kept, and said: it plays combined until there are outputs.
+        (SettingKey::Routing, SettingValue::Routing(to)) => {
+            if let Some(p) = ctx.player {
+                p.set_routing(to);
+                if let Some(outputs) = p.outputs()
+                    && outputs < to.outputs()
+                {
+                    ui.notify(format!(
+                        "{} routing needs {} outputs; this device has {outputs}, so it plays combined",
+                        to.label(),
+                        to.outputs()
+                    ));
+                }
+            }
+        }
+        (SettingKey::CueMix, SettingValue::Percent(pct)) => {
+            if let Some(p) = ctx.player {
+                p.set_cue_mix(f32::from(pct) / 100.0);
             }
         }
         (SettingKey::ResampleQuality, SettingValue::Quality(_)) => {
@@ -10335,6 +10370,7 @@ mod tests {
         fn set_speed(&self, _speed: f64) {}
         fn set_band(&self, _band: Option<crate::audio::Band>, _gain: f32) {}
         fn set_filter(&self, _knob: f32) {}
+        fn set_pfl(&self, _to: Option<bool>) {}
         fn volume(&self) -> f32 {
             1.0
         }
@@ -10433,6 +10469,7 @@ mod tests {
             fn set_speed(&self, _speed: f64) {}
             fn set_band(&self, _band: Option<crate::audio::Band>, _gain: f32) {}
             fn set_filter(&self, _knob: f32) {}
+            fn set_pfl(&self, _to: Option<bool>) {}
             fn volume(&self) -> f32 {
                 1.0
             }
@@ -21014,6 +21051,7 @@ mod tests {
         }
         fn set_band(&self, _band: Option<crate::audio::Band>, _gain: f32) {}
         fn set_filter(&self, _knob: f32) {}
+        fn set_pfl(&self, _to: Option<bool>) {}
         fn volume(&self) -> f32 {
             self.2.lock().expect("noted").unwrap_or(1.0)
         }
@@ -21146,6 +21184,7 @@ mod tests {
         }
         fn set_band(&self, _band: Option<crate::audio::Band>, _gain: f32) {}
         fn set_filter(&self, _knob: f32) {}
+        fn set_pfl(&self, _to: Option<bool>) {}
         fn volume(&self) -> f32 {
             1.0
         }

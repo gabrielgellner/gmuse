@@ -238,6 +238,10 @@ built, its targets read from atomics as the volume is, every loop bounded by the
 makes a syscall or can panic, so the forbidden list above stands unchanged. The callback still computes no target: dB
 become linear gains before they reach it.
 
+**And mix** (§13, 2026-12-01, #412): the channel splits pre-fader to a cue bus, passes its fader to the program bus, and
+the routing lays both onto the device's outputs, on two bus-sized buffers allocated with the stream. The same rules
+hold; every gain glides at a fixed rate.
+
 Violating this produces the clicks, pops, and dropouts that distinguish an amateur player from a usable one. It is the
 single most common failure mode in this class of project and it will not show up in tests — only in listening.
 
@@ -6885,3 +6889,11 @@ Read these for the audio plumbing. None of them implement cmus's library model �
 - **TuneTUI** — <https://github.com/Sqble/tui_music> — smaller, readable end-to-end.
 - **cmus itself** — <https://github.com/cmus/cmus> — the behavioural specification. Consult for "what does it do when…",
   never for structure.
+- **2026-12-01** **The callback mixes (#412).** The second piece of `decks.md` §6, under the same widened rule as the
+  channel strip above. The ring now carries a fixed stereo bus rather than the device's layout, so the render step is
+  the only place that knows the device's width, and it lays the program and cue buses onto it per the routing setting.
+  - **The volume became the player's channel fader**, after the cue split, rather than a master: with one channel they
+    are the same number, and a master gain is decks' to add when they differ.
+  - **Measured in a running player** (`examples/what_speed_costs`, 30 s, at machine loads of 5 to 15): before the mixer
+    0.57–0.80% of a core, after it 0.47–0.63% untouched and 0.50–0.67% with pre-listen on and the fader down. No
+    difference above the noise, and zero underruns.

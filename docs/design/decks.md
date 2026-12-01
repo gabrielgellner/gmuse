@@ -65,6 +65,21 @@ because the recorder sits before the routing.
 headphone dongle) means two clocks drifting apart, which needs resampling between them; that is §16's question 5 and it
 stays out until somebody needs it. The 4-out case covers the author's setup.
 
+### What step 4 built (#412)
+
+- **The bus is stereo**, whatever the file or the device. The ring had carried the device's own layout and the decoder
+  refused anything else, so a mono file did not play and a four-output interface played nothing.
+- **The player's volume is its channel fader.** It was always called the fader (`params.fader`); it now sits after the
+  cue split, so `:vol 0` with `:pfl on` is a channel out of the program and in the cue. There is no master gain yet:
+  with one channel it is the same number, and decks are where it starts to differ.
+- **Pre-fader listen is `:pfl`**, not `cue`, which is the cue point (D-14). `:set routing=` and `:set cue_mix=` are
+  settings.
+- **A routing the device cannot carry is kept, not refused**, and plays combined until a device with enough outputs is
+  there, so `separate` in the config waits for the interface to be plugged in. The view says so when it can count the
+  outputs.
+- **The cue mix only blends while something is cued.** With nothing on the cue the program plays at full whatever the
+  knob says, so a mix left at "all cue" cannot silence a laptop.
+
 ## 3. Tempo — settled
 
 **A track's tempo is a fact about the recording, and it is precise.** `Fact::RecordingTempoAsserted` (#138) holds it in

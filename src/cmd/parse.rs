@@ -61,6 +61,7 @@ pub const VERBS: &[&str] = &[
     "find",
     "only",
     "other-pane",
+    "pfl",
     "split",
     "sweep",
     "vsplit",
@@ -251,6 +252,7 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "tempo" => Command::Tempo(tempo_spec(rest)?),
         "eq" => eq_spec(rest)?,
         "sweep" => Command::Sweep(sweep_spec(rest)?),
+        "pfl" => Command::Pfl(pfl_spec(rest)?),
         "vol" => Command::Vol(vol_spec(rest)?),
 
         // Shelf.
@@ -683,6 +685,16 @@ fn eq_spec(rest: &str) -> Result<Command, ParseError> {
 }
 
 /// `sweep -40`, `sweep +25`, `sweep 0`: a percentage of the filter knob — #409.
+/// `pfl`, `pfl on`, `pfl off` — #412. Bare flips it.
+fn pfl_spec(rest: &str) -> Result<Option<bool>, ParseError> {
+    match rest.trim() {
+        "" => Ok(None),
+        "on" => Ok(Some(true)),
+        "off" => Ok(Some(false)),
+        other => Err(ParseError::Bad(other.into(), "pfl, on or off")),
+    }
+}
+
 fn sweep_spec(rest: &str) -> Result<f32, ParseError> {
     let text = rest.trim().trim_end_matches('%').trim();
     let pct: f32 = match text {
@@ -1008,6 +1020,17 @@ fn setting_value(key: SettingKey, text: &str) -> Result<SettingValue, ParseError
             crate::audio::OnDeviceGone::parse(text)
                 .ok_or_else(|| ParseError::Bad(text.into(), "pause or continue"))?,
         ),
+        SettingKey::Routing => SettingValue::Routing(
+            crate::audio::Routing::parse(text)
+                .ok_or_else(|| ParseError::Bad(text.into(), "combined, split or separate"))?,
+        ),
+        SettingKey::CueMix => SettingValue::Percent(
+            text.trim_end_matches('%')
+                .parse::<u8>()
+                .ok()
+                .filter(|p| *p <= 100)
+                .ok_or_else(|| ParseError::Bad(text.into(), "a percentage, 0 to 100"))?,
+        ),
         SettingKey::WhichKeyDelay | SettingKey::PrevRestartsAfter => SettingValue::Millis(
             text.parse::<u16>()
                 .map_err(|_| ParseError::Bad(text.into(), "milliseconds"))?,
@@ -1089,6 +1112,9 @@ pub fn format(cmd: &Command) -> String {
         Command::Eq(Some(b), EqLevel::Db(db)) => format!("eq {} {db}", b.label()),
         Command::Sweep(p) if *p > 0.0 => format!("sweep +{p}"),
         Command::Sweep(p) => format!("sweep {p}"),
+        Command::Pfl(None) => "pfl".into(),
+        Command::Pfl(Some(true)) => "pfl on".into(),
+        Command::Pfl(Some(false)) => "pfl off".into(),
         Command::Tempo(Some(t)) => format!("tempo {t}"),
         Command::Tempo(None) => "tempo off".into(),
         Command::Speed(p) if *p > 0.0 => format!("speed +{p}"),
@@ -1295,6 +1321,23 @@ mod tests {
             ("sweep -40", Command::Sweep(-40.0)),
             ("sweep +25%", Command::Sweep(25.0)),
             ("sweep off", Command::Sweep(0.0)),
+            ("pfl", Command::Pfl(None)),
+            ("pfl on", Command::Pfl(Some(true))),
+            ("pfl off", Command::Pfl(Some(false))),
+            (
+                "set routing=split",
+                Command::Set {
+                    key: SettingKey::Routing,
+                    value: SettingValue::Routing(crate::audio::Routing::Split),
+                },
+            ),
+            (
+                "set cue_mix=25",
+                Command::Set {
+                    key: SettingKey::CueMix,
+                    value: SettingValue::Percent(25),
+                },
+            ),
         ] {
             let got = super::command(line).expect(line);
             assert_eq!(got, want, "{line}");
@@ -1311,6 +1354,9 @@ mod tests {
             "eq low loud",
             "sweep 150",
             "sweep wide",
+            "pfl maybe",
+            "set routing=quad",
+            "set cue_mix=101",
             "eq",
         ] {
             assert!(super::command(bad).is_err(), "{bad} was accepted");

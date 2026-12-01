@@ -213,6 +213,14 @@ The channel strip works like a DJ mixer's. `:eq low kill` takes the bass out ent
 low-pass filter, `:sweep +25` opens a high-pass, and `:sweep 0` takes it away. Every change glides over about ten
 milliseconds, so a kill does not click, and the strip costs nothing while nothing on it is touched.
 
+The volume is the player's channel fader, and `:pfl` is the pre-listen button beside it: with it on, the player is also
+sent to the cue, taken before the fader, so `:vol 0` and `:pfl on` let you hear a track that is not in the mix. Where
+the cue goes is `:set routing=…`. `combined`, the default, plays it over the same output, blended with the mix by
+`:set cue_mix=…` (0 is the mix only, 100 the cue only, 50 both at full); this is how to cue on a laptop, and the room
+hears it too. `split` puts the mix in your left ear and the cue in your right, both in mono, for headphones on a stereo
+out. `separate` sends the mix to outputs 1–2 and the cue to 3–4 of a four-output interface, and plays as `combined` on a
+device with fewer.
+
 **Whether holding works depends on your terminal.** Reporting a key _release_ needs the kitty keyboard protocol — kitty,
 WezTerm, Ghostty and foot have it; macOS Terminal.app does not. Where it is missing the same key latches instead: press
 to start the preview, press again to snap back. The status line says which you got, `[preview]` or `[preview latched]`,

@@ -281,6 +281,9 @@ pub struct Rt {
     rate: u32,
     /// The bus, rendered here before it is laid onto the device's channels.
     bus: Vec<f32>,
+    /// The cue bus, the same size, written only while something is cued — #412.
+    cue: Vec<f32>,
+    mixer: super::mix::Mixer,
     /// The last flush the render step has serviced. Not an atomic: only this
     /// step reads or writes it.
     serviced: u64,
@@ -311,6 +314,9 @@ impl Rt {
         // audio has been rendered still sees the stream it is about to hear,
         // and the mapping this renderer publishes can never carry a generation
         // nobody has been told about.
+        shared
+            .device_channels
+            .store(channels.max(1) as u32, std::sync::atomic::Ordering::Relaxed);
         let generation = shared
             .stream_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
@@ -320,6 +326,8 @@ impl Rt {
             device_channels: channels.max(1),
             rate,
             bus: vec![0.0; BUS_FRAMES * BUS],
+            cue: vec![0.0; BUS_FRAMES * BUS],
+            mixer: super::mix::Mixer::new(rate),
             fade: Fade::new(rate),
             strip: super::strip::Strip::new(rate, BUS),
             shared,
@@ -377,44 +385,33 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
     // Bounded: `out` is a buffer the device handed over, served `BUS_FRAMES` at a time.
     let device = rt.device_channels;
     let frames = out.len() / device;
-    // Taken and put back, so `render` can borrow the rest of `rt`. Neither moves allocates.
+    // **The mixer's knobs, once per callback**, as plain numbers (#412). The fader is the
+    // player's volume, which was always called its fader: it now comes after the cue split,
+    // so a channel faded out can still be heard on the cue.
+    let want = super::mix::Controls {
+        fader: f32::from_bits(rt.shared.volume.load(Ordering::Relaxed)),
+        pfl: rt.shared.pfl.load(Ordering::Relaxed),
+        cue_mix: f32::from_bits(rt.shared.cue_mix.load(Ordering::Relaxed)),
+        routing: super::Routing::from_u8(rt.shared.routing.load(Ordering::Relaxed)),
+    };
+    // Taken and put back, so `render` can borrow the rest of `rt`. Neither move allocates.
     let mut bus = std::mem::take(&mut rt.bus);
+    let mut cue = std::mem::take(&mut rt.cue);
     let mut done = 0;
     while done < frames {
         let n = (frames - done).min(BUS_FRAMES);
-        render(rt, &mut bus[..n * BUS], clock.later(done, rt.rate));
-        onto_device(
-            &bus[..n * BUS],
-            &mut out[done * device..(done + n) * device],
-            device,
-        );
+        let (channel, cued) = (&mut bus[..n * BUS], &mut cue[..n * BUS]);
+        render(rt, channel, clock.later(done, rt.rate));
+        let listening = rt.mixer.channel(channel, cued, want);
+        let to = &mut out[done * device..(done + n) * device];
+        rt.mixer
+            .route(channel, listening.then_some(&cued[..]), to, device, want);
         done += n;
     }
     // A buffer that is not a whole number of frames: its tail is no frame at all.
     out[frames * device..].fill(0.0);
     rt.bus = bus;
-}
-
-/// **The stereo bus onto the device's outputs** — #412. Left and right on the first two,
-/// silence on the rest; a one-output device gets the two summed at half each, so a mono
-/// speaker plays all of a stereo record.
-fn onto_device(bus: &[f32], out: &mut [f32], device: usize) {
-    for (from, to) in bus
-        .as_chunks::<BUS>()
-        .0
-        .iter()
-        .zip(out.chunks_exact_mut(device))
-    {
-        match to {
-            [mono] => *mono = 0.5 * (from[0] + from[1]),
-            [left, right, rest @ ..] => {
-                *left = from[0];
-                *right = from[1];
-                rest.fill(0.0);
-            }
-            [] => {}
-        }
-    }
+    rt.cue = cue;
 }
 
 /// Render one stretch of the bus: [`BUS`] channels, interleaved.
@@ -496,7 +493,8 @@ fn render(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
     };
     rt.strip.process(&mut out[..got], targets);
 
-    let volume = f32::from_bits(rt.shared.volume.load(Ordering::Relaxed));
+    // The transport's fade only: the fader is the mixer's, after the cue split (#412).
+    let volume = 1.0;
     // The fade still runs — the gap is entered smoothly either way —
     // but a drain at end-of-track is expected and is not counted.
     if fill_output(out, got, BUS, target, volume, &mut rt.fade)
@@ -684,6 +682,41 @@ mod tests {
             "one output: {:?}",
             &one[..4]
         );
+    }
+
+    /// **The render step runs the mixer on the knobs in `Shared`** — #412. On a four-output
+    /// device with the fader down, listen on and separate routing, the channel is on the cue
+    /// outputs and not on the program's. The instrument is the same render with the fader up
+    /// and listen off, which must put it on the program's and not the cue's — so a render
+    /// step that ignored the knobs fails one or the other.
+    #[test]
+    fn the_render_step_mixes_by_the_shared_knobs() {
+        use crate::audio::{Routing, State};
+        use std::sync::atomic::Ordering;
+
+        const PERIOD: usize = 512;
+        let render = |fader: f32, pfl: bool| -> Vec<f32> {
+            let (mut producer, consumer) = crate::audio::ring::new(RATE, BUS);
+            let shared = Arc::new(crate::audio::Shared::new());
+            shared.state.store(State::Playing as u8, Ordering::Relaxed);
+            shared.volume.store(fader.to_bits(), Ordering::Relaxed);
+            shared.pfl.store(pfl, Ordering::Relaxed);
+            shared
+                .routing
+                .store(Routing::Separate as u8, Ordering::Relaxed);
+            let mut rt = Rt::new(consumer, Arc::clone(&shared), 4, RATE);
+            let frames: Vec<f32> = (0..PERIOD * 4).flat_map(|_| [0.5f32, -0.25]).collect();
+            if let Ok(chunk) = producer.write_chunk_uninit(frames.len()) {
+                chunk.fill_from_iter(frames.iter().copied());
+            }
+            let mut out = vec![9.0f32; PERIOD * 4];
+            for _ in 0..3 {
+                process(&mut rt, &mut out, TEST_CLOCK);
+            }
+            out[out.len() - 4..].to_vec()
+        };
+        assert_eq!(render(1.0, false), [0.5, -0.25, 0.0, 0.0], "the instrument");
+        assert_eq!(render(0.0, true), [0.0, 0.0, 0.5, -0.25]);
     }
 
     /// **A buffer longer than the bus is rendered whole** — #412: in pieces, every frame

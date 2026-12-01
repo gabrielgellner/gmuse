@@ -12,7 +12,9 @@
 //!
 //! At 1.0 a file at the device's rate needs no resampler and one at another rate uses the
 //! FFT; at any other speed both use the varispeed sinc. The difference is its cost. A fourth
-//! argument, `eq`, engages the channel strip's isolator (#409), which costs nothing untouched.
+//! argument, `eq`, engages the channel strip's isolator (#409), which costs nothing untouched;
+//! `pfl` puts the player's channel on the cue bus with its fader at half (#412), which is the
+//! mixer's busiest path: a cue copy, a fader pass and the combined blend.
 use std::time::{Duration, Instant};
 
 use gmuse::audio::{PlayerConfig, PlayerEvent, PlayerHandle, TrackSource, null};
@@ -25,7 +27,9 @@ fn main() {
         .map_or(1.0, |s| s.parse().expect("a speed like 1.04"));
     let seconds: u64 = args.next().map_or(30, |s| s.parse().expect("seconds"));
     // `eq`: with the channel strip's isolator engaged (#409), which is what a mix pays.
-    let engaged = args.next().as_deref() == Some("eq");
+    let mode = args.next();
+    let engaged = mode.as_deref() == Some("eq");
+    let cueing = mode.as_deref() == Some("pfl");
 
     let player = PlayerHandle::headless(
         PlayerConfig {
@@ -41,6 +45,10 @@ fn main() {
     player.set_speed(speed);
     if engaged {
         player.set_band(Some(gmuse::audio::Band::Low), 0.5);
+    }
+    if cueing {
+        player.set_pfl(true);
+        player.set_volume(0.9);
     }
     player.load(TrackSource {
         path: file.clone().into(),

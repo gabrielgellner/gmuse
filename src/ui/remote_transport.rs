@@ -446,6 +446,15 @@ impl Transport for Remote {
         self.line(&format!("sweep {}", knob * 100.0));
     }
 
+    /// The engine's mixer, so the engine's `pfl` — #412.
+    fn set_pfl(&self, to: Option<bool>) {
+        self.line(match to {
+            None => "pfl",
+            Some(true) => "pfl on",
+            Some(false) => "pfl off",
+        });
+    }
+
     /// The engine owns the queue, so it brings each track to the target (#407).
     fn set_tempo(&self, target: Option<f64>) -> bool {
         self.line(&match target {
