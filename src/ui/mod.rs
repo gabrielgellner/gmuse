@@ -13,6 +13,7 @@ pub mod holding;
 pub mod holding_remote;
 pub mod list;
 pub mod picker;
+mod reading;
 pub mod remote_transport;
 mod sources;
 pub mod statusline;
@@ -3193,6 +3194,26 @@ fn refilter(ui: &mut Ui) {
 
 /// Open the picker over one source, and fill it.
 fn open_picker(ui: &mut Ui, ctx: &Context<'_>, source: crate::ui::picker::Source) {
+    // **A number has no list to pick from, so it is typed** — #422. The line opens with
+    // the setting and what it is now, as vim's `:set scrolloff=` completes to the value.
+    if let crate::ui::picker::Source::Values(knob) = source
+        && knob.choices().is_empty()
+    {
+        let now = reading::now(ui, ctx, knob)
+            .map(|r| crate::cmd::param::written_reading(&r))
+            .unwrap_or_default();
+        let buffer = match knob {
+            crate::cmd::param::Knob::Setting(key) => format!("set {}={now}", key.name()),
+            other => format!("{} {now}", other.param().name),
+        };
+        ui.prompt = Some(Prompt {
+            kind: PromptKind::Command,
+            buffer,
+            menu: None,
+            selected: 0,
+        });
+        return;
+    }
     ui.picker = Some(crate::ui::picker::Picker::new(source));
     refresh_picker(ui, ctx);
 }
@@ -14319,6 +14340,156 @@ mod tests {
         assert_ne!(fg(4), hit, "the `e` was drawn as matched");
     }
 
+    /// **`:set` with a key and no value picks one, opened on the value it has** — #422.
+    #[test]
+    fn set_with_no_value_picks_from_the_settings_values() {
+        use crate::cmd::ReplayGainMode;
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        assert_eq!(
+            ui.replaygain,
+            ReplayGainMode::Auto,
+            "the fixture moved the default"
+        );
+
+        type_line(&mut ui, &ctx, ":set replaygain");
+        let p = ui
+            .picker
+            .as_ref()
+            .expect("`:set replaygain` opened no picker");
+        let labels: Vec<&str> = p.shown.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["off", "track", "album", "auto"]);
+        assert_eq!(
+            p.under_cursor().map(|c| (c.label.as_str(), c.current)),
+            Some(("auto", true)),
+            "it did not open on the value it has"
+        );
+        assert!(p.title().starts_with("replaygain · "), "{}", p.title());
+
+        // Up one is `album`; choosing it is `:set replaygain=album`.
+        press(&mut ui, &ctx, "k enter");
+        assert!(ui.picker.is_none());
+        assert_eq!(ui.replaygain, ReplayGainMode::Album);
+
+        // And a switch offers on and off, marking the one it is.
+        type_line(&mut ui, &ctx, ":set album_headers");
+        let p = ui.picker.as_ref().expect("no picker for a switch");
+        let marked: Vec<&str> = p
+            .shown
+            .iter()
+            .filter(|c| c.current)
+            .map(|c| c.label.as_str())
+            .collect();
+        assert_eq!(marked, [if ui.album_headers { "on" } else { "off" }]);
+    }
+
+    /// **A number has nothing to pick from, so the line opens on it** — what vim's
+    /// `:set scrolloff=` completes to, ready to edit.
+    #[test]
+    fn set_with_no_value_on_a_number_opens_the_line_on_it() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        ui.which_key_delay = Duration::from_millis(450);
+
+        type_line(&mut ui, &ctx, ":set which_key_delay");
+        assert!(ui.picker.is_none(), "a number opened a picker");
+        let prompt = ui.prompt.as_ref().expect("the line did not open");
+        assert_eq!(prompt.buffer, "set which_key_delay=450");
+    }
+
+    /// **The engine's knobs are read from what it said** — #422 over #419. A picker on
+    /// routing marks the mixer's routing, and each mixer knob reads in its own unit: speed
+    /// and faders in percent, a band in dB, a killed band as far down as the knob goes.
+    #[test]
+    fn the_mixers_knobs_read_from_the_mixing_the_engine_said() {
+        use crate::audio::mixing::{Deck, Eq, Mixing};
+        use crate::cmd::param::{DeckKnob, Knob, Reading};
+        let store = fixture();
+        let deck = Deck {
+            playing: false,
+            at: None,
+            length: None,
+            rate: 1.0,
+            fader: 1.0,
+            pfl: false,
+        };
+        let noted = Noted::default();
+        *noted.3.lock().unwrap() = Some(Mixing {
+            speed: 1.04,
+            tempo: None,
+            eq: Eq {
+                low: 1.0,
+                mid: 0.0,
+                high: 0.5,
+            },
+            filter: -0.25,
+            pfl: true,
+            cue_mix: 0.8,
+            routing: crate::audio::Routing::Split,
+            outputs: 2,
+            recording: false,
+            decks: [
+                deck,
+                Deck {
+                    fader: 0.3,
+                    rate: 0.98,
+                    ..deck
+                },
+            ],
+        });
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let ui = ui_of(&store, true);
+        let now = |k| reading::now(&ui, &ctx, k);
+
+        assert_eq!(
+            now(Knob::Setting(SettingKey::Routing)),
+            Some(Reading::Choice("split"))
+        );
+        assert_eq!(
+            now(Knob::Setting(SettingKey::CueMix)),
+            Some(Reading::Number(80.0))
+        );
+        assert_eq!(now(Knob::Speed), Some(Reading::Number(4.0)));
+        assert_eq!(now(Knob::Tempo), Some(Reading::Off));
+        assert_eq!(
+            now(Knob::Eq(crate::audio::Band::Low)),
+            Some(Reading::Number(0.0))
+        );
+        assert_eq!(
+            now(Knob::Eq(crate::audio::Band::Mid)),
+            Some(Reading::Number(-24.0))
+        );
+        assert_eq!(
+            now(Knob::Eq(crate::audio::Band::High)),
+            Some(Reading::Number(-6.0))
+        );
+        assert_eq!(now(Knob::Filter), Some(Reading::Number(-25.0)));
+        assert_eq!(now(Knob::Pfl), Some(Reading::Switch(true)));
+        assert_eq!(
+            now(Knob::Deck(crate::audio::deck::DeckId::A, DeckKnob::Fader)),
+            Some(Reading::Number(100.0))
+        );
+        assert_eq!(
+            now(Knob::Deck(crate::audio::deck::DeckId::B, DeckKnob::Fader)),
+            Some(Reading::Number(30.0))
+        );
+        assert_eq!(
+            now(Knob::Deck(crate::audio::deck::DeckId::B, DeckKnob::Speed)),
+            Some(Reading::Number(-2.0))
+        );
+
+        let mut ui = ui;
+        type_line(&mut ui, &ctx, ":set routing");
+        let p = ui.picker.as_ref().expect("no picker");
+        assert_eq!(p.under_cursor().map(|c| c.label.as_str()), Some("split"));
+    }
+
     /// **`2gt` and `:view 2` are one thing** — #280, and the assertion that was
     /// missing.
     ///
@@ -19550,20 +19721,20 @@ mod tests {
         let mut ui = ui_of(&store, true);
 
         press(&mut ui, &ctx, ":");
-        for c in "set scope=".chars() {
+        for c in "set replaygain=a".chars() {
             handle_key(KeyEvent::from(KeyCode::Char(c)), &mut ui, &ctx);
         }
         tab(&mut ui, &ctx);
         let all: Vec<String> = ui.prompt.as_ref().unwrap().candidates().to_vec();
-        // Tab extended to the common prefix of all/artist/album first.
-        assert_eq!(ui.prompt.as_ref().unwrap().buffer, "set scope=a");
-        assert_eq!(all, vec!["all", "artist", "album"]);
+        // Tab extended to the common prefix of album/auto first.
+        assert_eq!(ui.prompt.as_ref().unwrap().buffer, "set replaygain=a");
+        assert_eq!(all, vec!["album", "auto"]);
 
         handle_key(KeyEvent::from(KeyCode::Char('l')), &mut ui, &ctx);
         let narrowed: Vec<String> = ui.prompt.as_ref().unwrap().candidates().to_vec();
         assert_eq!(
             narrowed,
-            vec!["all".to_string(), "album".to_string()],
+            vec!["album".to_string()],
             "narrowed against verbs instead of the value half?"
         );
 
@@ -19572,7 +19743,7 @@ mod tests {
             ui.prompt.as_ref().unwrap().candidates(),
             ["album".to_string()]
         );
-        assert_eq!(ui.prompt.as_ref().unwrap().buffer, "set scope=alb");
+        assert_eq!(ui.prompt.as_ref().unwrap().buffer, "set replaygain=alb");
     }
 
     /// Backspace widens the list again. This is the payoff of deriving the
@@ -19653,11 +19824,11 @@ mod tests {
         let mut ui = ui_of(&store, true);
 
         press(&mut ui, &ctx, ":");
-        for c in "set scope=ar".chars() {
+        for c in "set scope=ou".chars() {
             handle_key(KeyEvent::from(KeyCode::Char(c)), &mut ui, &ctx);
         }
         tab(&mut ui, &ctx);
-        assert_eq!(typed(&ui), "set scope=artist");
+        assert_eq!(typed(&ui), "set scope=outer");
 
         // And the completed line still parses and runs.
         handle_key(KeyEvent::from(KeyCode::Enter), &mut ui, &ctx);
@@ -21353,6 +21524,8 @@ mod tests {
         std::sync::Mutex<Vec<Option<Vec<Id<Recording>>>>>,
         /// What `volume` answers, unity when unset — #366.
         std::sync::Mutex<Option<f32>>,
+        /// What `mixing` answers, nothing when unset — #422.
+        std::sync::Mutex<Option<crate::audio::mixing::Mixing>>,
     );
 
     impl Noted {
@@ -21365,6 +21538,9 @@ mod tests {
     }
 
     impl transport::Transport for Noted {
+        fn mixing(&self) -> Option<crate::audio::mixing::Mixing> {
+            self.3.lock().expect("noted").clone()
+        }
         fn state(&self) -> crate::audio::State {
             crate::audio::State::Playing
         }

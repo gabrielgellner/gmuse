@@ -13,6 +13,7 @@ pub mod complete;
 pub mod describe;
 pub mod instruction;
 pub mod keys;
+pub mod param;
 pub mod parse;
 
 use std::path::PathBuf;

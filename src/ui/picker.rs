@@ -60,6 +60,11 @@ pub enum Source {
     /// flat`, which no number key reaches and which nobody would guess is
     /// spelled `:view 2`.
     Views,
+    /// **The values a knob can take** — #422, `:set routing` with no value.
+    ///
+    /// Opened on the value it has, from [`Knob::choices`](crate::cmd::param::Knob::choices),
+    /// so each row is the `:set` the line would have run.
+    Values(crate::cmd::param::Knob),
     /// **A crate to file into** — `a` in the info panel, `:file` with no name.
     ///
     /// The unordered collections with how much each holds, plus the name typed as a new
@@ -199,7 +204,7 @@ impl Source {
     /// Where a picker over this opens — see [`Focus`].
     pub fn focus(self) -> Focus {
         match self {
-            Source::Views => Focus::List,
+            Source::Views | Source::Values(_) => Focus::List,
             Source::Tracks | Source::Groups | Source::Among(_) | Source::Crates => Focus::Search,
         }
     }
@@ -237,7 +242,10 @@ impl Picker {
     /// these are not rows, and reading part of the input as a filter would
     /// silently drop it.
     pub fn all_needle(&self) -> bool {
-        matches!(self.source, Source::Among(_) | Source::Crates)
+        matches!(
+            self.source,
+            Source::Among(_) | Source::Crates | Source::Values(_)
+        )
     }
 
     /// What the title says it is doing.
@@ -246,13 +254,18 @@ impl Picker {
     /// state that is shown is not a guess the user has to reverse-engineer.
     pub fn title(&self) -> String {
         let what = match self.source {
-            Source::Tracks => "tracks",
-            Source::Groups => "groups",
-            Source::Among(kind) => kind,
-            Source::Views => "views",
-            Source::Crates => "file in",
+            Source::Tracks => "tracks".to_string(),
+            Source::Groups => "groups".to_string(),
+            Source::Among(kind) => kind.to_string(),
+            Source::Views => "views".to_string(),
+            Source::Crates => "file in".to_string(),
+            // The knob and what it does, so a picker of three words says what they are for.
+            Source::Values(knob) => {
+                let p = knob.param();
+                format!("{} · {}", p.name, p.meaning)
+            }
         };
-        let mut parts = vec![what.to_string()];
+        let mut parts = vec![what];
         if let Some(bad) = &self.bad_predicate {
             parts.push(format!("not a filter: {bad}"));
         } else if let Some(p) = &self.predicate {

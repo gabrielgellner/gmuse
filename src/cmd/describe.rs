@@ -154,6 +154,7 @@ pub fn describe(cmd: &Command) -> String {
             Source::Views => "pick a view".into(),
             Source::Crates => "pick a crate".into(),
             Source::Among(what) => format!("pick {what}"),
+            Source::Values(knob) => format!("pick a {}", knob.param().name),
         },
         Command::Freeze(_) => format!("save the view as {}", args()),
         Command::Rate(..) => format!("rate {}", args()),

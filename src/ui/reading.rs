@@ -1,0 +1,68 @@
+//! **What a knob is set to now, as this view knows it** — #422.
+//!
+//! The other half of [`cmd::param`](crate::cmd::param): that module says what a knob can be,
+//! this says what it is. A view's own settings are read from the view; the engine's are read
+//! from what the engine last said (#419), so a picker opened on routing marks the routing
+//! the mixer has rather than the one this view last asked for.
+
+use crate::cmd::SettingKey;
+use crate::cmd::param::{DeckKnob, Knob, Reading};
+
+use super::{Context, Ui};
+
+/// What `knob` is set to, or `None` where this view cannot know — the resampler's quality
+/// is fixed when a stream opens and nothing reports it back, and a test double reports no
+/// mixing.
+pub(super) fn now(ui: &Ui, ctx: &Context<'_>, knob: Knob) -> Option<Reading> {
+    let on = |b: bool| Some(Reading::Switch(b));
+    let ms = |d: std::time::Duration| Some(Reading::Number(d.as_millis() as f64));
+    let mixing = || ctx.player.and_then(|p| p.mixing());
+    let percent = |x: f64| Reading::Number((x * 1000.0).round() / 10.0);
+    match knob {
+        Knob::Setting(key) => match key {
+            SettingKey::Scope => Some(Reading::Choice(ui.playback.scope.label())),
+            SettingKey::Shuffle => on(ui.playback.shuffle),
+            SettingKey::Repeat => on(ui.playback.repeat),
+            SettingKey::RepeatCurrent => on(ui.playback.repeat_current),
+            SettingKey::Continue => on(ui.continue_playing),
+            SettingKey::SmartArtistSort => on(ui.smart_artist_sort),
+            SettingKey::AlbumHeaders => on(ui.album_headers),
+            SettingKey::RelativeNumbers => on(ui.relative_numbers),
+            SettingKey::ReplayGain => Some(Reading::Choice(ui.replaygain.label())),
+            SettingKey::WhichKeyDelay => ms(ui.which_key_delay),
+            SettingKey::PrevRestartsAfter => ms(ui.prev_restarts_after),
+            SettingKey::Routing => mixing().map(|m| Reading::Choice(m.routing.label())),
+            SettingKey::CueMix => {
+                mixing().map(|m| Reading::Number((m.cue_mix * 100.0).round().into()))
+            }
+            SettingKey::ResampleQuality | SettingKey::OnDeviceGone => None,
+        },
+        Knob::Volume => ctx.player.map(|p| percent(f64::from(p.volume()))),
+        Knob::Speed => mixing().map(|m| percent(m.speed - 1.0)),
+        Knob::Tempo => mixing().map(|m| m.tempo.map_or(Reading::Off, Reading::Number)),
+        Knob::Eq(band) => mixing().map(|m| {
+            let gain = match band {
+                crate::audio::Band::Low => m.eq.low,
+                crate::audio::Band::Mid => m.eq.mid,
+                crate::audio::Band::High => m.eq.high,
+            };
+            // A killed band is as far down as the knob goes.
+            let db = if gain > 0.0 {
+                20.0 * f64::from(gain).log10()
+            } else {
+                -24.0
+            };
+            Reading::Number((db * 10.0).round() / 10.0)
+        }),
+        Knob::Filter => mixing().map(|m| percent(f64::from(m.filter))),
+        Knob::Pfl => mixing().map(|m| Reading::Switch(m.pfl)),
+        Knob::Deck(deck, k) => mixing().map(|m| {
+            let d = m.decks[deck.index()];
+            match k {
+                DeckKnob::Speed => percent(d.rate - 1.0),
+                DeckKnob::Fader => percent(f64::from(d.fader)),
+                DeckKnob::Pfl => Reading::Switch(d.pfl),
+            }
+        }),
+    }
+}

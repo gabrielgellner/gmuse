@@ -216,26 +216,18 @@ fn candidates_for(head: &str, _word: &str, world: &World) -> Vec<String> {
 /// not contain — all but four of them — would have read as "no matches" while
 /// being perfectly valid.
 fn setting_values(key: SettingKey, world: &World) -> Vec<String> {
-    match key {
-        SettingKey::Scope => vec!["all".into(), "artist".into(), "album".into()],
-        SettingKey::ResampleQuality => vec!["fast".into(), "balanced".into(), "high".into()],
-        SettingKey::ReplayGain => vec!["off".into(), "track".into(), "album".into(), "auto".into()],
-        SettingKey::OnDeviceGone => crate::audio::OnDeviceGone::ALL
-            .iter()
-            .map(|v| v.label().to_string())
-            .collect(),
-        SettingKey::Routing => crate::audio::Routing::ALL
-            .iter()
-            .map(|v| v.label().to_string())
-            .collect(),
-        SettingKey::WhichKeyDelay | SettingKey::PrevRestartsAfter | SettingKey::CueMix => world
-            .numbers
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| vec![v.clone()])
-            .unwrap_or_default(),
-        _ => vec!["true".into(), "false".into()],
+    // **The knob's own choices** — #422. This was a second list of the same values, and it
+    // still offered `artist` and `album` for `scope` after #234 renamed them.
+    let choices = crate::cmd::param::Knob::Setting(key).choices();
+    if !choices.is_empty() {
+        return choices.into_iter().map(|(label, _)| label).collect();
     }
+    world
+        .numbers
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| vec![v.clone()])
+        .unwrap_or_default()
 }
 
 /// Split into everything before the final word, and the final word itself.
@@ -391,14 +383,16 @@ mod tests {
     /// The interesting one: which values are valid depends on the key.
     #[test]
     fn set_values_depend_on_the_key() {
-        let c = complete_setting_value("scope=a", &world()).unwrap();
-        assert_eq!(c.options, ["all", "artist", "album"]);
+        // The knob's own words since #422 — `artist` and `album` still parse, as aliases,
+        // and are not what the setting is called.
+        let c = complete_setting_value("scope=", &world()).unwrap();
+        assert_eq!(c.options, ["all", "outer", "inner"]);
 
         let c = complete_setting_value("resample_quality=", &world()).unwrap();
         assert_eq!(c.options, ["fast", "balanced", "high"]);
 
-        let c = complete_setting_value("shuffle=t", &world()).unwrap();
-        assert_eq!(c.line, "shuffle=true");
+        let c = complete_setting_value("shuffle=of", &world()).unwrap();
+        assert_eq!(c.line, "shuffle=off");
 
         assert!(complete_setting_value("nosuch=x", &world()).is_none());
     }
