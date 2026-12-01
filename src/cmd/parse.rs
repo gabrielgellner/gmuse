@@ -725,7 +725,7 @@ fn record_spec(rest: &str) -> Result<bool, ParseError> {
 fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::DeckVerb), ParseError> {
     use crate::cmd::DeckVerb;
     const VERBS: &str =
-        "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl or sync";
+        "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync or jump";
     let rest = rest.trim();
     let (which, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     if which.is_empty() {
@@ -780,6 +780,20 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
             "off" => Some(false),
             other => return Err(ParseError::Bad(other.into(), "sync, on or off")),
         }),
+        // **Signed, and whole or not**: half a beat is a real jump on a deck that is not
+        // synced, and the grid says how long it is either way.
+        "jump" => {
+            let text = arg.trim();
+            match text.trim_start_matches('+').parse::<f64>() {
+                Ok(beats) if beats.is_finite() && beats != 0.0 => DeckVerb::Jump(beats),
+                _ => {
+                    return Err(ParseError::Bad(
+                        text.into(),
+                        "jump and a number of beats, like -8 or +4",
+                    ));
+                }
+            }
+        }
         other => return Err(ParseError::Bad(other.into(), VERBS)),
     };
     Ok((deck, verb))
@@ -1242,6 +1256,8 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Sync(None) => "sync".into(),
                 DeckVerb::Sync(Some(true)) => "sync on".into(),
                 DeckVerb::Sync(Some(false)) => "sync off".into(),
+                DeckVerb::Jump(beats) if *beats > 0.0 => format!("jump +{beats}"),
+                DeckVerb::Jump(beats) => format!("jump {beats}"),
             };
             format!("deck {} {said}", deck.label())
         }
@@ -1508,6 +1524,14 @@ mod tests {
             (
                 "deck a sync off",
                 Command::Deck(DeckId::A, DeckVerb::Sync(Some(false))),
+            ),
+            (
+                "deck b jump -8",
+                Command::Deck(DeckId::B, DeckVerb::Jump(-8.0)),
+            ),
+            (
+                "deck a jump +4",
+                Command::Deck(DeckId::A, DeckVerb::Jump(4.0)),
             ),
         ] {
             let got = super::command(line).expect(line);

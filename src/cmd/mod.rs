@@ -197,6 +197,8 @@ pub enum DeckVerb {
     Pfl(Option<bool>),
     /// **Kept on the other deck's beat** — #444: `sync`, `sync on`, `sync off`.
     Sync(Option<bool>),
+    /// **Beatjump** — #445: `jump -8` is eight beats back, `jump +4` a bar on.
+    Jump(f64),
 }
 
 /// `vol +10%`, `vol 50%`, `vol -5`.

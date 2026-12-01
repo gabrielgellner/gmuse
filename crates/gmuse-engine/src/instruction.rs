@@ -119,6 +119,8 @@ pub enum DeckOp {
     Pfl(Switch),
     /// **Kept on the other deck's beat** — #444, `audio::sync`.
     Sync(Switch),
+    /// **Move by whole beats of the deck's grid** — #445, forward when positive.
+    Jump(f64),
 }
 
 /// Where to put the fader.

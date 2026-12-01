@@ -14702,6 +14702,7 @@ mod tests {
             pfl: false,
             grid: None,
             sync: false,
+            armed: false,
         };
         let noted = Noted::default();
         *noted.3.lock().unwrap() = Some(Mixing {
@@ -14935,6 +14936,7 @@ mod tests {
             pfl: false,
             grid: None,
             sync: false,
+            armed: false,
         };
         Mixing {
             speed: 1.04,
@@ -21498,8 +21500,8 @@ mod tests {
         // panel names is the view, so a person learns the position, not the syntax.
         assert!(out.contains("1  the library"), "{out}");
         // **And each deck, by its name** (#439): a prefix with that deck's verbs under it.
-        assert!(out.contains("a  +6 more"), "{out}");
-        assert!(out.contains("b  +6 more"), "{out}");
+        assert!(out.contains("a  +8 more"), "{out}");
+        assert!(out.contains("b  +8 more"), "{out}");
         assert!(out.contains("3  playlists"), "{out}");
     }
 

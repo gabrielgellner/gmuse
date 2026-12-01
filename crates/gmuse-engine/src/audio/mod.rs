@@ -865,10 +865,11 @@ pub struct PlayerHandle {
 #[error("deck {} is playing; load it with force to replace what is playing", .0.label())]
 pub struct DeckPlaying(pub deck::DeckId);
 
-/// **Why a deck cannot be synced** — #444. Said, never guessed around: a sync that silently
-/// did nothing would leave two decks drifting with the light on.
+/// **Why a deck cannot do what it was asked** — a sync (#444) or a beatjump (#445). Said,
+/// never guessed around: a sync that silently did nothing would leave two decks drifting
+/// with the light on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum SyncRefused {
+pub enum DeckRefused {
     #[error("deck {} is empty", .0.label())]
     Empty(deck::DeckId),
     #[error("deck {}'s track has no beat grid; `gmuse-tools beats` measures one", .0.label())]
@@ -1099,19 +1100,28 @@ impl PlayerHandle {
         Ok(())
     }
 
-    /// **Do one thing to a deck**, resolved against the deck as it is — #416. Only sync can
-    /// be refused; everything else is done.
+    /// **Do one thing to a deck**, resolved against the deck as it is — #416. Only sync and
+    /// a beatjump can be refused; everything else is done.
     pub fn deck_do(
         &self,
         deck: deck::DeckId,
         op: crate::instruction::DeckOp,
-    ) -> Result<(), SyncRefused> {
+    ) -> Result<(), DeckRefused> {
         use crate::instruction::{DeckOp, Fader, Switch};
         match op {
             DeckOp::Play => self.deck_play(deck, true),
             DeckOp::Pause => self.deck_play(deck, false),
-            DeckOp::Toggle => self.deck_play(deck, !self.deck_playing(deck)),
-            DeckOp::Cue => self.deck_cue(deck),
+            // **Toggle while armed cancels the arm** (transport-keymap-spec D-9): it returns
+            // to paused, and does not start.
+            DeckOp::Toggle => {
+                self.deck_play(deck, !self.deck_playing(deck) && !self.deck_armed(deck))
+            }
+            // A cue cancels a start that is waiting, as a pause does.
+            DeckOp::Cue => {
+                self.deck(deck).armed.store(false, Ordering::Relaxed);
+                self.deck_cue(deck);
+            }
+            DeckOp::Jump(beats) => return self.deck_jump(deck, beats),
             DeckOp::Seek(SeekTo::Absolute(to)) => self.deck_seek(deck, to),
             DeckOp::Seek(SeekTo::Relative(by)) => {
                 if let Some(at) = self.deck_position(deck) {
@@ -1138,7 +1148,7 @@ impl PlayerHandle {
     /// measured track whose tempos are within the pitch fader of each other, and the other
     /// deck stops following this one, since a leader that follows is a loop. Off: the deck
     /// stays at the speed sync had it at.
-    pub fn set_deck_sync(&self, deck: deck::DeckId, on: bool) -> Result<(), SyncRefused> {
+    pub fn set_deck_sync(&self, deck: deck::DeckId, on: bool) -> Result<(), DeckRefused> {
         let d = self.deck(deck);
         if !on {
             if d.sync.swap(false, Ordering::Relaxed) {
@@ -1150,13 +1160,13 @@ impl PlayerHandle {
         let other = deck::DeckId::ALL[1 - deck.index()];
         for which in [deck, other] {
             if !self.deck_loaded(which) {
-                return Err(SyncRefused::Empty(which));
+                return Err(DeckRefused::Empty(which));
             }
         }
-        let grid = |which| self.deck_grid(which).ok_or(SyncRefused::NoGrid(which));
+        let grid = |which| self.deck_grid(which).ok_or(DeckRefused::NoGrid(which));
         let (mine, theirs) = (grid(deck)?, grid(other)?);
         let to = sync::follow(self.deck_rate(other), &theirs, &mine)
-            .ok_or(SyncRefused::OutOfReach(deck, other))?;
+            .ok_or(DeckRefused::OutOfReach(deck, other))?;
         self.set_deck_sync(other, false)?;
         d.synced_rate.store(to.rate.to_bits(), Ordering::Relaxed);
         d.sync.store(true, Ordering::Relaxed);
@@ -1178,8 +1188,39 @@ impl PlayerHandle {
     }
 
     /// Play or pause a deck. Playing a deck at its end does nothing until it is moved.
+    ///
+    /// **A synced deck started while the other plays waits for its beat** — #445, D-9's
+    /// `Armed`. The render step starts it on the frame the other deck's next beat falls on,
+    /// so a cue set on a beat lands on a beat. Pausing cancels the wait.
     pub fn deck_play(&self, deck: deck::DeckId, play: bool) {
-        self.deck(deck).playing.store(play, Ordering::Relaxed);
+        let d = self.deck(deck);
+        if !play {
+            d.armed.store(false, Ordering::Relaxed);
+            d.playing.store(false, Ordering::Relaxed);
+        } else if self.deck_sync(deck) && self.deck_playing(deck::DeckId::ALL[1 - deck.index()]) {
+            d.armed.store(true, Ordering::Relaxed);
+        } else {
+            d.playing.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether a deck is waiting for the other's beat to start.
+    pub fn deck_armed(&self, deck: deck::DeckId) -> bool {
+        self.deck(deck).armed.load(Ordering::Relaxed)
+    }
+
+    /// **Move a deck by whole beats** — #445, beatjump: `-8` is two bars back. Whole beats,
+    /// so a deck kept on the other's beat is still on it after the jump. Refused without a
+    /// grid, which is the only thing that says how long a beat is.
+    pub fn deck_jump(&self, deck: deck::DeckId, beats: f64) -> Result<(), DeckRefused> {
+        if !self.deck_loaded(deck) {
+            return Err(DeckRefused::Empty(deck));
+        }
+        let grid = self.deck_grid(deck).ok_or(DeckRefused::NoGrid(deck))?;
+        let d = self.deck(deck);
+        let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+        d.seek(d.playhead() + beats * grid.period() * rate);
+        Ok(())
     }
 
     /// **Cue, as the player's cue** (D-14): a running deck returns to its cue point and
@@ -1569,6 +1610,7 @@ impl PlayerHandle {
                 pfl: self.deck_pfl(d),
                 grid: self.deck_grid(d),
                 sync: self.deck_sync(d),
+                armed: self.deck_armed(d),
             }),
         }
     }
@@ -1974,11 +2016,11 @@ pub(crate) mod tests {
         };
         let sync = |deck: DeckId| player.deck_do(deck, DeckOp::Sync(Switch::On));
 
-        assert_eq!(sync(DeckId::A), Err(SyncRefused::Empty(DeckId::A)));
+        assert_eq!(sync(DeckId::A), Err(DeckRefused::Empty(DeckId::A)));
         load(DeckId::A, Some(128));
-        assert_eq!(sync(DeckId::A), Err(SyncRefused::Empty(DeckId::B)));
+        assert_eq!(sync(DeckId::A), Err(DeckRefused::Empty(DeckId::B)));
         load(DeckId::B, None);
-        assert_eq!(sync(DeckId::B), Err(SyncRefused::NoGrid(DeckId::B)));
+        assert_eq!(sync(DeckId::B), Err(DeckRefused::NoGrid(DeckId::B)));
         assert!(!player.deck_sync(DeckId::B), "refused, and on all the same");
 
         load(DeckId::B, Some(125));
@@ -2006,7 +2048,91 @@ pub(crate) mod tests {
         load(DeckId::B, Some(90));
         assert_eq!(
             sync(DeckId::B),
-            Err(SyncRefused::OutOfReach(DeckId::B, DeckId::A))
+            Err(DeckRefused::OutOfReach(DeckId::B, DeckId::A))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A synced deck started while the other plays waits, and a toggle cancels it** —
+    /// #445, transport-keymap-spec D-9. The other deck's grid is one beat a minute with its
+    /// first beat thirty seconds in, so the wait cannot end while this test runs, and each
+    /// state below is the handle's alone. Toggle, pause and cue each cancel a wait without
+    /// starting; a deck that is not synced starts at once; and a beatjump needs a grid.
+    #[test]
+    fn a_synced_start_waits_and_a_toggle_cancels_it() {
+        use crate::instruction::{DeckOp, Switch};
+        use deck::{DeckId, DeckNews, Grid};
+        let dir = std::env::temp_dir().join(format!("gmuse-armed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 10);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let slow = Grid {
+            bpm_milli: 1000,
+            first_beat_us: 30_000_000,
+            bar_phase: 0,
+            analyser: 1,
+        };
+        for (deck, grid) in [(DeckId::A, Some(slow)), (DeckId::B, Some(slow))] {
+            player.load_deck(deck, track.clone(), grid, true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "never loaded");
+                if let Ok(PlayerEvent::Deck {
+                    deck: d,
+                    news: DeckNews::Loaded { .. },
+                }) = player.events().recv_timeout(Duration::from_millis(100))
+                    && d == deck
+                {
+                    break;
+                }
+            }
+        }
+        let b = DeckId::B;
+        let state = |p: &PlayerHandle| (p.deck_armed(b), p.deck_playing(b));
+
+        // Not synced: a start is a start.
+        player.deck_do(DeckId::A, DeckOp::Play).unwrap();
+        player.deck_do(b, DeckOp::Play).unwrap();
+        assert_eq!(state(&player), (false, true), "unsynced, it waited");
+        player.deck_do(b, DeckOp::Pause).unwrap();
+
+        player.deck_do(b, DeckOp::Sync(Switch::On)).unwrap();
+        for cancel in [DeckOp::Toggle, DeckOp::Pause, DeckOp::Cue] {
+            player.deck_do(b, DeckOp::Toggle).unwrap();
+            assert_eq!(state(&player), (true, false), "synced, it did not wait");
+            assert!(player.mixing().decks[1].armed, "the mixing does not say so");
+            player.deck_do(b, cancel).unwrap();
+            assert_eq!(
+                state(&player),
+                (false, false),
+                "{cancel:?} did not cancel it"
+            );
+        }
+
+        // **Beatjump**: a whole beat here is a minute, past this ten-second track, so ask
+        // for a tenth of one — six seconds — from the top.
+        player
+            .deck_do(b, DeckOp::Seek(SeekTo::Absolute(Duration::ZERO)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        player.deck_do(b, DeckOp::Jump(0.1)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let at = player.deck_position(b).unwrap().as_secs_f64();
+        assert!(
+            (at - 6.0).abs() < 1e-3,
+            "a tenth of a 1 BPM beat landed at {at}"
+        );
+        player.load_deck(b, track.clone(), None, true).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while player.deck_grid(b).is_some() {
+            assert!(std::time::Instant::now() < deadline, "never reloaded");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            player.deck_do(b, DeckOp::Jump(4.0)),
+            Err(DeckRefused::NoGrid(b))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
