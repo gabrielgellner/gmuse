@@ -375,6 +375,15 @@ pub fn gain_for(position: f32) -> f32 {
     (10.0f32.powf(db / 20.0)).min(MAX_GAIN)
 }
 
+/// **The bus is stereo**, whatever the file and whatever the device — #412.
+///
+/// The ring carries frames this wide, the decoder spreads a mono file onto it, and the strip
+/// and the fade run on it; only the render step's last move knows how many outputs the
+/// device has. It had been the device's own width, which refused a mono file on a stereo
+/// device and everything on a four-output interface — the one the mixer's separate routing
+/// needs (`docs/design/decks.md` §2).
+pub const BUS_CHANNELS: usize = 2;
+
 /// **How far a speed may move from the record as cut**: ±16%, the wide range on DJ
 /// software, and inside the varispeed resampler's headroom.
 pub const SPEED_RANGE: std::ops::RangeInclusive<f64> = 0.84..=1.16;
@@ -751,10 +760,9 @@ impl PlayerHandle {
     pub fn new(cfg: PlayerConfig) -> Result<Self, AudioError> {
         let (device, config) = device::preferred_config(&cfg)?;
         let device_rate = config.sample_rate;
-        let device_channels = config.channels as usize;
         let route = route::Route::on(device::output_of(&device));
 
-        let (mut producer, consumer) = ring::new(device_rate, device_channels);
+        let (mut producer, consumer) = ring::new(device_rate, BUS_CHANNELS);
         let shared = Arc::new(Shared::new());
         shared
             .pause_when_gone
@@ -784,7 +792,7 @@ impl PlayerHandle {
                     &mut producer,
                     dec_shared,
                     device_rate,
-                    device_channels,
+                    BUS_CHANNELS,
                     cfg.resample,
                     route,
                 );
@@ -819,7 +827,7 @@ impl PlayerHandle {
         const CHANNELS: usize = 2;
         const PERIOD: usize = 512;
 
-        let (mut producer, consumer) = ring::new(RATE, CHANNELS);
+        let (mut producer, consumer) = ring::new(RATE, BUS_CHANNELS);
         let shared = Arc::new(Shared::new());
         shared
             .pause_when_gone
@@ -845,7 +853,7 @@ impl PlayerHandle {
                     &mut producer,
                     dec_shared,
                     RATE,
-                    CHANNELS,
+                    BUS_CHANNELS,
                     cfg.resample,
                     // Nothing is listening, so no output can leave.
                     route::Route::on(None),

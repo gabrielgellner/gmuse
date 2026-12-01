@@ -7,7 +7,7 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::{ErrorKind, SampleFormat, StreamConfig, SupportedBufferSize};
 
-use super::{AudioError, PlayerConfig, Shared, State};
+use super::{AudioError, BUS_CHANNELS as BUS, PlayerConfig, Shared, State};
 
 /// Pick the output device and the config to hold it at for the whole session.
 ///
@@ -255,12 +255,32 @@ impl RenderClock {
     pub fn latency_nanos(&self) -> u64 {
         self.playback_nanos.saturating_sub(self.callback_nanos)
     }
+
+    /// The same clock `frames` further on: when a later part of the same buffer sounds.
+    fn later(self, frames: usize, rate: u32) -> RenderClock {
+        let nanos = (frames as u64 * 1_000_000_000) / u64::from(rate.max(1));
+        RenderClock {
+            callback_nanos: self.callback_nanos.saturating_add(nanos),
+            playback_nanos: self.playback_nanos.saturating_add(nanos),
+        }
+    }
 }
+
+/// **The longest stretch rendered on the bus at once**, in frames — #412. The scratch is
+/// allocated once, at this size, beside the stream; a device asking for more is served in
+/// pieces of it. 4,096 is eight of the 512-frame periods this player asks for, and more
+/// than any device this has met hands over unasked.
+const BUS_FRAMES: usize = 4096;
 
 pub struct Rt {
     consumer: rtrb::Consumer<f32>,
     shared: Arc<Shared>,
-    channels: usize,
+    /// **The device's channels**, which the bus is laid onto at the very end — #412.
+    /// Everything before that, the ring included, is [`super::BUS_CHANNELS`] wide.
+    device_channels: usize,
+    rate: u32,
+    /// The bus, rendered here before it is laid onto the device's channels.
+    bus: Vec<f32>,
     /// The last flush the render step has serviced. Not an atomic: only this
     /// step reads or writes it.
     serviced: u64,
@@ -297,9 +317,11 @@ impl Rt {
             .wrapping_add(1);
         Rt {
             consumer,
-            channels,
+            device_channels: channels.max(1),
+            rate,
+            bus: vec![0.0; BUS_FRAMES * BUS],
             fade: Fade::new(rate),
-            strip: super::strip::Strip::new(rate, channels),
+            strip: super::strip::Strip::new(rate, BUS),
             shared,
             serviced: 0,
             generation,
@@ -350,6 +372,53 @@ impl Rt {
 /// cpal, which is what makes the headless path the *same* renderer rather
 /// than a second one that drifts.
 pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
+    // **On the bus, then onto the device** — #412. The ring, the strip and the fade are
+    // stereo whatever the device is; only this last step knows how many outputs it has.
+    // Bounded: `out` is a buffer the device handed over, served `BUS_FRAMES` at a time.
+    let device = rt.device_channels;
+    let frames = out.len() / device;
+    // Taken and put back, so `render` can borrow the rest of `rt`. Neither moves allocates.
+    let mut bus = std::mem::take(&mut rt.bus);
+    let mut done = 0;
+    while done < frames {
+        let n = (frames - done).min(BUS_FRAMES);
+        render(rt, &mut bus[..n * BUS], clock.later(done, rt.rate));
+        onto_device(
+            &bus[..n * BUS],
+            &mut out[done * device..(done + n) * device],
+            device,
+        );
+        done += n;
+    }
+    // A buffer that is not a whole number of frames: its tail is no frame at all.
+    out[frames * device..].fill(0.0);
+    rt.bus = bus;
+}
+
+/// **The stereo bus onto the device's outputs** — #412. Left and right on the first two,
+/// silence on the rest; a one-output device gets the two summed at half each, so a mono
+/// speaker plays all of a stereo record.
+fn onto_device(bus: &[f32], out: &mut [f32], device: usize) {
+    for (from, to) in bus
+        .as_chunks::<BUS>()
+        .0
+        .iter()
+        .zip(out.chunks_exact_mut(device))
+    {
+        match to {
+            [mono] => *mono = 0.5 * (from[0] + from[1]),
+            [left, right, rest @ ..] => {
+                *left = from[0];
+                *right = from[1];
+                rest.fill(0.0);
+            }
+            [] => {}
+        }
+    }
+}
+
+/// Render one stretch of the bus: [`BUS`] channels, interleaved.
+fn render(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
     // Seek/stop handshake: discard buffered audio and adopt the new
     // position. `read_chunk(..).commit_all()` moves an index; it does
     // not copy or free, so this is safe in the RT context.
@@ -430,7 +499,7 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
     let volume = f32::from_bits(rt.shared.volume.load(Ordering::Relaxed));
     // The fade still runs — the gap is entered smoothly either way —
     // but a drain at end-of-track is expected and is not counted.
-    if fill_output(out, got, rt.channels, target, volume, &mut rt.fade)
+    if fill_output(out, got, BUS, target, volume, &mut rt.fade)
         && !rt.shared.draining.load(Ordering::Relaxed)
     {
         rt.shared.underruns.fetch_add(1, Ordering::Relaxed);
@@ -438,12 +507,12 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
         // of frames is a different problem from a whole period.
         rt.shared
             .last_short_frames
-            .store(((want - got) / rt.channels) as u32, Ordering::Relaxed);
+            .store(((want - got) / BUS) as u32, Ordering::Relaxed);
     }
 
     rt.shared
         .position_frames
-        .fetch_add((got / rt.channels) as u64, Ordering::Relaxed);
+        .fetch_add((got / BUS) as u64, Ordering::Relaxed);
 }
 
 /// Build the output stream.
@@ -568,6 +637,93 @@ mod tests {
         let killed = level(true);
         let db = 20.0 * (killed / flat).log10();
         assert!(db < -40.0, "the low kill only took 50 Hz down {db:.1} dB");
+    }
+
+    /// **The stereo bus onto any device** — #412. A four-output interface gets left and
+    /// right on its first pair and silence on the second; a one-output device gets the two
+    /// at half each. The instrument is the two-output device, fed the same frames, playing
+    /// them as they are — so a render step that played nothing fails there, not here.
+    #[test]
+    fn the_bus_is_laid_onto_the_devices_outputs() {
+        use crate::audio::State;
+        use std::sync::atomic::Ordering;
+
+        const PERIOD: usize = 512;
+        // Left and right differ, so a swap or a copy of one side onto both shows.
+        let render = |device: usize| -> Vec<f32> {
+            let (mut producer, consumer) = crate::audio::ring::new(RATE, BUS);
+            let shared = Arc::new(crate::audio::Shared::new());
+            shared.state.store(State::Playing as u8, Ordering::Relaxed);
+            let mut rt = Rt::new(consumer, Arc::clone(&shared), device, RATE);
+            let frames: Vec<f32> = (0..PERIOD * 4).flat_map(|_| [0.5f32, -0.25]).collect();
+            if let Ok(chunk) = producer.write_chunk_uninit(frames.len()) {
+                chunk.fill_from_iter(frames.iter().copied());
+            }
+            let mut out = vec![9.0f32; PERIOD * device];
+            // Past the fade-in, which is the same on every device.
+            for _ in 0..3 {
+                process(&mut rt, &mut out, TEST_CLOCK);
+            }
+            out
+        };
+
+        let two = render(2);
+        assert!(
+            two.chunks(2).all(|f| f == [0.5, -0.25]),
+            "the instrument: two outputs did not play the bus as it is"
+        );
+        let four = render(4);
+        assert!(
+            four.chunks(4).all(|f| f == [0.5, -0.25, 0.0, 0.0]),
+            "four outputs: {:?}",
+            &four[..8]
+        );
+        let one = render(1);
+        assert!(
+            one.iter().all(|&s| s == 0.125),
+            "one output: {:?}",
+            &one[..4]
+        );
+    }
+
+    /// **A buffer longer than the bus is rendered whole** — #412: in pieces, every frame
+    /// from the ring, and the position moves by all of them. The instrument is the count
+    /// of frames that went in, read before the render.
+    #[test]
+    fn a_buffer_longer_than_the_bus_is_rendered_in_pieces() {
+        use crate::audio::State;
+        use std::sync::atomic::Ordering;
+
+        let frames = BUS_FRAMES * 2 + 100;
+        let (mut producer, consumer) = crate::audio::ring::new(RATE * 2, BUS);
+        let shared = Arc::new(crate::audio::Shared::new());
+        shared.state.store(State::Playing as u8, Ordering::Relaxed);
+        let mut rt = Rt::new(consumer, Arc::clone(&shared), 2, RATE);
+        rt.fade.cut();
+        let audio: Vec<f32> = (0..frames).flat_map(|i| [i as f32, i as f32]).collect();
+        if let Ok(chunk) = producer.write_chunk_uninit(audio.len()) {
+            chunk.fill_from_iter(audio.iter().copied());
+        }
+        let queued = rt.consumer.slots() / BUS;
+        assert_eq!(
+            queued, frames,
+            "the instrument: the ring holds what was written"
+        );
+        let mut out = vec![0.0f32; frames * 2];
+        process(&mut rt, &mut out, TEST_CLOCK);
+        assert_eq!(
+            shared.position_frames.load(Ordering::Relaxed),
+            frames as u64
+        );
+        assert_eq!(rt.consumer.slots(), 0, "frames were left in the ring");
+        // Past the fade, the frames are in order across the seams between pieces.
+        let last = frames - 1;
+        assert_eq!(out[last * 2], last as f32);
+        assert_eq!(
+            out[BUS_FRAMES * 2],
+            BUS_FRAMES as f32,
+            "a seam between pieces moved a frame"
+        );
     }
 
     /// **A mapping names the first frame of the buffer, not the last** — #212.
