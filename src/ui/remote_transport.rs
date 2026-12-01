@@ -431,6 +431,21 @@ impl Transport for Remote {
         self.line(&format!("speed {}", (speed - 1.0) * 100.0));
     }
 
+    /// **As lines**, like `speed` (#409): the engine's `eq` and `sweep` are what `gmuse ctl`
+    /// sends too. The gain goes back to dB for the line; a kill is its own word.
+    fn set_band(&self, band: Option<crate::audio::Band>, gain: f32) {
+        let level = if gain <= 0.0 {
+            "kill".to_string()
+        } else {
+            format!("{}", 20.0 * gain.log10())
+        };
+        self.line(&format!("eq {} {level}", band.map_or("all", |b| b.label())));
+    }
+
+    fn set_filter(&self, knob: f32) {
+        self.line(&format!("sweep {}", knob * 100.0));
+    }
+
     /// The engine owns the queue, so it brings each track to the target (#407).
     fn set_tempo(&self, target: Option<f64>) -> bool {
         self.line(&match target {

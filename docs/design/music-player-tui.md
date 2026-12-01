@@ -233,6 +233,11 @@ The callback may only: read from the `rtrb::Consumer`, write samples to the outp
 `AtomicU64`/`AtomicBool` state. If the ring buffer underruns, write silence and set an atomic underrun flag — do not
 block, do not report from inside the callback.
 
+**And run the channel strip** (§13, 2026-11-30, #409): a fixed chain of filters on state allocated when the stream is
+built, its targets read from atomics as the volume is, every loop bounded by the buffer. Nothing in it allocates, locks,
+makes a syscall or can panic, so the forbidden list above stands unchanged. The callback still computes no target: dB
+become linear gains before they reach it.
+
 Violating this produces the clicks, pops, and dropouts that distinguish an amateur player from a usable one. It is the
 single most common failure mode in this class of project and it will not show up in tests — only in listening.
 
@@ -6852,6 +6857,21 @@ Append here as decisions are made. Format: date, decision, rationale.
   it: the engine, the player and every other pass are untouched. On the Apple GPU it takes about 4 s a track. It
   proposes nothing without a steady grid (≥80% of beats within an eighth of a beat, ≤20 ms spread): eight untagged
   tracks from Bach to Enya all fall short, and a missing tempo is honest where a wrong one would outrank the tag.
+
+- **2026-11-30** **The callback runs the channel strip (#409).** `decks.md` §6 proposed that the render step mixes and
+  filters; this is its first piece, an isolator EQ with kills and a one-knob filter on the player. It changes the
+  wording of §3's callback rule, which said the callback "may only" read the ring, write samples and update atomics, so
+  it is recorded here rather than slipped in.
+  - **Why the callback and not the decoder.** The decoder runs a ring's depth, about a second, ahead of what is heard,
+    so an EQ kill applied there would arrive a second late. A kill is a gesture timed to the music.
+  - **What stays forbidden is unchanged:** no allocation, no lock, no syscall, no panic, no unbounded loop. The strip is
+    built with the stream, its filter memory preallocated per channel. Its targets are atomics, as the volume is, and dB
+    become linear gains on the control side. The only trigonometry is the filter's coefficients, every 32 frames and
+    only while its knob moves, beside a fade that already takes a cosine per frame.
+  - **Measured in a running player** (`examples/what_speed_costs`, 30 s, whole process). With the isolator always on it
+    cost about 0.5% of a core, five times its throughput figure and enough to break the ~1% budget. So it crossfades out
+    when untouched, since its allpass phase would click if switched, and is not computed at all once faded: **0.63%
+    untouched against 0.80% engaged** (FLAC) and 0.67% against 0.87% (Opus), zero underruns.
 
 ## 14. Prior art worth reading
 

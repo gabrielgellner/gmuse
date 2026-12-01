@@ -64,6 +64,8 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
         Command::Next => Ok(Instruction::Next),
         Command::Speed(pct) => Ok(Instruction::Speed(1.0 + pct / 100.0)),
         Command::Tempo(target) => Ok(Instruction::Tempo(*target)),
+        Command::Eq(band, level) => Ok(Instruction::Eq(*band, level.gain())),
+        Command::Sweep(pct) => Ok(Instruction::Filter(pct / 100.0)),
         Command::Prev => Ok(Instruction::Prev),
         Command::Rescan => Ok(Instruction::Rescan),
         // **Shuffle on is already a reshuffle**: the engine's `set_mode` draws the next
@@ -194,6 +196,19 @@ mod tests {
     fn tempo_reaches_the_engine_as_a_target() {
         assert!(matches!(of("tempo 128"), Ok(Instruction::Tempo(Some(t))) if t == 128.0));
         assert!(matches!(of("tempo off"), Ok(Instruction::Tempo(None))));
+    }
+
+    /// **The strip reaches the engine as linear gains and a knob** — #409: a kill is 0.0, −6
+    /// dB is about a half, and `sweep -40` is −0.4.
+    #[test]
+    fn the_strip_reaches_the_engine_as_numbers_it_can_use() {
+        use crate::audio::Band;
+        assert!(matches!(of("eq low kill"), Ok(Instruction::Eq(Some(Band::Low), g)) if g == 0.0));
+        assert!(
+            matches!(of("eq mid -6"), Ok(Instruction::Eq(Some(Band::Mid), g)) if (g - 0.501).abs() < 0.001)
+        );
+        assert!(matches!(of("eq flat"), Ok(Instruction::Eq(None, g)) if g == 1.0));
+        assert!(matches!(of("sweep -40"), Ok(Instruction::Filter(k)) if (k + 0.4).abs() < 1e-6));
     }
 
     /// **`reshuffle` is shuffle on**, which the engine answers with a seed it has not used

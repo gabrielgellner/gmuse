@@ -3996,6 +3996,18 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 p.set_speed(1.0 + pct / 100.0);
             }
         }
+        // **The channel strip** — #409. Straight to whoever plays: the engine when attached,
+        // the player in this process otherwise. Nothing here to keep.
+        Command::Eq(band, level) => {
+            if let Some(p) = ctx.player {
+                p.set_band(band, level.gain());
+            }
+        }
+        Command::Sweep(pct) => {
+            if let Some(p) = ctx.player {
+                p.set_filter(pct / 100.0);
+            }
+        }
         Command::Tempo(target) => {
             if let Some(p) = ctx.player
                 && !p.set_tempo(target)
@@ -10321,6 +10333,8 @@ mod tests {
         }
         fn seek(&self, _to: crate::audio::SeekTo) {}
         fn set_speed(&self, _speed: f64) {}
+        fn set_band(&self, _band: Option<crate::audio::Band>, _gain: f32) {}
+        fn set_filter(&self, _knob: f32) {}
         fn volume(&self) -> f32 {
             1.0
         }
@@ -10417,6 +10431,8 @@ mod tests {
             }
             fn seek(&self, _to: crate::audio::SeekTo) {}
             fn set_speed(&self, _speed: f64) {}
+            fn set_band(&self, _band: Option<crate::audio::Band>, _gain: f32) {}
+            fn set_filter(&self, _knob: f32) {}
             fn volume(&self) -> f32 {
                 1.0
             }
@@ -20996,6 +21012,8 @@ mod tests {
         fn set_speed(&self, _speed: f64) {
             self.note("speed");
         }
+        fn set_band(&self, _band: Option<crate::audio::Band>, _gain: f32) {}
+        fn set_filter(&self, _knob: f32) {}
         fn volume(&self) -> f32 {
             self.2.lock().expect("noted").unwrap_or(1.0)
         }
@@ -21126,6 +21144,8 @@ mod tests {
         fn set_speed(&self, _speed: f64) {
             self.asked.lock().expect("asked").push("speed");
         }
+        fn set_band(&self, _band: Option<crate::audio::Band>, _gain: f32) {}
+        fn set_filter(&self, _knob: f32) {}
         fn volume(&self) -> f32 {
             1.0
         }

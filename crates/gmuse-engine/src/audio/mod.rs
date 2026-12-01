@@ -379,6 +379,35 @@ pub fn gain_for(position: f32) -> f32 {
 /// software, and inside the varispeed resampler's headroom.
 pub const SPEED_RANGE: std::ops::RangeInclusive<f64> = 0.84..=1.16;
 
+/// **A band of the channel strip's isolator** — #409, `strip`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Band {
+    Low,
+    Mid,
+    High,
+}
+
+impl Band {
+    pub const ALL: [Band; 3] = [Band::Low, Band::Mid, Band::High];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Band::Low => "low",
+            Band::Mid => "mid",
+            Band::High => "high",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "low" | "bass" => Band::Low,
+            "mid" => Band::Mid,
+            "high" | "treble" => Band::High,
+            _ => return None,
+        })
+    }
+}
+
 /// **The speed that brings a track to a target tempo** — #407.
 ///
 /// `target ÷ tempo`, across octaves as DJ sync does: a 64 BPM track to a 128 target plays
@@ -457,6 +486,14 @@ pub struct Shared {
     /// Linear gain, as `f32` bits. Derived from `position` — the callback
     /// reads it because it may not compute a power (DESIGN §3).
     pub volume: AtomicU32,
+    /// **The channel strip's band gains**, linear, as `f32` bits — #409. 1.0 is untouched
+    /// and 0.0 a kill. Linear for the reason `volume` is: the render step reads a number
+    /// rather than computing a power.
+    pub eq_low: AtomicU32,
+    pub eq_mid: AtomicU32,
+    pub eq_high: AtomicU32,
+    /// The strip's filter knob, −1 (low-pass) to +1 (high-pass), as `f32` bits; 0 is none.
+    pub filter: AtomicU32,
     /// Fader position, as `f32` bits. The value the user set, and the one the
     /// UI shows; the gain above is a function of it.
     pub position: AtomicU32,
@@ -641,6 +678,10 @@ impl Shared {
             last_short_frames: AtomicU32::new(0),
             state: AtomicU8::new(State::Stopped as u8),
             volume: AtomicU32::new(1.0f32.to_bits()),
+            eq_low: AtomicU32::new(1.0f32.to_bits()),
+            eq_mid: AtomicU32::new(1.0f32.to_bits()),
+            eq_high: AtomicU32::new(1.0f32.to_bits()),
+            filter: AtomicU32::new(0.0f32.to_bits()),
             position: AtomicU32::new(1.0f32.to_bits()),
             flush_seq: AtomicU64::new(0),
             flush_ack: AtomicU64::new(0),
@@ -993,6 +1034,30 @@ impl PlayerHandle {
     /// by a number it was handed. Applied in the callback rather than the
     /// decoder, so a change is audible immediately instead of after the ~1s
     /// already sitting in the ring.
+    /// **A band of the strip to this gain**, linear: 0.0 kills it, 1.0 leaves it, 2.0 is
+    /// +6 dB — #409. `None` is every band. Read by the render step on its next buffer,
+    /// and glided there, so it neither waits for the ring nor clicks.
+    pub fn set_band(&self, band: Option<Band>, gain: f32) {
+        let gain = gain.clamp(0.0, strip::BAND_MAX).to_bits();
+        let shared = &self.shared;
+        for (which, slot) in [
+            (Band::Low, &shared.eq_low),
+            (Band::Mid, &shared.eq_mid),
+            (Band::High, &shared.eq_high),
+        ] {
+            if band.is_none_or(|b| b == which) {
+                slot.store(gain, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The strip's filter knob: −1 low-pass, 0 none, +1 high-pass — #409.
+    pub fn set_filter(&self, knob: f32) {
+        self.shared
+            .filter
+            .store(knob.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
     pub fn set_volume(&self, position: f32) {
         let position = position.clamp(0.0, MAX_POSITION);
         self.shared

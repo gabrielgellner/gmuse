@@ -265,6 +265,9 @@ pub struct Rt {
     /// step reads or writes it.
     serviced: u64,
     fade: Fade,
+    /// **The channel strip** — #409. Built here, beside the stream, because it allocates its
+    /// filter memory; the render step only runs it.
+    strip: super::strip::Strip,
     /// The stream this renderer belongs to, captured when it was built.
     ///
     /// Held rather than read from `shared` each buffer so that a renderer
@@ -296,6 +299,7 @@ impl Rt {
             consumer,
             channels,
             fade: Fade::new(rate),
+            strip: super::strip::Strip::new(rate, channels),
             shared,
             serviced: 0,
             generation,
@@ -411,6 +415,18 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
         Err(_) => 0,
     };
 
+    // **The strip, on the audio that came out of the ring** — #409. Before the fade and the
+    // volume, as a channel strip comes before the fader. Its targets are plain numbers; the
+    // strip glides to them on state it already owns.
+    let read = |slot: &std::sync::atomic::AtomicU32| f32::from_bits(slot.load(Ordering::Relaxed));
+    let targets = super::strip::Targets {
+        low: read(&rt.shared.eq_low),
+        mid: read(&rt.shared.eq_mid),
+        high: read(&rt.shared.eq_high),
+        filter: read(&rt.shared.filter),
+    };
+    rt.strip.process(&mut out[..got], targets);
+
     let volume = f32::from_bits(rt.shared.volume.load(Ordering::Relaxed));
     // The fade still runs — the gap is entered smoothly either way —
     // but a drain at end-of-track is expected and is not counted.
@@ -503,6 +519,57 @@ mod tests {
     /// callback instant that does not advance — these tests assert on the ring,
     /// the fade and the allocator, none of which read it. The tests that *are*
     /// about the clock build their own.
+    /// **The strip runs on what the render step plays** — #409. A bass tone through the
+    /// render step, flat and with the low band killed: the kill must take it down by tens of
+    /// dB. The instrument is the flat run, measured the same way, which must come out at the
+    /// level that went in, so a render step that went quiet for any other reason would fail
+    /// there rather than pass the kill.
+    #[test]
+    fn the_render_step_runs_the_channel_strip() {
+        use crate::audio::State;
+        use std::sync::atomic::Ordering;
+
+        const CHANNELS: usize = 2;
+        const PERIOD: usize = 480;
+        let level = |kill: bool| -> f32 {
+            let (mut producer, consumer) = crate::audio::ring::new(RATE, CHANNELS);
+            let shared = Arc::new(crate::audio::Shared::new());
+            if kill {
+                shared.eq_low.store(0.0f32.to_bits(), Ordering::Relaxed);
+            }
+            let mut rt = Rt::new(consumer, Arc::clone(&shared), CHANNELS, RATE);
+            shared.state.store(State::Playing as u8, Ordering::Relaxed);
+            let mut out = vec![0.0f32; PERIOD * CHANNELS];
+            let mut tail = Vec::new();
+            // Half a second of 50 Hz, a period at a time; the last tenth is measured.
+            for period in 0..50 {
+                let tone: Vec<f32> = (0..PERIOD)
+                    .flat_map(|n| {
+                        let t = (period * PERIOD + n) as f32 / RATE as f32;
+                        let s = 0.5 * (std::f32::consts::TAU * 50.0 * t).sin();
+                        [s, s]
+                    })
+                    .collect();
+                if let Ok(chunk) = producer.write_chunk_uninit(tone.len()) {
+                    chunk.fill_from_iter(tone.iter().copied());
+                }
+                process(&mut rt, &mut out, TEST_CLOCK);
+                if period >= 45 {
+                    tail.extend_from_slice(&out);
+                }
+            }
+            (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt()
+        };
+        let flat = level(false);
+        assert!(
+            (flat - 0.5 / std::f32::consts::SQRT_2).abs() < 0.02,
+            "the flat strip changed the level to {flat}, so the kill below proves nothing"
+        );
+        let killed = level(true);
+        let db = 20.0 * (killed / flat).log10();
+        assert!(db < -40.0, "the low kill only took 50 Hz down {db:.1} dB");
+    }
+
     /// **A mapping names the first frame of the buffer, not the last** — #212.
     ///
     /// The instant a device reports is when *this* buffer reaches the output,
