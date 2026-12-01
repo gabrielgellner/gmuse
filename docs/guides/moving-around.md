@@ -221,6 +221,11 @@ hears it too. `split` puts the mix in your left ear and the cue in your right, b
 out. `separate` sends the mix to outputs 1–2 and the cue to 3–4 of a four-output interface, and plays as `combined` on a
 device with fewer.
 
+`:record` records the mix, and `:record stop` ends it. A recording is the mix and only the mix: the cue is never in it,
+and neither is anything with its fader down, so you can cue over a laptop's speakers and still record clean. It is a
+32-bit float WAV at the device's rate, in `~/Music/gmuse` (or `--recordings`, `GMUSE_RECORDINGS`), named for the moment
+it started in UTC, `2026-12-01 03.26.14Z.wav`. Quitting finishes it rather than losing it.
+
 **Whether holding works depends on your terminal.** Reporting a key _release_ needs the kitty keyboard protocol — kitty,
 WezTerm, Ghostty and foot have it; macOS Terminal.app does not. Where it is missing the same key latches instead: press
 to start the preview, press again to snap back. The status line says which you got, `[preview]` or `[preview latched]`,

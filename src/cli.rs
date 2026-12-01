@@ -115,6 +115,10 @@ pub struct Cli {
     #[arg(long, env = "GMUSE_CACHE")]
     pub cache: Option<PathBuf>,
 
+    /// Where `:record` writes. Defaults to ~/Music/gmuse.
+    #[arg(long, env = "GMUSE_RECORDINGS")]
+    pub recordings: Option<PathBuf>,
+
     /// TOML config file. Defaults to $XDG_CONFIG_HOME/gmuse/config.toml.
     #[arg(long, env = "GMUSE_CONFIG")]
     pub config: Option<PathBuf>,
@@ -723,6 +727,12 @@ impl Cli {
             // **A setting, not a flag** — #318. `config.toml` speaks for it, and
             // the view hands it on to whichever player it ends up with.
             on_device_gone: Default::default(),
+            // **A directory of their own, beside the library and not in it** — #412. A
+            // recording is something you made, not something acquired, and importing it is a
+            // decision for later rather than a side effect of pressing record.
+            recordings: self.recordings.clone().or_else(|| {
+                std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Music").join("gmuse"))
+            }),
         }
     }
 }

@@ -62,6 +62,7 @@ pub const VERBS: &[&str] = &[
     "only",
     "other-pane",
     "pfl",
+    "record",
     "split",
     "sweep",
     "vsplit",
@@ -253,6 +254,7 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "eq" => eq_spec(rest)?,
         "sweep" => Command::Sweep(sweep_spec(rest)?),
         "pfl" => Command::Pfl(pfl_spec(rest)?),
+        "record" => Command::Record(record_spec(rest)?),
         "vol" => Command::Vol(vol_spec(rest)?),
 
         // Shelf.
@@ -685,6 +687,15 @@ fn eq_spec(rest: &str) -> Result<Command, ParseError> {
 }
 
 /// `sweep -40`, `sweep +25`, `sweep 0`: a percentage of the filter knob — #409.
+/// `record`, `record stop` — #412.
+fn record_spec(rest: &str) -> Result<bool, ParseError> {
+    match rest.trim() {
+        "" | "start" => Ok(true),
+        "stop" => Ok(false),
+        other => Err(ParseError::Bad(other.into(), "record, or record stop")),
+    }
+}
+
 /// `pfl`, `pfl on`, `pfl off` — #412. Bare flips it.
 fn pfl_spec(rest: &str) -> Result<Option<bool>, ParseError> {
     match rest.trim() {
@@ -1112,6 +1123,8 @@ pub fn format(cmd: &Command) -> String {
         Command::Eq(Some(b), EqLevel::Db(db)) => format!("eq {} {db}", b.label()),
         Command::Sweep(p) if *p > 0.0 => format!("sweep +{p}"),
         Command::Sweep(p) => format!("sweep {p}"),
+        Command::Record(true) => "record".into(),
+        Command::Record(false) => "record stop".into(),
         Command::Pfl(None) => "pfl".into(),
         Command::Pfl(Some(true)) => "pfl on".into(),
         Command::Pfl(Some(false)) => "pfl off".into(),
@@ -1321,6 +1334,8 @@ mod tests {
             ("sweep -40", Command::Sweep(-40.0)),
             ("sweep +25%", Command::Sweep(25.0)),
             ("sweep off", Command::Sweep(0.0)),
+            ("record", Command::Record(true)),
+            ("record stop", Command::Record(false)),
             ("pfl", Command::Pfl(None)),
             ("pfl on", Command::Pfl(Some(true))),
             ("pfl off", Command::Pfl(Some(false))),
@@ -1355,6 +1370,7 @@ mod tests {
             "sweep 150",
             "sweep wide",
             "pfl maybe",
+            "record /tmp/x.wav",
             "set routing=quad",
             "set cue_mix=101",
             "eq",

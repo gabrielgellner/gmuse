@@ -15,6 +15,7 @@ mod decode;
 pub mod device;
 pub mod mix;
 pub mod null;
+pub mod record;
 pub mod resample;
 mod ring;
 pub mod route;
@@ -38,6 +39,9 @@ pub struct PlayerConfig {
     pub volume: f32,
     /// What to do when the output we were playing on leaves — #318.
     pub on_device_gone: OnDeviceGone,
+    /// **Where `record` writes**, a directory — #412. `None` refuses to record rather than
+    /// guess somewhere to put an hour of audio.
+    pub recordings: Option<std::path::PathBuf>,
 }
 
 /// **What to do when the output we were playing on leaves** — #318.
@@ -384,6 +388,8 @@ pub enum PlayerEvent {
     /// `paused` says whether this pause was ours: `false` under
     /// [`OnDeviceGone::Continue`], or when nothing was playing to pause.
     DeviceGone { left: String, paused: bool },
+    /// **What the recorder did** — #412: started, stopped with how much, or failed.
+    Recorder(record::Recorder),
 }
 
 /// Decibels spanned by the fader, from silence to unity.
@@ -563,6 +569,14 @@ pub struct Shared {
     pub cue_mix: AtomicU32,
     /// A [`Routing`], as `u8`.
     pub routing: AtomicU8,
+    /// **The recorder's tap is open** — #412. Set by the writer once its file exists, cleared
+    /// to stop; the render step copies the program bus only while it is up.
+    pub recording: AtomicBool,
+    /// What the render step last saw `recording` as, so the writer knows when the last
+    /// buffer it may be owed has been taken.
+    pub record_heard: AtomicBool,
+    /// Frames the tap could not fit in its ring this recording.
+    pub record_dropped: AtomicU64,
     /// **How many outputs the device has**, written by the renderer that opens it, so a view
     /// can say when a routing needs more than there are.
     pub device_channels: AtomicU32,
@@ -755,6 +769,9 @@ impl Shared {
             pfl: AtomicBool::new(false),
             cue_mix: AtomicU32::new(0.5f32.to_bits()),
             routing: AtomicU8::new(Routing::Combined as u8),
+            recording: AtomicBool::new(false),
+            record_heard: AtomicBool::new(false),
+            record_dropped: AtomicU64::new(0),
             device_channels: AtomicU32::new(BUS_CHANNELS as u32),
             flush_seq: AtomicU64::new(0),
             flush_ack: AtomicU64::new(0),
@@ -813,6 +830,10 @@ pub struct PlayerHandle {
     /// Kept alive: dropping it stops rendering.
     _sink: Sink,
     decoder: Option<std::thread::JoinHandle<()>>,
+    /// **The recorder's writer** — #412. `None` once dropped, which is what ends it.
+    record: Option<Sender<record::RecordCmd>>,
+    recorder: Option<std::thread::JoinHandle<()>>,
+    recordings: Option<std::path::PathBuf>,
 }
 
 impl PlayerHandle {
@@ -837,7 +858,14 @@ impl PlayerHandle {
             .volume
             .store(gain_for(position).to_bits(), Ordering::Relaxed);
 
-        let stream = device::build_stream(&device, config, consumer, Arc::clone(&shared))?;
+        let (tap, taken) = record::ring(device_rate);
+        let stream = device::build_stream(
+            &device,
+            config,
+            consumer,
+            record::Tap::new(tap),
+            Arc::clone(&shared),
+        )?;
         cpal::traits::StreamTrait::play(&stream)?;
         let sink = Sink::Device(stream);
 
@@ -846,6 +874,8 @@ impl PlayerHandle {
         let (cmd_tx, cmd_rx) = bounded::<PlayerCmd>(64);
         let (evt_tx, evt_rx) = bounded::<PlayerEvent>(64);
 
+        let (record, recorder) =
+            Self::recorder(taken, Arc::clone(&shared), device_rate, evt_tx.clone());
         let dec_shared = Arc::clone(&shared);
         let decoder = std::thread::Builder::new()
             .name("gmuse-decode".into())
@@ -870,6 +900,9 @@ impl PlayerHandle {
             device_rate,
             _sink: sink,
             decoder: Some(decoder),
+            record: Some(record),
+            recorder: Some(recorder),
+            recordings: cfg.recordings,
         })
     }
 
@@ -902,11 +935,14 @@ impl PlayerHandle {
             .volume
             .store(gain_for(position).to_bits(), Ordering::Relaxed);
 
-        let rt = device::Rt::new(consumer, Arc::clone(&shared), CHANNELS, RATE);
+        let (tap, taken) = record::ring(RATE);
+        let rt = device::Rt::new(consumer, Arc::clone(&shared), CHANNELS, RATE)
+            .tapped(record::Tap::new(tap));
         let sink = Sink::Null(null::Sink::start(rt, CHANNELS, RATE, PERIOD, pace));
 
         let (cmd_tx, cmd_rx) = bounded::<PlayerCmd>(64);
         let (evt_tx, evt_rx) = bounded::<PlayerEvent>(64);
+        let (record, recorder) = Self::recorder(taken, Arc::clone(&shared), RATE, evt_tx.clone());
         let dec_shared = Arc::clone(&shared);
         let decoder = std::thread::Builder::new()
             .name("gmuse-decode".into())
@@ -932,7 +968,46 @@ impl PlayerHandle {
             device_rate: RATE,
             _sink: sink,
             decoder: Some(decoder),
+            record: Some(record),
+            recorder: Some(recorder),
+            recordings: cfg.recordings,
         })
+    }
+
+    /// The recorder's writer thread, beside the decoder — #412.
+    fn recorder(
+        taken: rtrb::Consumer<f32>,
+        shared: Arc<Shared>,
+        rate: u32,
+        events: Sender<PlayerEvent>,
+    ) -> (Sender<record::RecordCmd>, std::thread::JoinHandle<()>) {
+        let (tx, rx) = bounded::<record::RecordCmd>(8);
+        let writer = std::thread::Builder::new()
+            .name("gmuse-record".into())
+            .spawn(move || record::run(rx, taken, shared, rate, events))
+            .expect("failed to spawn recorder thread");
+        (tx, writer)
+    }
+
+    /// **Record the program bus**, into a new file in the recordings directory named for
+    /// when it started — #412. What happened comes back as [`PlayerEvent::Recorder`]:
+    /// already recording is nothing, and no directory is a failure said, not a guess.
+    pub fn record(&self) {
+        if let Some(tx) = &self.record {
+            let _ = tx.try_send(record::RecordCmd::Start(self.recordings.clone()));
+        }
+    }
+
+    /// Stop recording, keeping everything taken so far.
+    pub fn stop_recording(&self) {
+        if let Some(tx) = &self.record {
+            let _ = tx.try_send(record::RecordCmd::Stop);
+        }
+    }
+
+    /// Whether the tap is open.
+    pub fn recording(&self) -> bool {
+        self.shared.recording.load(Ordering::Relaxed)
     }
 
     /// Non-blocking send. A full queue means the decoder is wedged; dropping
@@ -1200,6 +1275,11 @@ impl Drop for PlayerHandle {
         if let Some(handle) = self.decoder.take() {
             let _ = handle.join();
         }
+        // Disconnecting the recorder finishes a recording still going, so quitting keeps it.
+        drop(self.record.take());
+        if let Some(handle) = self.recorder.take() {
+            let _ = handle.join();
+        }
     }
 }
 /// **Cue means two things and the state picks** — #229, D-14.
@@ -1435,6 +1515,7 @@ pub(crate) mod tests {
                 resample: resample::Quality::Fast,
                 volume: 1.0,
                 on_device_gone: Default::default(),
+                recordings: None,
             },
             null::Pace::RealTime,
         )
@@ -1484,6 +1565,7 @@ pub(crate) mod tests {
                 resample: resample::Quality::Fast,
                 volume: 1.0,
                 on_device_gone: Default::default(),
+                recordings: None,
             },
             null::Pace::Fast,
         )
@@ -1504,6 +1586,96 @@ pub(crate) mod tests {
             "nothing was rendered, so the position never moved"
         );
         assert_eq!(player.state(), State::Playing);
+    }
+
+    /// **A recording is the program bus and nothing else** — #412, `decks.md` §2's rule. A
+    /// sine through a real-time headless player, recorded twice: with the fader up the file
+    /// holds it, and with the fader down and the channel on the cue the file is silence of
+    /// the same kind of length. The instrument is the first recording, made the same way.
+    #[test]
+    fn a_recording_hears_the_program_and_not_the_cue() {
+        let dir = std::env::temp_dir().join(format!("gmuse-recording-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 4);
+
+        let take = |fader: f32, pfl: bool| -> (record::Recorder, Vec<f32>) {
+            let player = PlayerHandle::headless(
+                PlayerConfig {
+                    volume: fader,
+                    recordings: Some(dir.join(format!("takes-{fader}-{pfl}"))),
+                    ..Default::default()
+                },
+                null::Pace::RealTime,
+            )
+            .unwrap();
+            player.set_pfl(pfl);
+            player.load(TrackSource {
+                path: track.clone(),
+                gain: 1.0,
+                speed: None,
+            });
+            player.play();
+            player.record();
+            std::thread::sleep(Duration::from_millis(600));
+            player.stop_recording();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let news = loop {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the recorder never said it stopped"
+                );
+                match player.events().recv_timeout(Duration::from_millis(100)) {
+                    Ok(PlayerEvent::NeedNext) => player.set_next(None),
+                    Ok(PlayerEvent::Recorder(n @ record::Recorder::Stopped { .. })) => break n,
+                    Ok(PlayerEvent::Recorder(record::Recorder::Failed(why))) => panic!("{why}"),
+                    _ => {}
+                }
+            };
+            let record::Recorder::Stopped { path, .. } = &news else {
+                unreachable!()
+            };
+            let bytes = std::fs::read(path).unwrap();
+            let samples = bytes[94..]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect();
+            (news, samples)
+        };
+
+        let (news, up) = take(1.0, false);
+        let record::Recorder::Stopped {
+            frames, dropped, ..
+        } = news
+        else {
+            unreachable!()
+        };
+        assert_eq!(dropped, 0, "the writer fell behind");
+        assert_eq!(
+            up.len() as u64,
+            frames * 2,
+            "the header and the data disagree"
+        );
+        assert!(frames > 48_000 / 4, "only {frames} frames in 600 ms");
+        let loudest = up.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(
+            loudest > 0.2,
+            "the instrument: the fader up recorded {loudest}"
+        );
+
+        let (news, down) = take(0.0, true);
+        let record::Recorder::Stopped { frames, .. } = news else {
+            unreachable!()
+        };
+        assert!(frames > 48_000 / 4, "only {frames} frames in 600 ms");
+        let loudest = down.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert_eq!(
+            loudest, 0.0,
+            "the cue, or a faded-out channel, reached the recording"
+        );
     }
 
     /// **The headless player says it has two outputs** — #412, which is what tells a view
@@ -1529,6 +1701,7 @@ pub(crate) mod tests {
                 resample: resample::Quality::Balanced,
                 volume: 1.0,
                 on_device_gone: Default::default(),
+                recordings: None,
             },
             null::Pace::Fast,
         )

@@ -383,14 +383,15 @@ Verify playback against `ffprobe` durations and require an underrun count of zer
 
 Options are parsed with clap (derive), and each also reads an env var as a fallback:
 
-| Flag             | Env              | Effect                                                         |
-| ---------------- | ---------------- | -------------------------------------------------------------- |
-| `-d, --device`   | `GMUSE_DEVICE`   | Output device, matched by substring on the id                  |
-| `-r, --rate`     | `GMUSE_RATE`     | Force the device sample rate (to measure SRC cost)             |
-| `-q, --resample` | `GMUSE_RESAMPLE` | `fast`, `balanced`, or `high`                                  |
-| `-v, --volume`   | —                | Initial fader position, 1.0 is unity (see §13)                 |
-| `--no-attach`    | `GMUSE_ATTACH=0` | Keep playback in this process; attaching is the default (#233) |
-| `--no-lock`      | —                | Start even if another gmuse holds the lock                     |
+| Flag             | Env                | Effect                                                         |
+| ---------------- | ------------------ | -------------------------------------------------------------- |
+| `-d, --device`   | `GMUSE_DEVICE`     | Output device, matched by substring on the id                  |
+| `-r, --rate`     | `GMUSE_RATE`       | Force the device sample rate (to measure SRC cost)             |
+| `-q, --resample` | `GMUSE_RESAMPLE`   | `fast`, `balanced`, or `high`                                  |
+| `--recordings`   | `GMUSE_RECORDINGS` | Where `:record` writes; `~/Music/gmuse` by default (#412)      |
+| `-v, --volume`   | —                  | Initial fader position, 1.0 is unity (see §13)                 |
+| `--no-attach`    | `GMUSE_ATTACH=0`   | Keep playback in this process; attaching is the default (#233) |
+| `--no-lock`      | —                  | Start even if another gmuse holds the lock                     |
 
 **This table is the env-var-backed options, not the CLI.** The subcommands are `shelf` (18 library operations),
 `engine`, `ctl`, `events` and `media-keys`, and `gmuse --help` is the authority on all of them — #247 is where the docs

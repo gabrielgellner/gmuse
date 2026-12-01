@@ -77,6 +77,10 @@ stays out until somebody needs it. The 4-out case covers the author's setup.
 - **A routing the device cannot carry is kept, not refused**, and plays combined until a device with enough outputs is
   there, so `separate` in the config waits for the interface to be plugged in. The view says so when it can count the
   outputs.
+- **The recorder taps the program bus after the faders and before the routing**, into a ring a writer thread drains to a
+  32-bit float WAV at the device's rate, which becomes RF64 past 4 GB (about three hours). It is named for its start in
+  UTC and goes in a recordings directory beside the library rather than into it: importing a mix is a decision, not a
+  side effect of pressing record. A full ring drops frames and counts them, and the count is said when it stops.
 - **The cue mix only blends while something is cued.** With nothing on the cue the program plays at full whatever the
   knob says, so a mix left at "all cue" cannot silence a laptop.
 

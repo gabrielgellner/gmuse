@@ -284,6 +284,9 @@ pub struct Rt {
     /// The cue bus, the same size, written only while something is cued — #412.
     cue: Vec<f32>,
     mixer: super::mix::Mixer,
+    /// **The recorder's tap on the program bus** — #412. `None` for a renderer built without
+    /// one, which the tests that are not about recording are.
+    tap: Option<super::record::Tap>,
     /// The last flush the render step has serviced. Not an atomic: only this
     /// step reads or writes it.
     serviced: u64,
@@ -328,12 +331,19 @@ impl Rt {
             bus: vec![0.0; BUS_FRAMES * BUS],
             cue: vec![0.0; BUS_FRAMES * BUS],
             mixer: super::mix::Mixer::new(rate),
+            tap: None,
             fade: Fade::new(rate),
             strip: super::strip::Strip::new(rate, BUS),
             shared,
             serviced: 0,
             generation,
         }
+    }
+
+    /// With the recorder's tap on its program bus — #412.
+    pub(super) fn tapped(mut self, tap: super::record::Tap) -> Rt {
+        self.tap = Some(tap);
+        self
     }
 
     /// Which stream this renderer is rendering.
@@ -394,6 +404,8 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
         cue_mix: f32::from_bits(rt.shared.cue_mix.load(Ordering::Relaxed)),
         routing: super::Routing::from_u8(rt.shared.routing.load(Ordering::Relaxed)),
     };
+    // **Whether this callback records**, read once so a buffer is all in or all out (#412).
+    let recording = rt.shared.recording.load(Ordering::Acquire);
     // Taken and put back, so `render` can borrow the rest of `rt`. Neither move allocates.
     let mut bus = std::mem::take(&mut rt.bus);
     let mut cue = std::mem::take(&mut rt.cue);
@@ -403,6 +415,10 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
         let (channel, cued) = (&mut bus[..n * BUS], &mut cue[..n * BUS]);
         render(rt, channel, clock.later(done, rt.rate));
         let listening = rt.mixer.channel(channel, cued, want);
+        // **The program bus, after the faders and before the routing**: the cue is never in it.
+        if recording && let Some(tap) = rt.tap.as_mut() {
+            tap.take(channel, &rt.shared);
+        }
         let to = &mut out[done * device..(done + n) * device];
         rt.mixer
             .route(channel, listening.then_some(&cued[..]), to, device, want);
@@ -412,6 +428,9 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
     out[frames * device..].fill(0.0);
     rt.bus = bus;
     rt.cue = cue;
+    // Said after the last frame this callback took, so a writer that sees `false` here has
+    // been handed everything it was owed.
+    rt.shared.record_heard.store(recording, Ordering::Release);
 }
 
 /// Render one stretch of the bus: [`BUS`] channels, interleaved.
@@ -518,6 +537,7 @@ pub(super) fn build_stream(
     device: &cpal::Device,
     config: StreamConfig,
     consumer: rtrb::Consumer<f32>,
+    tap: super::record::Tap,
     shared: Arc<Shared>,
 ) -> Result<cpal::Stream, AudioError> {
     let err_shared = Arc::clone(&shared);
@@ -526,7 +546,8 @@ pub(super) fn build_stream(
         shared,
         config.channels as usize,
         config.sample_rate,
-    );
+    )
+    .tapped(tap);
 
     let stream = device.build_output_stream(
         config,

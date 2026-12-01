@@ -76,6 +76,8 @@ pub enum Instruction {
     Routing(crate::audio::Routing),
     /// **The cue mix**, 0.0 all program to 1.0 all cue — #412. A setting.
     CueMix(f32),
+    /// **Record the program bus**, or stop — #412. Where it goes is the engine's to know.
+    Record(bool),
     /// Skip forward, which the engine answers from the queue it owns.
     Next,
     /// **And backward, which is the pool's previous.** Not the inverse of `Next`:

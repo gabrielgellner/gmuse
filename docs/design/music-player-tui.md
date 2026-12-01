@@ -6897,3 +6897,6 @@ Read these for the audio plumbing. None of them implement cmus's library model �
   - **Measured in a running player** (`examples/what_speed_costs`, 30 s, at machine loads of 5 to 15): before the mixer
     0.57–0.80% of a core, after it 0.47–0.63% untouched and 0.50–0.67% with pre-listen on and the fader down. No
     difference above the noise, and zero underruns.
+  - **The recorder's tap is in the callback too**: two slice copies into a ring while recording is on, with a full ring
+    dropping and counting rather than waiting. The file is written by a thread of its own. Recording costs about 0.1% of
+    a core on top of playback (1.00–1.07% without, 1.10–1.17% with, the same session).
