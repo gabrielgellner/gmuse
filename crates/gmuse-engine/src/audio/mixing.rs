@@ -70,6 +70,9 @@ pub struct Deck {
     /// **Kept on the other deck's beat** — #444; `rate` is then the speed sync has it at.
     #[serde(default)]
     pub sync: bool,
+    /// **Waiting for the other deck's beat to start** — #445.
+    #[serde(default)]
+    pub armed: bool,
 }
 
 /// **How far a deck may stray from where it should be** before that is news.
@@ -137,6 +140,7 @@ mod tests {
             pfl: false,
             grid: None,
             sync: false,
+            armed: false,
         };
         Mixing {
             speed: 1.0,

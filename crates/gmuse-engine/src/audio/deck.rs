@@ -167,6 +167,9 @@ pub struct DeckShared {
     pub sync: AtomicBool,
     /// **The speed sync has it at**, without the nudge: the render step's, while synced.
     pub synced_rate: AtomicU64,
+    /// **Waiting for the other deck's beat to start** (#445). The handle sets it; the render
+    /// step clears it and sets `playing` on the frame the beat falls on.
+    pub armed: AtomicBool,
 }
 
 impl DeckShared {
@@ -186,6 +189,7 @@ impl DeckShared {
             loaded: AtomicU64::new(0),
             sync: AtomicBool::new(false),
             synced_rate: AtomicU64::new(1.0f64.to_bits()),
+            armed: AtomicBool::new(false),
         }
     }
 
@@ -423,6 +427,7 @@ impl Decks {
             let slot = &mut self.decks[deck.index()];
             // A new track arrives paused, at its start, with no cue.
             to.playing.store(false, Ordering::Relaxed);
+            to.armed.store(false, Ordering::Relaxed);
             to.cue.store(0.0f64.to_bits(), Ordering::Relaxed);
             to.frames.store(buffer.frames() as u64, Ordering::Relaxed);
             to.source_rate.store(buffer.rate, Ordering::Relaxed);
@@ -459,11 +464,30 @@ impl Decks {
         // **Both decks' speeds before either moves**, so a synced deck is compared with
         // where the other was at the start of this stretch, as it is itself.
         let plans: [Plan; DECKS] = std::array::from_fn(|i| self.plan(i, shared));
+        // **And which waiting decks start in it, and where** (#445) — from where the other
+        // deck is before it moves, as the plans are.
+        let starts: [Option<usize>; DECKS] =
+            std::array::from_fn(|i| self.start_at(i, shared, &plans, device_rate, n / BUS));
         let scratch = &mut self.scratch[..n];
         for (i, deck) in self.decks.iter_mut().enumerate() {
             let fader = f32::from_bits(shared[i].fader.load(Ordering::Relaxed));
             let pfl = shared[i].pfl.load(Ordering::Relaxed);
-            match render(deck, &shared[i], device_rate, scratch, plans[i]) {
+            let from = match starts[i] {
+                Some(at) => {
+                    shared[i].armed.store(false, Ordering::Relaxed);
+                    shared[i].playing.store(true, Ordering::Relaxed);
+                    scratch[..at * BUS].fill(0.0);
+                    at * BUS
+                }
+                None => 0,
+            };
+            match render(
+                deck,
+                &shared[i],
+                device_rate,
+                &mut scratch[from..],
+                plans[i],
+            ) {
                 Sound::Silent => mixer.deck_at_rest(i, fader, pfl),
                 // Out of silence, the gains start where they are asked to be, so a fader
                 // pulled down as play is pressed is down from the first frame.
@@ -502,6 +526,51 @@ impl Decks {
                 own
             }
         }
+    }
+
+    /// **Where in this stretch a waiting deck starts** (#445), in frames, or `None` to go on
+    /// waiting. On the frame the other deck's next beat falls on; at once if there is no
+    /// longer a beat to wait for — sync gone, the other deck stopped, a grid missing — since
+    /// what was asked for was a start.
+    fn start_at(
+        &self,
+        i: usize,
+        shared: &[DeckShared; DECKS],
+        plans: &[Plan; DECKS],
+        device_rate: u32,
+        frames: usize,
+    ) -> Option<usize> {
+        if !shared[i].armed.load(Ordering::Relaxed) {
+            return None;
+        }
+        let j = 1 - i;
+        let other = &self.decks[j];
+        let beat_of = || {
+            let theirs = other.buffer.as_ref()?;
+            let grid = theirs.grid?;
+            self.decks[i].buffer.as_ref()?.grid?;
+            let source = f64::from(theirs.rate);
+            let step = plans[j].rate.max(0.0) * source / f64::from(device_rate.max(1));
+            let now = grid.beats_at(other.playhead / source);
+            let then = grid.beats_at((other.playhead + step * frames as f64) / source);
+            Some((now, then))
+        };
+        let waiting =
+            shared[i].sync.load(Ordering::Relaxed) && shared[j].playing.load(Ordering::Relaxed);
+        let (now, then) = match beat_of() {
+            Some(span) if waiting => span,
+            _ => return Some(0),
+        };
+        let next = now.ceil();
+        if next >= then {
+            return None;
+        }
+        // **The first frame at or after the beat**: a beat that falls exactly on a frame is
+        // that frame, and arithmetic that puts it a hair before must not make it the last.
+        let at = ((next - now) / (then - now) * frames as f64 - 1e-6)
+            .ceil()
+            .max(0.0) as usize;
+        Some(at.min(frames - 1))
     }
 
     /// Deck `i` kept with the other, or `None` if it cannot be: either deck empty or
@@ -1142,6 +1211,63 @@ mod tests {
         run(&mut rt, 2, 4);
         let rate = (shared.decks[1].playhead() - from) / (4 * PERIOD) as f64;
         assert_eq!(rate, 1.0, "off sync, deck b is back at its own speed");
+    }
+
+    /// **A waiting deck starts on the frame the other's beat falls on** — #445. Deck a at
+    /// 120 plays from its top with its first beat 0.3 s in: frame 14,400 at 48 kHz, worked
+    /// out here. Deck b, synced with its own first beat on its first frame, is armed at the
+    /// same moment. Through period 28 (frame 14,336) it must still be waiting, and once it
+    /// has started its playhead must say it began at frame 14,400 — it has moved exactly as
+    /// many frames as have passed since then.
+    #[test]
+    fn a_waiting_deck_starts_on_the_others_beat() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, measured(120.0, 0.3, 4, 1));
+        put(&mut handoff, DeckId::B, measured(120.0, 0.0, 4, 2));
+        run(&mut rt, 2, 1);
+        let (a, b) = (&shared.decks[0], &shared.decks[1]);
+        b.sync.store(true, Ordering::Relaxed);
+        a.playing.store(true, Ordering::Relaxed);
+        b.armed.store(true, Ordering::Relaxed);
+        let beat = (0.3 * f64::from(DEVICE)) as usize;
+        run(&mut rt, 2, beat / PERIOD);
+        assert!(
+            b.armed.load(Ordering::Relaxed) && !b.playing.load(Ordering::Relaxed),
+            "deck b started before the beat"
+        );
+        assert_eq!(b.playhead(), 0.0);
+        run(&mut rt, 2, 4);
+        assert!(b.playing.load(Ordering::Relaxed), "deck b never started");
+        assert!(!b.armed.load(Ordering::Relaxed));
+        let elapsed = (beat / PERIOD + 4) * PERIOD;
+        let began = elapsed as f64 - b.playhead();
+        assert!(
+            (began - beat as f64).abs() < 1e-6,
+            "deck b began at frame {began}, not {beat}"
+        );
+    }
+
+    /// **A deck waiting on a stopped deck starts at once** — #445: what was asked for was a
+    /// start, and there is no longer a beat to wait for.
+    #[test]
+    fn a_wait_with_nothing_to_wait_for_starts_at_once() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, measured(120.0, 0.3, 4, 1));
+        put(&mut handoff, DeckId::B, measured(120.0, 0.0, 4, 2));
+        run(&mut rt, 2, 1);
+        let b = &shared.decks[1];
+        b.sync.store(true, Ordering::Relaxed);
+        b.armed.store(true, Ordering::Relaxed);
+        run(&mut rt, 2, 1);
+        assert!(
+            b.playing.load(Ordering::Relaxed),
+            "it is waiting on a stopped deck"
+        );
+        assert_eq!(
+            b.playhead(),
+            PERIOD as f64,
+            "it did not start at the stretch's top"
+        );
     }
 
     /// The interpolator is the file on a whole frame.

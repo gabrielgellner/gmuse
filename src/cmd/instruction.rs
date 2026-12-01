@@ -102,6 +102,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                     DeckVerb::Fader(VolSpec::Relative(d)) => DeckOp::Fader(Fader::By(*d)),
                     DeckVerb::Pfl(to) => DeckOp::Pfl(switch(*to)),
                     DeckVerb::Sync(to) => DeckOp::Sync(switch(*to)),
+                    DeckVerb::Jump(beats) => DeckOp::Jump(*beats),
                 },
             ))
         }
@@ -303,6 +304,7 @@ mod tests {
             (DeckId::A, DeckOp::Pfl(Switch::Off))
         );
         assert_eq!(deck("deck b sync"), (DeckId::B, DeckOp::Sync(Switch::Flip)));
+        assert_eq!(deck("deck b jump -8"), (DeckId::B, DeckOp::Jump(-8.0)));
         assert_eq!(
             deck("deck a sync on"),
             (DeckId::A, DeckOp::Sync(Switch::On))

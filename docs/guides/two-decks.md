@@ -79,7 +79,11 @@ from where it is rather than jumping. `:deck b speed +1.5` sets it outright.
 **Sync** sets a deck's speed so its tempo is the other deck's — at half or double where that is the one in reach, so a
 70 can follow a 140 — and, while both play, keeps its beats on the other's. A small slip is pulled in by a nudge of the
 speed too small to hear; a large one, which is what starting a synced deck or syncing mid-track finds, is a jump to the
-beat. So the way to bring a track in is: sync it, cue it, and start it; it lands on the beat.
+beat.
+
+**A synced deck started while the other plays waits for the other's next beat**, and starts on it to the sample. So the
+way to bring a track in is: set its cue on a beat, sync it, and press play; it comes in on the beat. Pressing `x` again
+while it waits — or pausing, or cue — cancels the start rather than starting it.
 
 It needs both tracks' **beat grids**, which `gmuse-tools beats` measures and `gmuse shelf apply` records — a track
 without one is refused, and the status line says which. It is also refused where the tempos are too far apart for the
@@ -92,6 +96,17 @@ pitch fader at half, as is or double. Some rules it keeps:
 
 Sync is also a field in each deck's strip in the mixer, and `:deck b sync`, `:deck b sync on` and `:deck b sync off` on
 the line.
+
+## Jumping by beats
+
+    <leader>a z      deck a a bar back
+    <leader>a v      deck a a bar on
+    <leader>b z      the same, for deck b
+    <leader>b v
+
+A **beatjump** moves the playhead by whole beats of the track's grid — four is a bar — so a synced deck is still on the
+beat after it. `:deck a jump -8` and `:deck a jump +16` take any number, a fraction included. It needs the track's beat
+grid, as sync does.
 
 ## Fading over
 

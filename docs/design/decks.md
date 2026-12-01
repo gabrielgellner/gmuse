@@ -204,6 +204,17 @@ Every step is bounded, allocation-free and lock-free (I2). The buffers are read,
   track with no grid on either deck ends it, said by the deck's `sync` going false.
 - Not yet: quantized start (`Armed`) and beatjump (#445), and beats on screen.
 
+### What step 6c built (#445)
+
+- **`Armed` is a synced start.** There is no quantize setting: a synced deck played while the other plays is armed
+  (D-9), and the render step starts it on the first frame at or after the other deck's next beat — worked out before
+  either deck moves, from where the other is and the speed it will move at this stretch. With no beat to wait for any
+  more (sync gone, the other deck stopped) it starts at once, since a start is what was asked for. Toggle, pause and cue
+  cancel it; a load clears it.
+- **Beatjump is a seek by whole beats** of the deck's own grid (`deck a jump -8`), so a synced deck keeps its phase, and
+  is refused without a grid. `<leader>a z` and `v` jump a bar, the transport row's own back and on (D-18); the count
+  prefix D-18 describes is not built.
+
 ## 7. Loading a deck
 
 `deck.load { deck, recording }` names a **recording** (I17); the librarian resolves which file on this device, as it
