@@ -215,6 +215,12 @@ Every step is bounded, allocation-free and lock-free (I2). The buffers are read,
   is refused without a grid. `<leader>a z` and `v` jump a bar, the transport row's own back and on (D-18); the count
   prefix D-18 describes is not built.
 
+### What step 6d built (#450)
+
+- **A beat line on each deck's strip**: the tempo heard (grid × speed), which beat of the bar, the bar, and `sync`. Not
+  ticks on the waveform: it is the whole track, a column is twenty beats, and a tick per beat would be a grey bar. Two
+  counters stepping together is what sync working looks like.
+
 ## 7. Loading a deck
 
 `deck.load { deck, recording }` names a **recording** (I17); the librarian resolves which file on this device, as it
