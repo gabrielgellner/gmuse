@@ -2516,6 +2516,81 @@ fn the_engine_plays_a_track_and_says_so() {
     );
 }
 
+/// **`deck.load` names a recording, and the deck says when it has it** — #416.
+///
+/// Through a running engine: the socket handler resolves the copy this device holds, the
+/// loader decodes it, and the `engine` topic says `loaded` once the render step has the
+/// buffer. Then a line plays the deck, and a second load while it plays is refused — on the
+/// call's answer and as news — until it is forced. The instrument for the refusal is the
+/// first load: the same call, with the deck idle, was accepted.
+#[test]
+fn a_deck_loads_a_recording_and_refuses_to_replace_one_playing() {
+    let (engine, recording) = start_with_a_track("deck");
+    let client = Client::connect(&engine.socket, "test", "0").expect("connect");
+    client
+        .subscribe(&[gmuse_proto::Topic::Engine])
+        .expect("subscribe");
+    let load = |force: bool| {
+        client.call(
+            "deck.load",
+            Some(serde_json::json!({ "deck": "b", "recording": recording, "force": force })),
+        )
+    };
+    let news = |key: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let Ok(event) = client.next_event(Duration::from_millis(200)) else {
+                continue;
+            };
+            if event.topic == gmuse_proto::Topic::Engine && event.body["deck"] == "b" {
+                if event.body.get(key).is_some() {
+                    return event.body;
+                }
+                assert!(event.body.get("failed").is_none(), "{}", event.body);
+            }
+        }
+        panic!("deck b never said {key}");
+    };
+
+    load(false).expect("an idle deck takes a load");
+    let loaded = news("loaded");
+    assert!(
+        loaded["duration"].as_f64().is_some_and(|d| d > 0.0),
+        "{loaded}"
+    );
+
+    client
+        .call(
+            "cmd.exec_line",
+            Some(serde_json::json!({ "line": "deck b play" })),
+        )
+        .expect("deck b play is accepted");
+    // The line is applied on the control thread's next tick; a refusal asked before then
+    // would be asked of an idle deck.
+    std::thread::sleep(Duration::from_millis(300));
+
+    let refused = load(false).expect_err("a load replaced a playing deck");
+    assert!(refused.to_string().contains("playing"), "{refused}");
+    let said = news("refused");
+    assert!(
+        said["refused"]
+            .as_str()
+            .is_some_and(|s| s.contains("force")),
+        "{said}"
+    );
+
+    load(true).expect("a forced load is taken");
+    news("loaded");
+
+    let wrong = client
+        .call(
+            "deck.load",
+            Some(serde_json::json!({ "deck": "c", "recording": recording })),
+        )
+        .expect_err("a third deck");
+    assert!(wrong.to_string().contains("a or b"), "{wrong}");
+}
+
 /// **No steady position stream** — §7.8. Events come on discontinuity only; a
 /// client extrapolates between them from `pos_frames` and `at_ns`.
 #[test]

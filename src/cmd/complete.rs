@@ -442,7 +442,8 @@ mod tests {
         let c = complete("in ", &world()).unwrap();
         assert_eq!(c.options, ["tree", "tracks"]);
 
-        let c = complete("in tree d", &world()).unwrap();
+        // `do`, because `d` also starts `deck` now (#416).
+        let c = complete("in tree do", &world()).unwrap();
         assert_eq!(c.line, "in tree down ");
     }
 

@@ -4551,6 +4551,57 @@ fn run_engine(
                     Ok(serde_json::json!({ "accepted": true }))
                 }
 
+                // **Which copy, resolved here** — #416. The same question the librarian's
+                // programme asks for the player (`library.open` on this device), and this is the
+                // one place that holds the library; the control thread gets a path it can hand
+                // to the loader and never derives one.
+                Call::DeckLoad {
+                    deck,
+                    recording,
+                    force,
+                } => {
+                    let Some(deck) = gmuse::audio::deck::DeckId::parse(&deck) else {
+                        return Err(RpcError::invalid_params(
+                            "deck",
+                            format!("{deck:?} is not a deck; a or b"),
+                        ));
+                    };
+                    let Ok(uuid) = recording.parse::<uuid::Uuid>() else {
+                        return Err(RpcError::invalid_params(
+                            "recording",
+                            format!("{recording:?} is not a recording id"),
+                        ));
+                    };
+                    let recording = gmuse::model::id::Id::from_uuid(uuid);
+                    let answer = self.desk.current();
+                    let Some((_, locator)) =
+                        answer.library.open(recording, &[self.desk.device()], &[])
+                    else {
+                        return Err(RpcError::new(
+                            code::NOT_READY,
+                            "this device holds no copy of that recording",
+                        ));
+                    };
+                    let path = std::path::PathBuf::from(locator);
+                    let (tx, rx) = crossbeam_channel::bounded(1);
+                    if !self.control.ask(gmuse::engine::control::Ask::LoadDeck {
+                        deck,
+                        path,
+                        force,
+                        reply: tx,
+                    }) {
+                        return Err(RpcError::new(code::INTERNAL, "the player is not running"));
+                    }
+                    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                        Ok(Ok(())) => Ok(serde_json::json!({ "accepted": true })),
+                        Ok(Err(why)) => Err(RpcError::new(code::NOT_READY, why)),
+                        Err(_) => Err(RpcError::new(
+                            code::INTERNAL,
+                            "the control thread did not answer",
+                        )),
+                    }
+                }
+
                 Call::ExecLine { line } => match gmuse::cmd::parse::command(&line) {
                     Ok(cmd) => {
                         // **The translation is the gate** — #213. `instruction_of`

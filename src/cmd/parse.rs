@@ -63,6 +63,7 @@ pub const VERBS: &[&str] = &[
     "other-pane",
     "pfl",
     "record",
+    "deck",
     "split",
     "sweep",
     "vsplit",
@@ -255,6 +256,10 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "sweep" => Command::Sweep(sweep_spec(rest)?),
         "pfl" => Command::Pfl(pfl_spec(rest)?),
         "record" => Command::Record(record_spec(rest)?),
+        "deck" => {
+            let (deck, verb) = deck_spec(rest)?;
+            Command::Deck(deck, verb)
+        }
         "vol" => Command::Vol(vol_spec(rest)?),
 
         // Shelf.
@@ -696,6 +701,64 @@ fn record_spec(rest: &str) -> Result<bool, ParseError> {
     }
 }
 
+/// `a play`, `b load force`, `a seek +8`, `b fader 80` — #416. The deck, then a verb, then
+/// the verb's argument spelled as the player's own verb spells it.
+fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::DeckVerb), ParseError> {
+    use crate::cmd::DeckVerb;
+    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader or pfl";
+    let rest = rest.trim();
+    let (which, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    if which.is_empty() {
+        return Err(ParseError::Missing {
+            cmd: "deck",
+            what: "a deck, a or b",
+        });
+    }
+    let deck = crate::audio::deck::DeckId::parse(which)
+        .ok_or_else(|| ParseError::Bad(which.into(), "deck, a or b"))?;
+    let rest = rest.trim();
+    let (verb, arg) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let arg = arg.trim();
+    let bare = |verb: DeckVerb| {
+        if arg.is_empty() {
+            Ok(verb)
+        } else {
+            Err(ParseError::Bad(
+                arg.into(),
+                "deck verb with nothing after it",
+            ))
+        }
+    };
+    let verb = match verb {
+        "" => {
+            return Err(ParseError::Missing {
+                cmd: "deck",
+                what: "a verb: load, play, pause, toggle, cue, seek, speed, fader or pfl",
+            });
+        }
+        "load" => match arg {
+            "" => DeckVerb::Load { force: false },
+            "force" => DeckVerb::Load { force: true },
+            other => {
+                return Err(ParseError::Bad(
+                    other.into(),
+                    "deck load, or deck load force",
+                ));
+            }
+        },
+        "play" => bare(DeckVerb::Play)?,
+        "pause" => bare(DeckVerb::Pause)?,
+        "toggle" => bare(DeckVerb::Toggle)?,
+        "cue" => bare(DeckVerb::Cue)?,
+        "seek" => DeckVerb::Seek(seek_spec(arg)?),
+        "speed" => DeckVerb::Speed(speed_spec(arg)?),
+        "fader" => DeckVerb::Fader(vol_spec(arg)?),
+        "pfl" => DeckVerb::Pfl(pfl_spec(arg)?),
+        other => return Err(ParseError::Bad(other.into(), VERBS)),
+    };
+    Ok((deck, verb))
+}
+
 /// `pfl`, `pfl on`, `pfl off` — #412. Bare flips it.
 fn pfl_spec(rest: &str) -> Result<Option<bool>, ParseError> {
     match rest.trim() {
@@ -1123,6 +1186,23 @@ pub fn format(cmd: &Command) -> String {
         Command::Eq(Some(b), EqLevel::Db(db)) => format!("eq {} {db}", b.label()),
         Command::Sweep(p) if *p > 0.0 => format!("sweep +{p}"),
         Command::Sweep(p) => format!("sweep {p}"),
+        Command::Deck(deck, verb) => {
+            use crate::cmd::DeckVerb;
+            // The argument spelled by the player's own verb, so the two cannot drift.
+            let said = match verb {
+                DeckVerb::Load { force: false } => "load".into(),
+                DeckVerb::Load { force: true } => "load force".into(),
+                DeckVerb::Play => "play".into(),
+                DeckVerb::Pause => "pause".into(),
+                DeckVerb::Toggle => "toggle".into(),
+                DeckVerb::Cue => "cue".into(),
+                DeckVerb::Seek(spec) => format(&Command::Seek(*spec)),
+                DeckVerb::Speed(pct) => format(&Command::Speed(*pct)),
+                DeckVerb::Fader(spec) => format(&Command::Vol(*spec)).replacen("vol", "fader", 1),
+                DeckVerb::Pfl(to) => format(&Command::Pfl(*to)),
+            };
+            format!("deck {} {said}", deck.label())
+        }
         Command::Record(true) => "record".into(),
         Command::Record(false) => "record stop".into(),
         Command::Pfl(None) => "pfl".into(),
@@ -1311,6 +1391,80 @@ mod tests {
             );
         }
         for bad in ["tempo 0", "tempo fast", "tempo", "tempo 128.001"] {
+            assert!(super::command(bad).is_err(), "{bad} was accepted");
+        }
+    }
+
+    /// **`deck` parses, writes itself back, and refuses what it cannot mean** — #416. The
+    /// arguments are the player's own verbs' spellings, so each is checked against what that
+    /// verb parses to on its own rather than against a value written out here.
+    #[test]
+    fn deck_parses_and_round_trips() {
+        use crate::audio::deck::DeckId;
+        use crate::cmd::{Command, DeckVerb};
+        let player = |line: &str| super::command(line).expect(line);
+        let seek = match player("seek -1:05") {
+            Command::Seek(s) => s,
+            other => panic!("{other:?}"),
+        };
+        let fader = match player("vol +5%") {
+            Command::Vol(v) => v,
+            other => panic!("{other:?}"),
+        };
+        for (line, want) in [
+            (
+                "deck a load",
+                Command::Deck(DeckId::A, DeckVerb::Load { force: false }),
+            ),
+            (
+                "deck B load force",
+                Command::Deck(DeckId::B, DeckVerb::Load { force: true }),
+            ),
+            ("deck a play", Command::Deck(DeckId::A, DeckVerb::Play)),
+            ("deck b pause", Command::Deck(DeckId::B, DeckVerb::Pause)),
+            ("deck a toggle", Command::Deck(DeckId::A, DeckVerb::Toggle)),
+            ("deck b cue", Command::Deck(DeckId::B, DeckVerb::Cue)),
+            (
+                "deck a seek -1:05",
+                Command::Deck(DeckId::A, DeckVerb::Seek(seek)),
+            ),
+            (
+                "deck a speed -2.5",
+                Command::Deck(DeckId::A, DeckVerb::Speed(-2.5)),
+            ),
+            (
+                "deck b fader +5%",
+                Command::Deck(DeckId::B, DeckVerb::Fader(fader)),
+            ),
+            ("deck b pfl", Command::Deck(DeckId::B, DeckVerb::Pfl(None))),
+            (
+                "deck a pfl on",
+                Command::Deck(DeckId::A, DeckVerb::Pfl(Some(true))),
+            ),
+        ] {
+            let got = super::command(line).expect(line);
+            assert_eq!(got, want, "{line}");
+            assert_eq!(
+                super::command(&super::format(&got)).expect("round trip"),
+                got,
+                "{line} wrote itself as {:?}",
+                super::format(&got)
+            );
+        }
+        for bad in [
+            "deck",
+            "deck c play",
+            "deck a",
+            "deck a scratch",
+            "deck a play now",
+            "deck a pause now",
+            "deck a toggle now",
+            "deck a cue here",
+            "deck a load quickly",
+            "deck a speed +20",
+            "deck a seek",
+            "deck a pfl maybe",
+        ] {
             assert!(super::command(bad).is_err(), "{bad} was accepted");
         }
     }
@@ -1865,6 +2019,7 @@ mod tests {
                 "mode" => "mode transport".to_string(),
                 "go" => "go parent".to_string(),
                 "in" => "in tree down".to_string(),
+                "deck" => "deck a play".to_string(),
                 "search" | "rsearch" => format!("{verb} text"),
                 other => other.to_string(),
             };

@@ -161,6 +161,27 @@ impl EqLevel {
     }
 }
 
+/// **What `deck a …` does** — #416. The arguments are spelled as the player's own verbs
+/// spell them: `seek` as `seek`, `speed` as `speed`, `fader` as `vol`, `pfl` as `pfl`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DeckVerb {
+    /// The selected track onto the deck. `load force` replaces one that is playing, which
+    /// is otherwise refused: a mistyped load mid-mix cannot be taken back.
+    Load {
+        force: bool,
+    },
+    Play,
+    Pause,
+    Toggle,
+    /// D-14's cue, as the player's: running returns to it and pauses, stopped marks it.
+    Cue,
+    Seek(SeekSpec),
+    /// Percent, as `speed`: `+2` is 2% fast, `0` as cut.
+    Speed(f64),
+    Fader(VolSpec),
+    Pfl(Option<bool>),
+}
+
 /// `vol +10%`, `vol 50%`, `vol -5`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VolSpec {
@@ -893,6 +914,9 @@ pub enum Command {
     /// **`record` starts recording the program bus, `record stop` stops it** — #412. No path:
     /// a file goes in the recordings directory of whoever is playing, named for when.
     Record(bool),
+    /// **`deck a play`, `deck b load`, `deck a speed +2`** — #416. A deck is a channel of the
+    /// mixer with a whole track in memory; the deck comes first because every verb needs one.
+    Deck(crate::audio::deck::DeckId, DeckVerb),
     Vol(VolSpec),
     // library
     Add {

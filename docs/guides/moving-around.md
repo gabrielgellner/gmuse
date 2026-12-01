@@ -226,6 +226,15 @@ and neither is anything with its fader down, so you can cue over a laptop's spea
 32-bit float WAV at the device's rate, in `~/Music/gmuse` (or `--recordings`, `GMUSE_RECORDINGS`), named for the moment
 it started in UTC, `2026-12-01 03.26.14Z.wav`. Quitting finishes it rather than losing it.
 
+Beside the player are two **decks**, `a` and `b`. `:deck a load` puts the selected track on deck a without touching what
+the player is playing; it arrives paused at its start, and the status line says when it is there, because a deck reads
+its whole track into memory first. Loading onto a deck that is playing is refused, so a slip of the finger cannot cut
+off a mix, and `:deck a load force` does it anyway. Then `:deck a play`, `pause`, `toggle` and `cue` work as the
+player's do, and `seek`, `speed`, `fader` and `pfl` take what `:seek`, `:speed`, `:vol` and `:pfl` take:
+`:deck b speed +1.5`, `:deck b fader 80`, `:deck a pfl on`. A deck's speed moves smoothly from where it is, with no
+jump, and both decks are in the mix and the recording like the player, each through its own fader. From a shell it is
+`gmuse ctl deck.load '{"deck":"a","recording":"…"}'` and `gmuse ctl deck a play`.
+
 **Whether holding works depends on your terminal.** Reporting a key _release_ needs the kitty keyboard protocol — kitty,
 WezTerm, Ghostty and foot have it; macOS Terminal.app does not. Where it is missing the same key latches instead: press
 to start the preview, press again to snap back. The status line says which you got, `[preview]` or `[preview latched]`,
