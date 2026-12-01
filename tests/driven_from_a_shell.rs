@@ -3338,6 +3338,104 @@ fn an_attached_view_reads_the_mixer_back() {
     );
 }
 
+/// **The meters go to who asked, at most thirty times a second, and stop when asked** — #426.
+///
+/// A real engine playing a tone: a client subscribed to `meters` hears the program bus
+/// above silence, no faster than §7.8's 30 Hz, and nothing after it unsubscribes. The count
+/// is the instrument for the rate, and is asserted to be more than one first, so a topic that
+/// published once does not pass as one that publishes slowly.
+#[test]
+fn the_meters_reach_a_subscriber_and_stop_when_it_unsubscribes() {
+    let (engine, recording) = start_with_a_track("meters");
+    let driver = Client::connect(&engine.socket, "driver", "0").expect("connect");
+    let listener = Client::connect(&engine.socket, "meters", "0").expect("connect");
+    listener
+        .subscribe(&[gmuse_proto::Topic::Meters])
+        .expect("subscribe");
+    driver
+        .call(
+            "player.load",
+            Some(serde_json::json!({ "recording": recording })),
+        )
+        .expect("load");
+    driver
+        .call(
+            "player.transport",
+            Some(serde_json::json!({ "verb": "play" })),
+        )
+        .expect("play");
+
+    // **A client asking all the while**, because every request wakes the control loop, and
+    // a loop woken that often would publish that often without the 30 Hz floor on a window.
+    let spam = Client::connect(&engine.socket, "spam", "0").expect("connect");
+    let asking = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let asker = {
+        let asking = std::sync::Arc::clone(&asking);
+        std::thread::spawn(move || {
+            let mut asked = 0usize;
+            while asking.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = spam.call("playback.get", None);
+                asked += 1;
+            }
+            asked
+        })
+    };
+
+    let window = Duration::from_millis(600);
+    let started = std::time::Instant::now();
+    let (mut events, mut loudest) = (0usize, 0.0f64);
+    while started.elapsed() < window {
+        if let Ok(event) = listener.next_event(Duration::from_millis(50))
+            && event.topic == gmuse_proto::Topic::Meters
+        {
+            events += 1;
+            let peak = event.body["meters"]["program"]["peak"]
+                .as_f64()
+                .unwrap_or(0.0);
+            loudest = loudest.max(peak);
+        }
+    }
+    asking.store(false, std::sync::atomic::Ordering::Relaxed);
+    let asked = asker.join().expect("asker");
+    assert!(
+        asked > 100,
+        "only {asked} requests: the loop was not kept awake"
+    );
+    assert!(events > 1, "{events} meters events in {window:?}");
+    assert!(
+        loudest > 0.01,
+        "the program bus never read above silence: {loudest}"
+    );
+    let ceiling = (window.as_secs_f64() * 30.0).ceil() as usize + 2;
+    assert!(
+        events <= ceiling,
+        "{events} events in {window:?} is faster than 30 Hz"
+    );
+
+    // **And the view's own transport**: asked for, it shows the level.
+    let view = std::sync::Arc::new(Client::connect(&engine.socket, "tui", "0").expect("connect"));
+    let remote = gmuse::ui::remote_transport::Remote::attach(view).expect("attach");
+    {
+        use gmuse::ui::transport::Transport;
+        remote.want_meters(true);
+        assert!(
+            wait_until(|| remote.meters().is_some_and(|m| m.program.peak > 0.01)),
+            "the view never heard a level: {:?}",
+            remote.meters()
+        );
+    }
+
+    listener
+        .unsubscribe(&[gmuse_proto::Topic::Meters])
+        .expect("unsubscribe");
+    // Drain what was already on its way, then nothing more may come.
+    while listener.next_event(Duration::from_millis(100)).is_ok() {}
+    assert!(
+        listener.next_event(Duration::from_millis(300)).is_err(),
+        "meters kept coming after unsubscribing"
+    );
+}
+
 /// **The second implementor of the seam, over a real socket** — #219.
 ///
 /// This is what lets the TUI hold no audio device: it asks the engine and renders

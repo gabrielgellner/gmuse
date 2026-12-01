@@ -341,6 +341,10 @@ the fader, the speed, the tempo target, the three bands and the filter on the pl
 and its pre-listen. A bar that leans from a mark in the middle is a knob with zero in it — speed, a band, the filter —
 so `+2%` and `-2%` lean opposite ways.
 
+Each strip has a **level** under its clock: the peak since the last frame, as a bar from silence to full scale and a
+number in dB. It is green, then yellow within 6 dB of full scale, then red at it. The program and the cue have one each
+beneath the strips, and the program's is what a recording gets.
+
 `j` and `k` move down a strip and on into the next; `h` and `l` move across, keeping the row. The keys that edit a
 setting edit these too — `=` on the player's speed nudges it by 0.1%, `x` on a band puts it back to flat — and what a
 control is set to is what the engine says, so another view's change shows here as soon as it is made.

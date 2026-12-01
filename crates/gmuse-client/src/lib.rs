@@ -302,6 +302,15 @@ impl Client {
             .map_err(|e| ClientError::Malformed(format!("subscribe result: {e}")))
     }
 
+    /// **Stop receiving these topics** — #426, for the meters, which a view wants only while
+    /// it draws them. The topics still in force come back, as from [`Self::subscribe`].
+    pub fn unsubscribe(&self, topics: &[Topic]) -> Result<Vec<Topic>, ClientError> {
+        let params = serde_json::json!({ "topics": topics });
+        let result = self.call(gmuse_proto::request::method::UNSUBSCRIBE, Some(params))?;
+        serde_json::from_value(result["topics"].clone())
+            .map_err(|e| ClientError::Malformed(format!("unsubscribe result: {e}")))
+    }
+
     /// The events this connection has been sent.
     pub fn events(&self) -> &Receiver<Event> {
         &self.events

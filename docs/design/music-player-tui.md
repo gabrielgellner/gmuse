@@ -6924,3 +6924,17 @@ Read these for the audio plumbing. None of them implement cmus's library model �
     leader buys the stable positions #278 says are the real case for digits.
   - **The `Page` split is a migration, not a rewrite.** New views are written as pages; existing ones leave `ui/mod.rs`
     when someone is in there anyway.
+- **2026-12-01** **The callback meters (#426).** Step 8 of `ui-direction.md`, the first half: peak and RMS for the
+  player's channel and each deck's after their faders, and the program and cue buses. Measured where the signal already
+  is — `Mixer::channel`, `Mixer::deck`, and once the buses are summed — so it adds no pass over a buffer that is not
+  already being walked.
+  - **The render step stores; the reader resets.** A "peak since last read" would be a max against a value another
+    thread zeroes, which is a compare-and-swap loop, and an unbounded loop is forbidden in the callback. The callback
+    keeps its own window and starts a fresh one when the reader has bumped an epoch: a load and a compare.
+  - **Published on `meters` at most 30 Hz** (§7.8), from the control thread's tick, with a floor on the window so a
+    burst of requests waking the loop cannot raise the rate; silence is said once. A view subscribes while the mixer is
+    on screen and unsubscribes when it leaves, because the topic is twenty events a second.
+  - **Measured in a running player** (`examples/what_speed_costs`, 20 s, machine load 5 to 15 and falling), against
+    `main` built alongside: two decks playing 1.65 and 1.70% before, 1.70 and 1.65% after; the player alone scattered
+    0.30–0.95% before and 0.30–1.10% after, run to run, more than the two differed. No cost measurable above the noise,
+    and the arithmetic agrees: three passes of abs, max and multiply-add over 96,000 samples a second.

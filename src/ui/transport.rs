@@ -316,6 +316,17 @@ pub trait Transport {
         None
     }
 
+    /// **How loud each channel and bus is** — #426. `None` where nothing measures; silence
+    /// is a level of zero, not `None`.
+    fn meters(&self) -> Option<crate::audio::meter::Meters> {
+        None
+    }
+
+    /// **Start or stop being told the meters** — #426. They are twenty events a second, so a
+    /// view asks for them while it draws them and not otherwise; a player in this process
+    /// measures whether asked or not, and has nothing to start.
+    fn want_meters(&self, _on: bool) {}
+
     /// Move the fader by `by`, resolved **where the value lives** — #366.
     ///
     /// Not `set_volume(volume() + by)` at the call site. That is D-8's read-modify-write:
@@ -443,6 +454,10 @@ impl Transport for crate::audio::PlayerHandle {
     }
     fn mixing(&self) -> Option<crate::audio::mixing::Mixing> {
         Some(crate::audio::PlayerHandle::mixing(self))
+    }
+    /// The view is the meters' one reader here, so reading them starts the next window.
+    fn meters(&self) -> Option<crate::audio::meter::Meters> {
+        Some(crate::audio::PlayerHandle::take_meters(self))
     }
     fn underruns(&self) -> u32 {
         crate::audio::PlayerHandle::underruns(self)

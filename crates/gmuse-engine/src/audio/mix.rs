@@ -130,6 +130,9 @@ pub struct Mixer {
     /// Combined routing's two blend gains.
     program: Glide,
     cue: Glide,
+    /// **Each channel's and each bus's level this window** — #426, measured where the
+    /// signal already is: a channel after its fader, a bus once it is summed.
+    pub meters: [super::meter::Meter; super::meter::METERS],
 }
 
 impl Mixer {
@@ -140,6 +143,7 @@ impl Mixer {
             decks: [Gains::at_rest(rate), Gains::at_rest(rate)],
             program: Glide::at(1.0, rate),
             cue: Glide::at(0.0, rate),
+            meters: [super::meter::Meter::default(); super::meter::METERS],
         }
     }
 
@@ -147,7 +151,18 @@ impl Mixer {
     /// as the program bus; `cue` is written with the cue bus when anything is cued. Returns
     /// whether it was: with listen off and settled, the cue bus is silence and is not written.
     pub fn channel(&mut self, channel: &mut [f32], cue: &mut [f32], want: Controls) -> bool {
-        self.player.split(channel, cue, want.fader, want.pfl, false)
+        let cued = self.player.split(channel, cue, want.fader, want.pfl, false);
+        self.meters[super::meter::PLAYER].take(channel);
+        cued
+    }
+
+    /// **The buses' levels**, once every channel is in them — #426. The cue is measured only
+    /// while something is on it; otherwise it holds last buffer's samples, not silence.
+    pub fn meter_buses(&mut self, program: &[f32], cue: Option<&[f32]>) {
+        self.meters[super::meter::PROGRAM].take(program);
+        if let Some(cue) = cue {
+            self.meters[super::meter::CUE].take(cue);
+        }
     }
 
     /// **A silent deck's gains go straight to where they are asked to be** — #416. Nothing
@@ -178,6 +193,9 @@ impl Mixer {
             return cued;
         };
         let now = gains.split(deck, cue, fader, pfl, cued);
+        if let Some(meter) = self.meters.get_mut(super::meter::DECK_A + i) {
+            meter.take(deck);
+        }
         for (to, from) in program.iter_mut().zip(deck.iter()) {
             *to += *from;
         }

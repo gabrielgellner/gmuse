@@ -284,6 +284,8 @@ pub struct Rt {
     /// The cue bus, the same size, written only while something is cued — #412.
     cue: Vec<f32>,
     mixer: super::mix::Mixer,
+    /// The meter window the reader last asked for — #426. Only this step reads or writes it.
+    meter_seen: u32,
     /// **The recorder's tap on the program bus** — #412. `None` for a renderer built without
     /// one, which the tests that are not about recording are.
     tap: Option<super::record::Tap>,
@@ -334,6 +336,7 @@ impl Rt {
             bus: vec![0.0; BUS_FRAMES * BUS],
             cue: vec![0.0; BUS_FRAMES * BUS],
             mixer: super::mix::Mixer::new(rate),
+            meter_seen: 0,
             tap: None,
             decks: None,
             fade: Fade::new(rate),
@@ -423,6 +426,10 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
     if let Some(decks) = rt.decks.as_mut() {
         decks.take_loads(&rt.shared.decks);
     }
+    // **A fresh meter window if the reader took the last** (#426): a load and a compare.
+    rt.shared
+        .meters
+        .fresh(&mut rt.meter_seen, &mut rt.mixer.meters);
     let mut done = 0;
     while done < frames {
         let n = (frames - done).min(BUS_FRAMES);
@@ -440,6 +447,8 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
                 listening,
             );
         }
+        rt.mixer
+            .meter_buses(channel, listening.then_some(&cued[..]));
         // **The program bus, after the faders and before the routing**: the cue is never in it.
         if recording && let Some(tap) = rt.tap.as_mut() {
             tap.take(channel, &rt.shared);
@@ -453,6 +462,7 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
     out[frames * device..].fill(0.0);
     rt.bus = bus;
     rt.cue = cue;
+    rt.shared.meters.publish(&rt.mixer.meters);
     // Said after the last frame this callback took, so a writer that sees `false` here has
     // been handed everything it was owed.
     rt.shared.record_heard.store(recording, Ordering::Release);
