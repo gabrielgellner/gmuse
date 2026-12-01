@@ -67,6 +67,9 @@ pub struct Deck {
     /// **Where its beats fall** — #442, `None` with nothing loaded or nothing measured.
     #[serde(default)]
     pub grid: Option<super::deck::Grid>,
+    /// **Kept on the other deck's beat** — #444; `rate` is then the speed sync has it at.
+    #[serde(default)]
+    pub sync: bool,
 }
 
 /// **How far a deck may stray from where it should be** before that is news.
@@ -133,6 +136,7 @@ mod tests {
             fader: 1.0,
             pfl: false,
             grid: None,
+            sync: false,
         };
         Mixing {
             speed: 1.0,

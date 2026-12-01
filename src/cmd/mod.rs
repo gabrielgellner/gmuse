@@ -195,6 +195,8 @@ pub enum DeckVerb {
     Speed(f64),
     Fader(VolSpec),
     Pfl(Option<bool>),
+    /// **Kept on the other deck's beat** — #444: `sync`, `sync on`, `sync off`.
+    Sync(Option<bool>),
 }
 
 /// `vol +10%`, `vol 50%`, `vol -5`.

@@ -117,6 +117,8 @@ pub enum DeckOp {
     Speed(f64),
     Fader(Fader),
     Pfl(Switch),
+    /// **Kept on the other deck's beat** — #444, `audio::sync`.
+    Sync(Switch),
 }
 
 /// Where to put the fader.

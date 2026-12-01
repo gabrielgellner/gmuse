@@ -519,6 +519,20 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
         // generation change are both discontinuities nobody sent it a command
         // about.
         let mut moved = match asks.recv_timeout(tick(metered)) {
+            // **A deck, here rather than in `apply`**, because a refused sync (#444) is said
+            // on `engine` and `apply` has no engine to say it on — as a refused load is.
+            Ok(Ask::Do(Instruction::Deck(deck, op))) => {
+                held.resuming = None;
+                if let Err(why) = player.deck_do(deck, op)
+                    && let Some(engine) = engine.get().and_then(|weak| weak.upgrade())
+                {
+                    engine.publish(&Event::new(
+                        Topic::Engine,
+                        serde_json::json!({ "deck": deck.label(), "refused": why.to_string() }),
+                    ));
+                }
+                false
+            }
             Ok(Ask::Do(instruction)) => {
                 // Somebody is driving, so a resume still waiting for its track is over.
                 held.resuming = None;
@@ -1099,7 +1113,8 @@ fn apply(
         // **A deck** — #416. A channel of the mixer beside the player; nothing the queue or the
         // player's playhead cares about.
         Instruction::Deck(deck, op) => {
-            player.deck_do(deck, op);
+            // The loop above takes decks first, to say a refusal; this is for any other caller.
+            let _ = player.deck_do(deck, op);
             false
         }
         // **The mixer** — #412. Nothing the queue or the playhead cares about.

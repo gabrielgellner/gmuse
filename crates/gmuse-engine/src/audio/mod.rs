@@ -23,6 +23,7 @@ pub mod resample;
 mod ring;
 pub mod route;
 pub mod strip;
+pub mod sync;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -864,6 +865,18 @@ pub struct PlayerHandle {
 #[error("deck {} is playing; load it with force to replace what is playing", .0.label())]
 pub struct DeckPlaying(pub deck::DeckId);
 
+/// **Why a deck cannot be synced** — #444. Said, never guessed around: a sync that silently
+/// did nothing would leave two decks drifting with the light on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SyncRefused {
+    #[error("deck {} is empty", .0.label())]
+    Empty(deck::DeckId),
+    #[error("deck {}'s track has no beat grid; `gmuse-tools beats` measures one", .0.label())]
+    NoGrid(deck::DeckId),
+    #[error("deck {}'s tempo is out of the pitch fader's reach of deck {}'s", .0.label(), .1.label())]
+    OutOfReach(deck::DeckId, deck::DeckId),
+}
+
 impl PlayerHandle {
     /// Open the default output device and start the decoder thread.
     ///
@@ -1086,8 +1099,13 @@ impl PlayerHandle {
         Ok(())
     }
 
-    /// **Do one thing to a deck**, resolved against the deck as it is — #416.
-    pub fn deck_do(&self, deck: deck::DeckId, op: crate::instruction::DeckOp) {
+    /// **Do one thing to a deck**, resolved against the deck as it is — #416. Only sync can
+    /// be refused; everything else is done.
+    pub fn deck_do(
+        &self,
+        deck: deck::DeckId,
+        op: crate::instruction::DeckOp,
+    ) -> Result<(), SyncRefused> {
         use crate::instruction::{DeckOp, Fader, Switch};
         match op {
             DeckOp::Play => self.deck_play(deck, true),
@@ -1109,7 +1127,45 @@ impl PlayerHandle {
             DeckOp::Pfl(Switch::On) => self.set_deck_pfl(deck, true),
             DeckOp::Pfl(Switch::Off) => self.set_deck_pfl(deck, false),
             DeckOp::Pfl(Switch::Flip) => self.set_deck_pfl(deck, !self.deck_pfl(deck)),
+            DeckOp::Sync(Switch::On) => return self.set_deck_sync(deck, true),
+            DeckOp::Sync(Switch::Off) => return self.set_deck_sync(deck, false),
+            DeckOp::Sync(Switch::Flip) => return self.set_deck_sync(deck, !self.deck_sync(deck)),
         }
+        Ok(())
+    }
+
+    /// **Keep a deck on the other's beat, or stop** — #444. On: both decks must hold a
+    /// measured track whose tempos are within the pitch fader of each other, and the other
+    /// deck stops following this one, since a leader that follows is a loop. Off: the deck
+    /// stays at the speed sync had it at.
+    pub fn set_deck_sync(&self, deck: deck::DeckId, on: bool) -> Result<(), SyncRefused> {
+        let d = self.deck(deck);
+        if !on {
+            if d.sync.swap(false, Ordering::Relaxed) {
+                d.rate
+                    .store(d.synced_rate.load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+            return Ok(());
+        }
+        let other = deck::DeckId::ALL[1 - deck.index()];
+        for which in [deck, other] {
+            if !self.deck_loaded(which) {
+                return Err(SyncRefused::Empty(which));
+            }
+        }
+        let grid = |which| self.deck_grid(which).ok_or(SyncRefused::NoGrid(which));
+        let (mine, theirs) = (grid(deck)?, grid(other)?);
+        let to = sync::follow(self.deck_rate(other), &theirs, &mine)
+            .ok_or(SyncRefused::OutOfReach(deck, other))?;
+        self.set_deck_sync(other, false)?;
+        d.synced_rate.store(to.rate.to_bits(), Ordering::Relaxed);
+        d.sync.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Whether a deck is kept on the other's beat.
+    pub fn deck_sync(&self, deck: deck::DeckId) -> bool {
+        self.deck(deck).sync.load(Ordering::Relaxed)
     }
 
     /// Whether a deck holds a track.
@@ -1154,15 +1210,24 @@ impl PlayerHandle {
 
     /// **A deck's rate**, 1.0 as cut, within the pitch fader's range. Continuous: the next
     /// buffer reads at the new rate from where the playhead is, with no seek.
+    ///
+    /// **A hand on a synced deck's speed takes it off sync** (#444): the two cannot both
+    /// say what its speed is.
     pub fn set_deck_rate(&self, deck: deck::DeckId, rate: f64) {
         let rate = rate.clamp(*SPEED_RANGE.start(), *SPEED_RANGE.end());
-        self.deck(deck)
-            .rate
-            .store(rate.to_bits(), Ordering::Relaxed);
+        let d = self.deck(deck);
+        d.sync.store(false, Ordering::Relaxed);
+        d.rate.store(rate.to_bits(), Ordering::Relaxed);
     }
 
+    /// A deck's speed: its own, or the one sync has it at.
     pub fn deck_rate(&self, deck: deck::DeckId) -> f64 {
-        self.deck(deck).rate()
+        let d = self.deck(deck);
+        if d.sync.load(Ordering::Relaxed) {
+            f64::from_bits(d.synced_rate.load(Ordering::Relaxed))
+        } else {
+            d.rate()
+        }
     }
 
     /// A deck's channel fader, by position as the player's volume is.
@@ -1503,6 +1568,7 @@ impl PlayerHandle {
                 fader: self.deck_fader(d),
                 pfl: self.deck_pfl(d),
                 grid: self.deck_grid(d),
+                sync: self.deck_sync(d),
             }),
         }
     }
@@ -1871,6 +1937,80 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **Sync is refused where it cannot be kept, and off leaves the speed it had** — #444.
+    /// Each refusal names the deck at fault; on, the deck's speed reads as the other's tempo
+    /// over its own (128/125, worked out here); syncing the other deck frees this one at that
+    /// speed; and a hand on a synced deck's speed takes it off.
+    #[test]
+    fn sync_is_refused_where_it_cannot_be_kept() {
+        use crate::instruction::{DeckOp, Switch};
+        use deck::{DeckId, DeckNews, Grid};
+        let dir = std::env::temp_dir().join(format!("gmuse-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let load = |deck: DeckId, bpm: Option<u32>| {
+            let grid = bpm.map(|bpm| Grid {
+                bpm_milli: bpm * 1000,
+                first_beat_us: 0,
+                bar_phase: 0,
+                analyser: 1,
+            });
+            player.load_deck(deck, track.clone(), grid, true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "never loaded");
+                if let Ok(PlayerEvent::Deck {
+                    deck: d,
+                    news: DeckNews::Loaded { .. },
+                }) = player.events().recv_timeout(Duration::from_millis(100))
+                    && d == deck
+                {
+                    break;
+                }
+            }
+        };
+        let sync = |deck: DeckId| player.deck_do(deck, DeckOp::Sync(Switch::On));
+
+        assert_eq!(sync(DeckId::A), Err(SyncRefused::Empty(DeckId::A)));
+        load(DeckId::A, Some(128));
+        assert_eq!(sync(DeckId::A), Err(SyncRefused::Empty(DeckId::B)));
+        load(DeckId::B, None);
+        assert_eq!(sync(DeckId::B), Err(SyncRefused::NoGrid(DeckId::B)));
+        assert!(!player.deck_sync(DeckId::B), "refused, and on all the same");
+
+        load(DeckId::B, Some(125));
+        assert_eq!(sync(DeckId::B), Ok(()));
+        assert!(player.deck_sync(DeckId::B) && player.mixing().decks[1].sync);
+        let matched = 128.0 / 125.0;
+        assert!((player.deck_rate(DeckId::B) - matched).abs() < 1e-9);
+        assert_eq!(
+            player.deck(DeckId::B).rate(),
+            1.0,
+            "sync wrote over the deck's own speed"
+        );
+
+        // **The other way round frees deck b, at the speed it had.**
+        assert_eq!(sync(DeckId::A), Ok(()));
+        assert!(player.deck_sync(DeckId::A) && !player.deck_sync(DeckId::B));
+        assert!((player.deck(DeckId::B).rate() - matched).abs() < 1e-9);
+
+        // **A hand on its speed takes it off.**
+        player.deck_do(DeckId::A, DeckOp::Speed(1.01)).unwrap();
+        assert!(!player.deck_sync(DeckId::A));
+        assert_eq!(player.deck_rate(DeckId::A), 1.01);
+
+        // And a tempo past the pitch fader at half, as is and double: 128 beside 90.
+        load(DeckId::B, Some(90));
+        assert_eq!(
+            sync(DeckId::B),
+            Err(SyncRefused::OutOfReach(DeckId::B, DeckId::A))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// **A deck does what each op says, resolved against the deck as it is** — #416. A toggle
     /// flips what it is, a relative fader and seek move from where they are, a rate past the
     /// pitch fader stops at its end. Each is read back through the deck's own readout, and
@@ -1951,33 +2091,37 @@ pub(crate) mod tests {
         let settle = || std::thread::sleep(Duration::from_millis(60));
 
         let was = player.deck_playing(a);
-        player.deck_do(a, DeckOp::Toggle);
+        player.deck_do(a, DeckOp::Toggle).unwrap();
         assert_eq!(player.deck_playing(a), !was);
-        player.deck_do(a, DeckOp::Toggle);
+        player.deck_do(a, DeckOp::Toggle).unwrap();
         assert_eq!(player.deck_playing(a), was);
 
         let pfl = player.deck_pfl(a);
-        player.deck_do(a, DeckOp::Pfl(Switch::Flip));
+        player.deck_do(a, DeckOp::Pfl(Switch::Flip)).unwrap();
         assert_eq!(player.deck_pfl(a), !pfl);
-        player.deck_do(a, DeckOp::Pfl(Switch::Flip));
+        player.deck_do(a, DeckOp::Pfl(Switch::Flip)).unwrap();
         assert_eq!(
             player.deck_pfl(a),
             pfl,
             "a flip from on did not turn it off"
         );
 
-        player.deck_do(a, DeckOp::Fader(Fader::To(0.5)));
+        player.deck_do(a, DeckOp::Fader(Fader::To(0.5))).unwrap();
         let at = player.deck_fader(a);
-        player.deck_do(a, DeckOp::Fader(Fader::By(0.1)));
+        player.deck_do(a, DeckOp::Fader(Fader::By(0.1))).unwrap();
         assert!((player.deck_fader(a) - (at + 0.1)).abs() < 1e-6);
 
-        player.deck_do(a, DeckOp::Speed(1.5));
+        player.deck_do(a, DeckOp::Speed(1.5)).unwrap();
         assert_eq!(player.deck_rate(a), *SPEED_RANGE.end());
 
-        player.deck_do(a, DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(2))));
+        player
+            .deck_do(a, DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(2))))
+            .unwrap();
         settle();
         let at = player.deck_position(a).unwrap();
-        player.deck_do(a, DeckOp::Seek(SeekTo::Relative(-0.5)));
+        player
+            .deck_do(a, DeckOp::Seek(SeekTo::Relative(-0.5)))
+            .unwrap();
         settle();
         let back = player.deck_position(a).unwrap();
         assert!(

@@ -116,6 +116,7 @@ pub fn describe(cmd: &Command) -> String {
                 DeckVerb::Toggle => format!("play or pause deck {d}"),
                 DeckVerb::Cue => format!("deck {d} back to its cue, or set it"),
                 DeckVerb::Pfl(None) => format!("deck {d} in the headphones, or out"),
+                DeckVerb::Sync(None) => format!("deck {d} on the other's beat, or free"),
                 _ => format!("deck {}", args()),
             }
         }

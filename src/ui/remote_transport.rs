@@ -504,10 +504,16 @@ impl Transport for Remote {
     }
 
     /// **The engine's decks, as lines** — #416, what `gmuse ctl deck a play` sends too.
-    fn deck(&self, deck: crate::audio::deck::DeckId, verb: crate::cmd::DeckVerb) {
+    fn deck(
+        &self,
+        deck: crate::audio::deck::DeckId,
+        verb: crate::cmd::DeckVerb,
+    ) -> Result<(), String> {
+        // A refusal comes back on `engine`, as a load's does.
         self.line(&crate::cmd::parse::format(&crate::cmd::Command::Deck(
             deck, verb,
         )));
+        Ok(())
     }
 
     /// **By recording, as `player.load` is** — #416. Sent without waiting, so a refusal

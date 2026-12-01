@@ -62,6 +62,7 @@ pub(super) fn now(ui: &Ui, ctx: &Context<'_>, knob: Knob) -> Option<Reading> {
                 DeckKnob::Speed => percent(d.rate - 1.0),
                 DeckKnob::Fader => percent(f64::from(d.fader)),
                 DeckKnob::Pfl => Reading::Switch(d.pfl),
+                DeckKnob::Sync => Reading::Switch(d.sync),
             }
         }),
     }

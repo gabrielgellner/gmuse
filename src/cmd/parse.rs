@@ -724,7 +724,8 @@ fn record_spec(rest: &str) -> Result<bool, ParseError> {
 /// the verb's argument spelled as the player's own verb spells it.
 fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::DeckVerb), ParseError> {
     use crate::cmd::DeckVerb;
-    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader or pfl";
+    const VERBS: &str =
+        "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl or sync";
     let rest = rest.trim();
     let (which, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     if which.is_empty() {
@@ -773,6 +774,12 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         "speed" => DeckVerb::Speed(speed_spec(arg)?),
         "fader" => DeckVerb::Fader(vol_spec(arg)?),
         "pfl" => DeckVerb::Pfl(pfl_spec(arg)?),
+        "sync" => DeckVerb::Sync(match arg.trim() {
+            "" => None,
+            "on" => Some(true),
+            "off" => Some(false),
+            other => return Err(ParseError::Bad(other.into(), "sync, on or off")),
+        }),
         other => return Err(ParseError::Bad(other.into(), VERBS)),
     };
     Ok((deck, verb))
@@ -1232,6 +1239,9 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Speed(pct) => format(&Command::Speed(*pct)),
                 DeckVerb::Fader(spec) => format(&Command::Vol(*spec)).replacen("vol", "fader", 1),
                 DeckVerb::Pfl(to) => format(&Command::Pfl(*to)),
+                DeckVerb::Sync(None) => "sync".into(),
+                DeckVerb::Sync(Some(true)) => "sync on".into(),
+                DeckVerb::Sync(Some(false)) => "sync off".into(),
             };
             format!("deck {} {said}", deck.label())
         }
@@ -1490,6 +1500,14 @@ mod tests {
             (
                 "deck a pfl on",
                 Command::Deck(DeckId::A, DeckVerb::Pfl(Some(true))),
+            ),
+            (
+                "deck b sync",
+                Command::Deck(DeckId::B, DeckVerb::Sync(None)),
+            ),
+            (
+                "deck a sync off",
+                Command::Deck(DeckId::A, DeckVerb::Sync(Some(false))),
             ),
         ] {
             let got = super::command(line).expect(line);

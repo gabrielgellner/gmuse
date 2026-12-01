@@ -115,6 +115,9 @@ pub struct Buffer {
     pub rate: u32,
     /// Which load this is, so the loader can tell when the render step has it.
     pub id: u64,
+    /// **Where its beats fall** (#442), with the samples, so the render step can keep it on
+    /// the other deck's beat (#444) without asking anyone.
+    pub grid: Option<Grid>,
 }
 
 impl Buffer {
@@ -159,6 +162,11 @@ pub struct DeckShared {
     pub source_rate: AtomicU32,
     /// The id of the buffer the render step holds; 0 for none.
     pub loaded: AtomicU64,
+    /// **Kept on the other deck's beat** (#444). The handle sets it; the render step clears
+    /// it when it no longer can — a track with no grid, or a tempo past the pitch fader.
+    pub sync: AtomicBool,
+    /// **The speed sync has it at**, without the nudge: the render step's, while synced.
+    pub synced_rate: AtomicU64,
 }
 
 impl DeckShared {
@@ -176,6 +184,8 @@ impl DeckShared {
             frames: AtomicU64::new(0),
             source_rate: AtomicU32::new(0),
             loaded: AtomicU64::new(0),
+            sync: AtomicBool::new(false),
+            synced_rate: AtomicU64::new(1.0f64.to_bits()),
         }
     }
 
@@ -293,6 +303,7 @@ pub(super) fn run(
                         samples,
                         rate,
                         id: next_id,
+                        grid,
                     });
                     next_id += 1;
                     waiting.push_back((Load { deck, buffer }, path, glance, grid));
@@ -358,6 +369,10 @@ struct Deck {
     fade: Option<Fade>,
     /// The last seek serviced.
     serviced: u64,
+    /// **The speed sync last had it at**, kept while it plays alone: a synced deck that is
+    /// the only one playing is what the room hears, and holds its tempo rather than taking
+    /// a stopped deck's.
+    held: Option<f64>,
 }
 
 impl Deck {
@@ -367,6 +382,7 @@ impl Deck {
             playhead: 0.0,
             fade: None,
             serviced: 0,
+            held: None,
         }
     }
 }
@@ -414,6 +430,7 @@ impl Decks {
             // A seek asked for the track this replaces is not one for this track.
             slot.serviced = to.seek_seq.load(Ordering::Acquire);
             slot.playhead = 0.0;
+            slot.held = None;
             if let Some(fade) = slot.fade.as_mut() {
                 fade.cut();
             }
@@ -439,11 +456,14 @@ impl Decks {
         mut cued: bool,
     ) -> bool {
         let n = program.len();
+        // **Both decks' speeds before either moves**, so a synced deck is compared with
+        // where the other was at the start of this stretch, as it is itself.
+        let plans: [Plan; DECKS] = std::array::from_fn(|i| self.plan(i, shared));
         let scratch = &mut self.scratch[..n];
         for (i, deck) in self.decks.iter_mut().enumerate() {
             let fader = f32::from_bits(shared[i].fader.load(Ordering::Relaxed));
             let pfl = shared[i].pfl.load(Ordering::Relaxed);
-            match render(deck, &shared[i], device_rate, scratch) {
+            match render(deck, &shared[i], device_rate, scratch, plans[i]) {
                 Sound::Silent => mixer.deck_at_rest(i, fader, pfl),
                 // Out of silence, the gains start where they are asked to be, so a fader
                 // pulled down as play is pressed is down from the first frame.
@@ -456,6 +476,94 @@ impl Decks {
         }
         cued
     }
+
+    /// **How deck `i` moves this stretch**: at its own speed, or — synced — at the other's
+    /// tempo, nudged or jumped onto its beat (#444). Clears sync where it cannot be kept.
+    fn plan(&mut self, i: usize, shared: &[DeckShared; DECKS]) -> Plan {
+        let own = Plan {
+            rate: shared[i].rate(),
+            jump: 0.0,
+        };
+        if !shared[i].sync.load(Ordering::Relaxed) {
+            self.decks[i].held = None;
+            return own;
+        }
+        match self.keep_time(i, shared) {
+            Some(plan) => {
+                shared[i].synced_rate.store(
+                    self.decks[i].held.unwrap_or(plan.rate).to_bits(),
+                    Ordering::Relaxed,
+                );
+                plan
+            }
+            None => {
+                shared[i].sync.store(false, Ordering::Relaxed);
+                self.decks[i].held = None;
+                own
+            }
+        }
+    }
+
+    /// Deck `i` kept with the other, or `None` if it cannot be: either deck empty or
+    /// unmeasured, or the tempo out of the pitch fader's reach.
+    fn keep_time(&mut self, i: usize, shared: &[DeckShared; DECKS]) -> Option<Plan> {
+        use super::sync::{Correction, correct, follow, slip};
+        let j = 1 - i;
+        let (me, other) = (&self.decks[i], &self.decks[j]);
+        let (mine, theirs) = (me.buffer.as_ref()?, other.buffer.as_ref()?);
+        let (my_grid, their_grid) = (mine.grid?, theirs.grid?);
+        let playing = shared[i].playing.load(Ordering::Relaxed);
+        let leading = shared[j].playing.load(Ordering::Relaxed);
+        if playing && !leading {
+            // **Playing alone, it is the room**: it keeps the speed it had.
+            let rate = me.held.unwrap_or_else(|| shared[i].rate());
+            return Some(Plan { rate, jump: 0.0 });
+        }
+        let to = follow(shared[j].rate(), &their_grid, &my_grid)?;
+        let beat = |deck: &Deck, buffer: &Buffer, grid: &Grid| {
+            grid.beats_at(deck.playhead / f64::from(buffer.rate))
+        };
+        let plan = if playing && leading {
+            let behind = slip(
+                to.ratio,
+                beat(other, theirs, &their_grid),
+                beat(me, mine, &my_grid),
+            );
+            match correct(behind) {
+                Correction::Nudge(by) => Plan {
+                    rate: to.rate * by,
+                    jump: 0.0,
+                },
+                Correction::Jump(beats) => {
+                    let beat = my_grid.period() * f64::from(mine.rate);
+                    let mut jump = beats * beat;
+                    // **Back past the top is forward to the next beat**: a deck started at
+                    // its first frame has nowhere behind it to go.
+                    if me.playhead + jump < 0.0 {
+                        jump += beat;
+                    }
+                    Plan {
+                        rate: to.rate,
+                        jump,
+                    }
+                }
+            }
+        } else {
+            Plan {
+                rate: to.rate,
+                jump: 0.0,
+            }
+        };
+        self.decks[i].held = Some(to.rate);
+        Some(plan)
+    }
+}
+
+/// **How a deck moves for one stretch**: its speed, and a jump first, in source frames.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Plan {
+    rate: f64,
+    jump: f64,
 }
 
 /// What a deck's stretch sounded like.
@@ -469,7 +577,13 @@ enum Sound {
 }
 
 /// **One deck's stretch, into `out`.**
-fn render(deck: &mut Deck, shared: &DeckShared, device_rate: u32, out: &mut [f32]) -> Sound {
+fn render(
+    deck: &mut Deck,
+    shared: &DeckShared,
+    device_rate: u32,
+    out: &mut [f32],
+    plan: Plan,
+) -> Sound {
     let (Some(buffer), Some(fade)) = (deck.buffer.as_ref(), deck.fade.as_mut()) else {
         return Sound::Silent;
     };
@@ -479,6 +593,11 @@ fn render(deck: &mut Deck, shared: &DeckShared, device_rate: u32, out: &mut [f32
         deck.serviced = asked;
         deck.playhead = f64::from_bits(shared.seek_to.load(Ordering::Relaxed)).clamp(0.0, frames);
         // The audio either side of a seek is unrelated: fade in rather than splice.
+        fade.cut();
+    }
+    if plan.jump != 0.0 {
+        // **Onto the other deck's beat** (#444): a jump, under the same declick as a seek.
+        deck.playhead = (deck.playhead + plan.jump).clamp(0.0, frames);
         fade.cut();
     }
     let target = if shared.playing.load(Ordering::Relaxed) {
@@ -495,7 +614,7 @@ fn render(deck: &mut Deck, shared: &DeckShared, device_rate: u32, out: &mut [f32
     let starting = fade.is_silent(0.0);
     // Source frames per output frame. Never backwards: a negative rate is reverse play,
     // which is a scratch, and not this step.
-    let step = shared.rate().max(0.0) * f64::from(buffer.rate) / f64::from(device_rate.max(1));
+    let step = plan.rate.max(0.0) * f64::from(buffer.rate) / f64::from(device_rate.max(1));
     let mut at = deck.playhead;
     for frame in out.as_chunks_mut::<BUS>().0 {
         *frame = hermite(&buffer.samples, at);
@@ -571,7 +690,12 @@ mod tests {
                 [s, s]
             })
             .collect();
-        Box::new(Buffer { samples, rate, id })
+        Box::new(Buffer {
+            samples,
+            rate,
+            id,
+            grid: None,
+        })
     }
 
     /// A renderer with decks and nothing in the player's ring, on a device of `channels`.
@@ -864,6 +988,160 @@ mod tests {
             after.iter().all(|s| *s == 0.0),
             "a deck at its end still sounds"
         );
+    }
+
+    /// A track `seconds` long at the device's rate, with a grid at `bpm` whose first beat is
+    /// `first` seconds in.
+    fn measured(bpm: f64, first: f64, seconds: usize, id: u64) -> Box<Buffer> {
+        let mut buffer = tone(440.0, DEVICE, DEVICE as usize * seconds, id);
+        buffer.grid = Some(Grid {
+            bpm_milli: (bpm * 1000.0).round() as u32,
+            first_beat_us: (first * 1e6).round() as u64,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        buffer
+    }
+
+    /// **How far deck b's beat is behind deck a's**, in beats, from the two playheads and
+    /// each grid worked out by hand — not by `sync::slip`, which is what is being checked.
+    fn behind(shared: &Shared, (a_bpm, a_first): (f64, f64), (b_bpm, b_first): (f64, f64)) -> f64 {
+        let beats = |i: usize, bpm: f64, first: f64| {
+            (shared.decks[i].playhead() / f64::from(DEVICE) - first) * bpm / 60.0
+        };
+        let d = beats(0, a_bpm, a_first) - beats(1, b_bpm, b_first);
+        d - d.round()
+    }
+
+    /// **A synced deck jumps onto the other's beat, then plays at its tempo** — #444. Deck a
+    /// at 120, deck b a 125 with its first beat three tenths of a second in, both from the
+    /// top: three eighths of a beat apart. Synced, b must be on a's beat within a two-hundredth after two
+    /// seconds, and moving at 120/125 of its own speed. The instrument is the same two decks
+    /// unsynced, measured the same way: they must be measurably apart, so "on the beat" is
+    /// not the measure reading nothing. And the render step must not allocate doing it.
+    #[test]
+    fn a_synced_deck_jumps_onto_the_others_beat_and_plays_at_its_tempo() {
+        const A: (f64, f64) = (120.0, 0.0);
+        const B: (f64, f64) = (125.0, 0.3);
+        let play = |synced: bool| {
+            let (mut rt, mut handoff, shared) = renderer(2);
+            put(&mut handoff, DeckId::A, measured(A.0, A.1, 6, 1));
+            put(&mut handoff, DeckId::B, measured(B.0, B.1, 6, 2));
+            run(&mut rt, 2, 1);
+            shared.decks[1].sync.store(synced, Ordering::Relaxed);
+            for d in &shared.decks {
+                d.playing.store(true, Ordering::Relaxed);
+            }
+            let mut out = vec![0.0f32; PERIOD * 2];
+            let (_, violations) = crate::rt_guard::forbidden(|| process(&mut rt, &mut out, CLOCK));
+            assert_eq!(violations, 0, "the render step allocated keeping time");
+            run(&mut rt, 2, 200);
+            let from = shared.decks[1].playhead();
+            run(&mut rt, 2, 50);
+            let rate = (shared.decks[1].playhead() - from) / (50 * PERIOD) as f64;
+            (behind(&shared, A, B), rate, shared)
+        };
+        let (apart, rate, _) = play(false);
+        assert!(apart.abs() > 0.1, "unsynced, the decks were {apart} apart");
+        assert_eq!(rate, 1.0);
+        let (apart, rate, shared) = play(true);
+        assert!(
+            apart.abs() < 0.005,
+            "synced, deck b is {apart} of a beat off"
+        );
+        assert!(
+            (rate - 120.0 / 125.0).abs() < 1e-3,
+            "synced, deck b plays at {rate}"
+        );
+        assert!(
+            (shared.decks[1].rate() - 1.0).abs() < 1e-12,
+            "sync wrote over the deck's own speed"
+        );
+        let said = f64::from_bits(shared.decks[1].synced_rate.load(Ordering::Relaxed));
+        assert!((said - 120.0 / 125.0).abs() < 1e-12, "it says {said}");
+    }
+
+    /// **A small slip is pulled in by speed, never jumped** — #444. Two 120s, deck b's first
+    /// beat ten milliseconds later than a's: a fiftieth of a beat, under the jump. Every
+    /// stretch's step must be within a percent of as cut — a jump would be hundreds of frames
+    /// — and the slip must have closed, to under a thousandth, within ten seconds.
+    #[test]
+    fn a_small_slip_is_pulled_in_by_speed() {
+        const A: (f64, f64) = (120.0, 0.0);
+        const B: (f64, f64) = (120.0, 0.01);
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, measured(A.0, A.1, 12, 1));
+        put(&mut handoff, DeckId::B, measured(B.0, B.1, 12, 2));
+        run(&mut rt, 2, 1);
+        shared.decks[1].sync.store(true, Ordering::Relaxed);
+        for d in &shared.decks {
+            d.playing.store(true, Ordering::Relaxed);
+        }
+        let at_first = behind(&shared, A, B);
+        assert!(
+            (at_first - 0.02).abs() < 1e-9,
+            "the fixture is {at_first} apart"
+        );
+        let mut fastest = 0.0f64;
+        for _ in 0..(10 * DEVICE as usize / PERIOD) {
+            let from = shared.decks[1].playhead();
+            run(&mut rt, 2, 1);
+            let step = (shared.decks[1].playhead() - from) / PERIOD as f64;
+            fastest = fastest.max((step - 1.0).abs());
+        }
+        assert!(
+            fastest <= 0.01 + 1e-9,
+            "a stretch moved at {fastest} off as cut"
+        );
+        assert!(fastest > 1e-4, "nothing was nudged at all");
+        let after = behind(&shared, A, B);
+        assert!(
+            after.abs() < 1e-3,
+            "after ten seconds, {after} of a beat apart"
+        );
+    }
+
+    /// **A synced deck playing alone keeps its speed** — #444. Deck b synced to a's 120 plays
+    /// at 0.96; a stops and its speed is moved; b is now what the room hears, and must stay
+    /// at 0.96 rather than follow a stopped deck. And a track with no grid on the other deck ends sync.
+    #[test]
+    fn a_synced_deck_playing_alone_keeps_its_speed() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, measured(120.0, 0.0, 4, 1));
+        put(&mut handoff, DeckId::B, measured(125.0, 0.0, 4, 2));
+        run(&mut rt, 2, 1);
+        shared.decks[1].sync.store(true, Ordering::Relaxed);
+        for d in &shared.decks {
+            d.playing.store(true, Ordering::Relaxed);
+        }
+        run(&mut rt, 2, 20);
+        // **And a's speed moved while it is stopped**: a deck following a stopped one would
+        // go to 120 × 1.05 / 125 = 1.008, which the room would hear.
+        shared.decks[0].playing.store(false, Ordering::Relaxed);
+        shared.decks[0]
+            .rate
+            .store(1.05f64.to_bits(), Ordering::Relaxed);
+        run(&mut rt, 2, 1);
+        let from = shared.decks[1].playhead();
+        run(&mut rt, 2, 20);
+        let rate = (shared.decks[1].playhead() - from) / (20 * PERIOD) as f64;
+        assert!((rate - 0.96).abs() < 1e-9, "alone, deck b plays at {rate}");
+        assert!(shared.decks[1].sync.load(Ordering::Relaxed));
+
+        put(
+            &mut handoff,
+            DeckId::A,
+            tone(440.0, DEVICE, DEVICE as usize, 3),
+        );
+        run(&mut rt, 2, 1);
+        assert!(
+            !shared.decks[1].sync.load(Ordering::Relaxed),
+            "synced to a deck with no grid"
+        );
+        let from = shared.decks[1].playhead();
+        run(&mut rt, 2, 4);
+        let rate = (shared.decks[1].playhead() - from) / (4 * PERIOD) as f64;
+        assert_eq!(rate, 1.0, "off sync, deck b is back at its own speed");
     }
 
     /// The interpolator is the file on a whole frame.
