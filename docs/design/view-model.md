@@ -383,6 +383,10 @@ loses information invisibly, which is what rules it out.
 **`1`–`n` is deferred, not rejected.** #278, filed separately and low priority. §4 records the cost; nobody has yet
 argued it is worth paying.
 
+**Answered 2026-12-01, by not paying it** (#420, `ui-direction.md` §4). `<leader>1`–`<leader>8` reach the views and bare
+digits stay counts: the stable positions were the case for digits, and the leader buys them for one keystroke instead of
+every count in the keymap.
+
 **The projection picker gets built and may get removed.** At five projections it is not needed. The set is expected to
 grow, the key is free, and a picker that feels wrong is one deletion — so the cheap experiment is to have it.
 

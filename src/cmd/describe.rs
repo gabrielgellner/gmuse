@@ -1,0 +1,185 @@
+//! **What a command does, in words** — #420, `ui-direction.md` step 2.
+//!
+//! The which-key panel and `<leader>?` printed the command a key runs — `view-next`,
+//! `go next-section`, `fold open-deep` — which is the language, not what it means. vimtracker
+//! keeps a description on every binding; this keeps one on every *command* instead, because
+//! gmuse binds command strings: a `:bind` a person makes is described as soon as it exists,
+//! and there is no second table of keys to keep in step with the first.
+//!
+//! **An exhaustive match**, so a new `Command` does not compile until it says what it does.
+
+use super::{AddTarget, Command, Fold, Mode, Motion, PaneTarget, Place, ViewId, parse};
+use crate::ui::picker::Source;
+
+/// A short phrase for what `cmd` does, lower case like the rest of the interface.
+pub fn describe(cmd: &Command) -> String {
+    // The words after the verb, for a command whose argument *is* the description.
+    let args = || {
+        let text = parse::format(cmd);
+        text.split_once(' ')
+            .map(|(_, rest)| rest.to_owned())
+            .unwrap_or_default()
+    };
+    match cmd {
+        Command::Up => "up a row".into(),
+        Command::Down => "down a row".into(),
+        Command::PageUp => "up a page".into(),
+        Command::PageDown => "down a page".into(),
+        Command::HalfPageUp => "up half a page".into(),
+        Command::HalfPageDown => "down half a page".into(),
+        Command::Top => "to the top".into(),
+        Command::Bottom => "to the bottom".into(),
+        Command::Activate => "open, or play".into(),
+        Command::Fold(fold) => match fold {
+            Fold::Open => "open the fold",
+            Fold::Close => "close the fold",
+            Fold::Toggle => "open or close the fold",
+            Fold::OpenDeep => "open the fold and all inside",
+            Fold::CloseDeep => "close the fold and all inside",
+            Fold::ToggleDeep => "open or close it and all inside",
+            Fold::All => "open every fold",
+            Fold::None => "close every fold",
+            Fold::More => "open one more level",
+            Fold::Less => "close one more level",
+            Fold::Only => "close every other fold",
+        }
+        .into(),
+        Command::Place(place) => match place {
+            Place::Top => "scroll this row to the top",
+            Place::Centre => "scroll this row to the middle",
+            Place::Bottom => "scroll this row to the bottom",
+        }
+        .into(),
+        Command::Go(motion) => match motion {
+            Motion::NextSibling => "next at this level",
+            Motion::PrevSibling => "previous at this level",
+            Motion::NextSection => "next section",
+            Motion::PrevSection => "previous section",
+            Motion::NextSectionEnd => "end of the next section",
+            Motion::PrevSectionEnd => "end of the previous section",
+            Motion::Parent => "up to the parent",
+            Motion::GroupEnd => "end of this group",
+            Motion::NextFold => "next fold",
+            Motion::PrevFold => "previous fold",
+        }
+        .into(),
+        Command::Playing => "go to what is playing".into(),
+        Command::ClearQueue => "clear the queue".into(),
+        Command::Remove => "remove the row".into(),
+        Command::Yank => "copy the row".into(),
+        Command::YankToEnd => "copy to the end".into(),
+        Command::Put { before: true } => "paste above".into(),
+        Command::Put { before: false } => "paste below".into(),
+        Command::Undo => "undo".into(),
+        Command::Redo => "redo".into(),
+        Command::RemoveToEnd => "remove to the end".into(),
+        Command::PaneNext => "the other pane".into(),
+        Command::PaneLeft => "the pane to the left".into(),
+        Command::PaneRight => "the pane to the right".into(),
+        Command::In { pane, cmd } => format!(
+            "{}, in the {} pane",
+            describe(cmd),
+            match pane {
+                PaneTarget::Tree => "list",
+                PaneTarget::Tracks => "tracks",
+            }
+        ),
+        Command::Play => "play".into(),
+        Command::Pause => "pause or play".into(),
+        Command::Cue => "back to the cue, or set it".into(),
+        Command::CuePreview => "hear from the cue while held".into(),
+        Command::Next => "next track".into(),
+        Command::Prev => "previous track".into(),
+        Command::Seek(_) => format!("seek {}", args()),
+        Command::Speed(_) => format!("speed {}", args()),
+        Command::Tempo(None) => "tempo off".into(),
+        Command::Tempo(Some(_)) => format!("tempo {}", args()),
+        Command::Eq(..) => format!("eq {}", args()),
+        Command::Sweep(_) => format!("filter {}", args()),
+        Command::Pfl(None) => "pre-listen on or off".into(),
+        Command::Pfl(Some(true)) => "pre-listen on".into(),
+        Command::Pfl(Some(false)) => "pre-listen off".into(),
+        Command::Record(true) => "record".into(),
+        Command::Record(false) => "stop recording".into(),
+        Command::Deck(..) => format!("deck {}", args()),
+        Command::Vol(_) => format!("volume {}", args()),
+        Command::Add { target, .. } => match target {
+            AddTarget::Library => "add to the library",
+            AddTarget::Playlist => "add to the playlist",
+            AddTarget::Queue => "add to the queue",
+            AddTarget::QueueNext => "play next",
+            AddTarget::View => "add to the view",
+        }
+        .into(),
+        Command::Rescan => "rescan the library".into(),
+        Command::Reshuffle => "shuffle again".into(),
+        Command::Set { .. } => format!("set {}", args()),
+        Command::Toggle(_) => format!("{} on or off", args()),
+        Command::Bind { .. } => "bind a key".into(),
+        Command::Unbind { .. } => "unbind a key".into(),
+        Command::View(id) => match id {
+            ViewId::Library => "the library",
+            ViewId::Sorted => "the library, flat",
+            ViewId::Playlist => "playlists",
+            ViewId::Filters => "pick a group",
+            ViewId::Guide => "the guide",
+            ViewId::Info => "info",
+        }
+        .into(),
+        Command::ViewNext => "next view".into(),
+        Command::ViewPrev => "previous view".into(),
+        Command::ViewForward => "next view".into(),
+        Command::ViewBack => "previous view".into(),
+        Command::InfoWindow => "info, beside".into(),
+        Command::QueuePanel => "the queue, beside".into(),
+        Command::QueueNext => "next in the queue".into(),
+        Command::QueuePrev => "previous in the queue".into(),
+        Command::Mode(Mode::Normal) => "leave transport mode".into(),
+        Command::Mode(Mode::Transport) => "transport mode".into(),
+        Command::SeekPercent => "seek to a percentage".into(),
+        Command::ViewLast => "the view you were in".into(),
+        Command::Playlist(_) => format!("playlist {}", args()),
+        Command::Queue(_) => format!("queue {}", args()),
+        Command::Collect(_) => format!("collect into {}", args()),
+        Command::File(None) => "file in a crate".into(),
+        Command::File(Some(_)) => format!("file in {}", args()),
+        Command::Export(_) => format!("export to {}", args()),
+        Command::Split(crate::ui::Axis::Horizontal) => "split, one above the other".into(),
+        Command::Split(crate::ui::Axis::Vertical) => "split, side by side".into(),
+        Command::Only => "back to one window".into(),
+        Command::OtherPane => "the other window".into(),
+        Command::Find(source) => match source {
+            Source::Tracks => "find a track".into(),
+            Source::Groups => "find a group".into(),
+            Source::Views => "pick a view".into(),
+            Source::Crates => "pick a crate".into(),
+            Source::Among(what) => format!("pick {what}"),
+        },
+        Command::Freeze(_) => format!("save the view as {}", args()),
+        Command::Rate(..) => format!("rate {}", args()),
+        Command::Filter(None) => "clear the filter".into(),
+        Command::Filter(Some(_)) => format!("filter {}", args()),
+        Command::Compose(_) => format!("view {}", args()),
+        Command::Info(None) => "what the library says about this".into(),
+        Command::Info(Some(_)) => format!("info {}", args()),
+        Command::Back => "back to where you came from".into(),
+        Command::Edit => "edit the view's query in $EDITOR".into(),
+        Command::Search { .. } => "search".into(),
+        Command::SearchNext => "next match".into(),
+        Command::SearchPrev => "previous match".into(),
+        Command::NoHighlight => "clear the highlight".into(),
+        Command::Help => "the keys that work here".into(),
+        Command::Quit => "quit".into(),
+        Command::QuitAll { force: false } => "quit and stop the engine".into(),
+        Command::QuitAll { force: true } => "quit and stop the engine, now".into(),
+    }
+}
+
+/// A binding's commands, described — `then` between them, as [`parse::one_line`] joins
+/// the commands themselves.
+pub fn describe_all(cmds: &[Command]) -> String {
+    cmds.iter()
+        .map(describe)
+        .collect::<Vec<_>>()
+        .join(", then ")
+}
