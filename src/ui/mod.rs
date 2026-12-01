@@ -14686,6 +14686,7 @@ mod tests {
             rate: 1.0,
             fader: 1.0,
             pfl: false,
+            grid: None,
         };
         let noted = Noted::default();
         *noted.3.lock().unwrap() = Some(Mixing {
@@ -14917,6 +14918,7 @@ mod tests {
             rate: 1.0,
             fader: 1.0,
             pfl: false,
+            grid: None,
         };
         Mixing {
             speed: 1.04,

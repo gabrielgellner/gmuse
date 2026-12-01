@@ -4606,7 +4606,7 @@ fn run_engine(
                     };
                     let recording = gmuse::model::id::Id::from_uuid(uuid);
                     let answer = self.desk.current();
-                    let Some((_, locator)) =
+                    let Some((encoding, locator)) =
                         answer.library.open(recording, &[self.desk.device()], &[])
                     else {
                         return Err(RpcError::new(
@@ -4615,10 +4615,13 @@ fn run_engine(
                         ));
                     };
                     let path = std::path::PathBuf::from(locator);
+                    // **The file's grid goes with it** (#442): the one this copy measured.
+                    let grid = encoding.grid;
                     let (tx, rx) = crossbeam_channel::bounded(1);
                     if !self.control.ask(gmuse::engine::control::Ask::LoadDeck {
                         deck,
                         path,
+                        grid,
                         force,
                         reply: tx,
                     }) {

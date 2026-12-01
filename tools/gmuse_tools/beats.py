@@ -69,6 +69,8 @@ FOLD_HIGH: Final = 176.0
 OCTAVE_SLACK: Final = 0.08
 #: Fewer beats than this is not enough music to fit a grid to.
 MIN_BEATS: Final = 32
+#: Which analyser wrote a grid (#442), so a better one can re-measure what this one did.
+GRID_ANALYSER: Final = 1
 #: The review file's columns, written even when empty so a stale file cannot stand.
 DISAGREE_COLUMNS: Final = ["known_bpm", "measured_bpm", "ratio", "artist", "title", "recording"]
 
@@ -151,6 +153,32 @@ def fit(beats: np.ndarray) -> Grid | None:
     )
 
 
+def placed(first_s: float, measured: float, bpm: float, downbeats: np.ndarray) -> tuple[float, int]:
+    """The grid at `bpm`, anchored where the bars are, and which beat opens a bar (#442).
+
+    `first_s` is the fitted grid's first beat at the `measured` tempo. At the same tempo or
+    an octave up it is still a beat; **an octave down, two first beats fit it** — every
+    other beat — and the tracker's downbeats choose the one the bars fall on. The bar's
+    phase is then where the downbeats land most often, counting the grid's beats from 0,
+    four to a bar. With no downbeats it is the first beat, and beat 0.
+    """
+    period, step = 60.0 / bpm, 60.0 / measured
+    downbeats = np.asarray(downbeats, dtype=np.float64)
+    candidates = [(first_s + m * step) % period for m in range(max(1, round(period / step)))]
+
+    def landing(first: float) -> int:
+        offset = (downbeats - first) / period
+        return int(np.sum(np.abs(offset - np.round(offset)) < 1 / 8))
+
+    first = max(candidates, key=landing) if downbeats.size else first_s % period
+    offset = (downbeats - first) / period
+    index = np.round(offset).astype(int)
+    near = np.abs(offset - index) < 1 / 8
+    if not near.any():
+        return float(first), 0
+    return float(first), int(np.bincount(index[near] % 4, minlength=4).argmax())
+
+
 def octave(bpm: float, known: float | None) -> float | None:
     """The measured tempo in the octave the library already believes, or a DJ's range.
 
@@ -215,6 +243,8 @@ class Tally:
     """What a run found, each kind counted apart because each means something different."""
 
     proposed: list[str] = field(default_factory=list)
+    #: How many of `proposed` are grids, said apart from the tempos in the report.
+    grids: int = 0
     disagree: list[dict[str, object]] = field(default_factory=list)
     untempo: set[str] = field(default_factory=set)
     unsure: int = 0
@@ -229,7 +259,7 @@ def measure(a2b: Tracker, row: dict[str, Any], known: float | None, tally: Tally
     if audio is None:
         tally.unreadable += 1
         return
-    beats, _downbeats = a2b(audio, RATE)
+    beats, downbeats = a2b(audio, RATE)
     grid = fit(np.asarray(beats))
     if grid is None or not grid.confident():
         tally.unsure += 1
@@ -252,6 +282,23 @@ def measure(a2b: Tracker, row: dict[str, Any], known: float | None, tally: Tally
         tally.proposed.append(
             json.dumps({"fact": "tempo", "recording": row["recording"], "bpm": round(bpm, 2), "basis": "inferred"})
         )
+        # **And where this file's beats fall** (#442): of the copy measured, because a grid
+        # is of the bytes and another copy can start at another moment.
+        if row.get("encoding"):
+            first, phase = placed(grid.first_s, grid.bpm, bpm, np.asarray(downbeats))
+            tally.proposed.append(
+                json.dumps(
+                    {
+                        "fact": "grid",
+                        "encoding": row["encoding"],
+                        "bpm": round(bpm, 4),
+                        "first_beat_s": round(first, 6),
+                        "bar_phase": phase,
+                        "analyser": GRID_ANALYSER,
+                    }
+                )
+            )
+            tally.grids += 1
 
 
 def propose(out: Path, *, everything: bool, device: str | None) -> None:
@@ -293,7 +340,7 @@ def propose(out: Path, *, everything: bool, device: str | None) -> None:
 
 def report(tally: Tally, out: Path, review: Path) -> None:
     """One sentence per kind of outcome, so "not proposed" never hides why."""
-    print(f"{len(tally.proposed)} tempo(s) -> {out}")
+    print(f"{len(tally.proposed) - tally.grids} tempo(s) and {tally.grids} grid(s) -> {out}")
     for count, sentence in (
         (len(tally.disagree), f"measured confidently and disagreeing with the library, not proposed -> {review}"),
         (tally.unsure, "recording(s) measured without a steady grid, not proposed"),

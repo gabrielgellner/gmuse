@@ -980,6 +980,7 @@ impl Librarian {
                     gain: None,
                     levels: cat.levels.get(id).copied().unwrap_or_default(),
                     encoder_delay: None,
+                    grid: cat.grids.get(id).copied(),
                 },
             );
         }
@@ -2968,6 +2969,7 @@ mod tests {
                 gain: None,
                 levels: Default::default(),
                 encoder_delay: None,
+                grid: None,
             },
         );
         for id in [one, shadow, missing] {
@@ -3061,6 +3063,7 @@ mod tests {
                 gain: None,
                 levels: Default::default(),
                 encoder_delay: None,
+                grid: None,
             },
         );
         l.draw();
@@ -4393,6 +4396,66 @@ mod tests {
     ///
     /// With the measurement in the model it is a filter, and the track is
     /// still there to play in the meantime.
+    /// **A file's grid reaches the encoding a deck is handed** — #442. Two copies, one
+    /// measured: the measured one carries its grid and the other none, and a re-measure wins.
+    #[test]
+    fn a_measured_grid_is_on_its_encoding() {
+        use crate::facts::{Fact, Grid};
+        use crate::model::entity::Device;
+        use crate::model::instance::{Instance, Scanned};
+
+        let mut i = Instance::new(Id::<Device>::derived(b"laptop"));
+        let (one, two) = (
+            crate::audio_id::AudioId { scheme: 1, hash: 1 },
+            crate::audio_id::AudioId { scheme: 1, hash: 2 },
+        );
+        i.ingest(
+            100,
+            &[
+                Scanned {
+                    audio: one,
+                    title: "One".into(),
+                    artist: "Someone".into(),
+                    ..Default::default()
+                },
+                Scanned {
+                    audio: two,
+                    title: "Two".into(),
+                    artist: "Someone".into(),
+                    ..Default::default()
+                },
+            ],
+        );
+        let grid = |bpm_milli| Grid {
+            bpm_milli,
+            first_beat_us: 418_500,
+            bar_phase: 2,
+            analyser: 1,
+        };
+        let measured = Id::of_audio(&one);
+        i.append_fact(
+            200,
+            Fact::EncodingGridMeasured {
+                encoding: measured,
+                grid: grid(127_996),
+            },
+        );
+        i.append_fact(
+            300,
+            Fact::EncodingGridMeasured {
+                encoding: measured,
+                grid: grid(128_001),
+            },
+        );
+        let l = Librarian::from_catalogue(&i.catalogue());
+        assert_eq!(
+            l.encodings.encodings[&measured].grid,
+            Some(grid(128_001)),
+            "the re-measure"
+        );
+        assert_eq!(l.encodings.encodings[&Id::of_audio(&two)].grid, None);
+    }
+
     #[test]
     fn a_transcode_is_a_row_with_a_verdict() {
         use crate::model::encoding::{Format, Verdict};

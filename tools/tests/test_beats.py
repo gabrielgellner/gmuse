@@ -117,3 +117,58 @@ def test_a_confident_disagreement_is_reported_not_proposed(monkeypatch: pytest.M
     beats.measure(reading(64.01), row, 128.0, tally)
     assert len(tally.proposed) == 1, tally
     assert '"bpm": 128.02' in tally.proposed[0]
+
+
+def test_a_bar_opens_where_the_downbeats_land() -> None:
+    """The grid stays where it was fitted, and the downbeats say which beat opens a bar (#442)."""
+    from gmuse_tools.beats import placed  # noqa: PLC0415
+
+    period = 60 / 128
+    # Downbeats on beats 1, 5, 9…: a bar opens on the second beat of the grid.
+    downbeats = 0.3 + period * np.arange(1, 200, 4)
+    first, phase = placed(0.3, 128.0, 128.0, downbeats)
+    assert first == pytest.approx(0.3)
+    assert phase == 1
+    # **With no downbeats there is no bar to say**, and the first beat opens one.
+    assert placed(0.3, 128.0, 128.0, np.array([])) == pytest.approx((0.3, 0))
+
+
+def test_an_octave_down_the_bars_choose_which_beat_is_first() -> None:
+    """At half the measured tempo, every other beat is a beat; the downbeats choose which."""
+    from gmuse_tools.beats import placed  # noqa: PLC0415
+
+    step = 60 / 128
+    # The bars fall on the measured grid's odd beats, so the half-time grid starts on beat 1.
+    downbeats = 0.1 + step * np.arange(1, 400, 4)
+    first, _ = placed(0.1, 128.0, 64.0, downbeats)
+    assert first == pytest.approx(0.1 + step), first
+    # The instrument: the same bars a beat later choose the other one.
+    later, _ = placed(0.1, 128.0, 64.0, downbeats + step)
+    assert later == pytest.approx(0.1), later
+
+
+def test_a_measured_copy_proposes_its_grid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Beside its tempo, the copy measured proposes where its beats fall, keyed by encoding."""
+    import json  # noqa: PLC0415
+
+    from gmuse_tools import beats  # noqa: PLC0415
+
+    monkeypatch.setattr(beats, "decode", lambda _path: np.zeros(beats.RATE * 60, dtype=np.float32))
+    played = track(128.0, jitter_ms=1.0)
+    bars = played[2::4]
+    row = {"recording": "r1", "encoding": "e1", "locator": "/x.flac"}
+    tally = beats.Tally()
+    beats.measure(lambda _audio, _rate: (played, bars), row, 128.0, tally)
+    grids = [json.loads(p) for p in tally.proposed if json.loads(p)["fact"] == "grid"]
+    assert len(grids) == 1, tally.proposed
+    grid = grids[0]
+    assert grid["encoding"] == "e1"
+    assert grid["bpm"] == pytest.approx(128.0, abs=0.01)
+    assert grid["first_beat_s"] == pytest.approx(0.31 % (60 / 128), abs=0.02)
+    assert grid["bar_phase"] in range(4)
+    assert tally.grids == 1
+    # A row naming no encoding has no file to say a grid of.
+    no_copy = beats.Tally()
+    beats.measure(lambda _audio, _rate: (played, bars), {"recording": "r2", "locator": "/x"}, 128.0, no_copy)
+    assert no_copy.grids == 0
+    assert len(no_copy.proposed) == 1

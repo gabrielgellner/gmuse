@@ -64,6 +64,9 @@ pub struct Deck {
     /// The channel fader's position, where 1.0 is unity.
     pub fader: f32,
     pub pfl: bool,
+    /// **Where its beats fall** — #442, `None` with nothing loaded or nothing measured.
+    #[serde(default)]
+    pub grid: Option<super::deck::Grid>,
 }
 
 /// **How far a deck may stray from where it should be** before that is news.
@@ -129,6 +132,7 @@ mod tests {
             rate: 1.0,
             fader: 1.0,
             pfl: false,
+            grid: None,
         };
         Mixing {
             speed: 1.0,

@@ -108,6 +108,17 @@ pub enum Proposal {
         cliff_db: Option<u16>,
         analyser: u16,
     },
+    /// **Where a file's beats fall** — #442. `gmuse-tools beats`' output, in the units a tool
+    /// measures in: beats a minute and seconds. Turned into the fact's whole units here, at
+    /// the boundary, so a tool never writes thousandths it would have to get right.
+    Grid {
+        encoding: Id<Encoding>,
+        bpm: f64,
+        first_beat_s: f64,
+        /// Which beat opens a bar, counting the first as 0.
+        bar_phase: u8,
+        analyser: u16,
+    },
     /// **A tempo, and who says so** — #138. An analyser's output (`inferred`), or a person
     /// fixing a half-time reading (`manual`); the fold answers with the highest basis.
     ///
@@ -1161,6 +1172,7 @@ impl Proposal {
     pub fn subject(&self) -> Subject {
         match self {
             Proposal::Measured { encoding, .. }
+            | Proposal::Grid { encoding, .. }
             | Proposal::Identified { encoding, .. }
             | Proposal::Placed { encoding, .. } => Subject::Encoding(*encoding),
             Proposal::GenreAssigned { recording, .. }
@@ -1436,6 +1448,36 @@ fn into_facts(
             cliff_db,
             analyser,
         }],
+        // **Refused when it cannot be a grid**: a tempo off the end of what a fader can reach, a
+        // first beat before the file starts, or a bar of more than four.
+        Proposal::Grid {
+            encoding,
+            bpm,
+            first_beat_s,
+            bar_phase,
+            analyser,
+        } => {
+            if !(bpm.is_finite() && (20.0..=400.0).contains(&bpm)) {
+                return Err(format!("{bpm} is not a tempo a grid can have"));
+            }
+            if !(first_beat_s.is_finite() && first_beat_s >= 0.0) {
+                return Err(format!(
+                    "a first beat at {first_beat_s}s is before the file"
+                ));
+            }
+            if bar_phase > 3 {
+                return Err(format!("beat {bar_phase} cannot open a bar of four"));
+            }
+            vec![Fact::EncodingGridMeasured {
+                encoding,
+                grid: crate::facts::Grid {
+                    bpm_milli: (bpm * 1000.0).round() as u32,
+                    first_beat_us: (first_beat_s * 1e6).round() as u64,
+                    bar_phase,
+                    analyser,
+                },
+            }]
+        }
         Proposal::Tempo {
             recording,
             bpm,
@@ -2480,6 +2522,64 @@ pub(crate) mod tests {
             r#"{{"fact":"measured","encoding":"{}","cutoff_hz":{hz},"analyser":1}}"#,
             enc(e)
         )
+    }
+
+    /// **A grid, in a tool's units, becomes a fact in whole ones** — #442: `beats` writes
+    /// beats a minute and seconds, and the log keeps thousandths and microseconds.
+    #[test]
+    fn a_grid_becomes_a_fact_in_whole_units() {
+        let line = format!(
+            r#"{{"fact":"grid","encoding":"{}","bpm":127.9962,"first_beat_s":0.4185,"bar_phase":2,"analyser":1}}"#,
+            enc(1)
+        );
+        let (records, report) = parse(&line, dev(), 100, HELD);
+        assert_eq!(report.applied, 1, "{report}");
+        assert_eq!(
+            records.iter().next().unwrap().fact,
+            Fact::EncodingGridMeasured {
+                encoding: enc(1),
+                grid: crate::facts::Grid {
+                    bpm_milli: 127_996,
+                    first_beat_us: 418_500,
+                    bar_phase: 2,
+                    analyser: 1,
+                },
+            }
+        );
+    }
+
+    /// **And what cannot be a grid is refused, said, and not written.**
+    #[test]
+    fn a_grid_that_cannot_be_one_is_refused() {
+        for (bpm, first, phase) in [
+            ("1000", "0.1", "0"),
+            ("128", "-0.5", "0"),
+            ("128", "0.1", "4"),
+        ] {
+            let line = format!(
+                r#"{{"fact":"grid","encoding":"{}","bpm":{bpm},"first_beat_s":{first},"bar_phase":{phase},"analyser":1}}"#,
+                enc(1)
+            );
+            let (records, report) = parse(&line, dev(), 100, HELD);
+            assert!(records.is_empty(), "{bpm} {first} {phase} was written");
+            assert_eq!(report.refused.len(), 1, "{bpm} {first} {phase}: {report}");
+        }
+    }
+
+    /// The beat a moment is on, and where a beat is: the two questions sync asks a grid.
+    #[test]
+    fn a_grid_says_where_its_beats_fall() {
+        let grid = crate::facts::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 250_000,
+            bar_phase: 0,
+            analyser: 1,
+        };
+        assert_eq!(grid.period(), 0.5);
+        assert_eq!(grid.beat(0), 0.25);
+        assert_eq!(grid.beat(4), 2.25);
+        assert_eq!(grid.beat(-1), -0.25);
+        assert_eq!(grid.beats_at(1.5), 2.5);
     }
 
     /// The shape `quality.py` writes: a measurement about **an encoding**,

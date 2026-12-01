@@ -211,6 +211,12 @@ impl DeckShared {
 /// asks that share it, and the render step never sees it.
 pub type Overviews = Arc<std::sync::Mutex<[Option<Overview>; DECKS]>>;
 
+/// **A file's beat grid** — #442, as the library measured it.
+pub use gmuse_ids::encoding::Grid;
+
+/// **Each deck's grid, for asking** — #442, set when its track lands, as the overview is.
+pub type Grids = Arc<std::sync::Mutex<[Option<Grid>; DECKS]>>;
+
 /// What the loader said about a load.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeckNews {
@@ -231,7 +237,12 @@ pub enum DeckNews {
 /// A request to the loader.
 #[derive(Debug)]
 pub enum LoadCmd {
-    Load { deck: DeckId, path: PathBuf },
+    Load {
+        deck: DeckId,
+        path: PathBuf,
+        /// The file's beat grid, if the library has measured it (#442).
+        grid: Option<Grid>,
+    },
 }
 
 /// The rings between the loader and the render step, made in a pair.
@@ -263,18 +274,19 @@ pub(super) fn run(
     shared: Arc<Shared>,
     events: Sender<PlayerEvent>,
     overviews: Overviews,
+    grids: Grids,
 ) {
     let mut next_id = 1u64;
     // Decoded and waiting for room in the ring, in the order they were asked for.
-    let mut waiting: VecDeque<(Load, PathBuf, Overview)> = VecDeque::new();
+    let mut waiting: VecDeque<(Load, PathBuf, Overview, Option<Grid>)> = VecDeque::new();
     // Handed over, and not yet seen on the deck.
-    let mut handed: Vec<(DeckId, u64, PathBuf, Duration, Overview)> = Vec::new();
+    let mut handed: Vec<(DeckId, u64, PathBuf, Duration, Overview, Option<Grid>)> = Vec::new();
     let say = |deck: DeckId, news: DeckNews| {
         let _ = events.try_send(PlayerEvent::Deck { deck, news });
     };
     loop {
         match cmds.recv_timeout(LOADER_TICK) {
-            Ok(LoadCmd::Load { deck, path }) => match super::decode::whole(&path) {
+            Ok(LoadCmd::Load { deck, path, grid }) => match super::decode::whole(&path) {
                 Ok((samples, rate)) => {
                     let glance = overview(&samples);
                     let buffer = Box::new(Buffer {
@@ -283,7 +295,7 @@ pub(super) fn run(
                         id: next_id,
                     });
                     next_id += 1;
-                    waiting.push_back((Load { deck, buffer }, path, glance));
+                    waiting.push_back((Load { deck, buffer }, path, glance, grid));
                 }
                 Err(e) => say(
                     deck,
@@ -297,21 +309,26 @@ pub(super) fn run(
             Err(RecvTimeoutError::Disconnected) => break,
         }
         while handoff.loads.slots() > 0
-            && let Some((load, path, glance)) = waiting.pop_front()
+            && let Some((load, path, glance, grid)) = waiting.pop_front()
         {
             let duration =
                 Duration::from_secs_f64(load.buffer.frames() as f64 / f64::from(load.buffer.rate));
-            handed.push((load.deck, load.buffer.id, path, duration, glance));
+            handed.push((load.deck, load.buffer.id, path, duration, glance, grid));
             // The ring had a slot, and only this thread pushes.
             let _ = handoff.loads.push(load);
         }
-        handed.retain(|(deck, id, path, duration, glance)| {
+        handed.retain(|(deck, id, path, duration, glance, grid)| {
             let on = shared.decks[deck.index()].loaded.load(Ordering::Acquire);
             if on == *id {
                 // **Kept where anyone may ask for it**, then said: a view that attaches later
                 // asks the handle rather than waiting for a load that has been and gone.
                 if let Ok(mut held) = overviews.lock() {
                     held[deck.index()] = Some(Arc::clone(glance));
+                }
+                // **And its grid, with it** (#442): a deck that has a new track has that
+                // track's grid, or none — never the last one's.
+                if let Ok(mut held) = grids.lock() {
+                    held[deck.index()] = *grid;
                 }
                 say(
                     *deck,

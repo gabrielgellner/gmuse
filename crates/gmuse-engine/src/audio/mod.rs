@@ -854,6 +854,8 @@ pub struct PlayerHandle {
     loader: Option<std::thread::JoinHandle<()>>,
     /// **Each deck's overview** — #426, kept by the loader for anyone to ask.
     overviews: deck::Overviews,
+    /// **Each deck's beat grid** — #442, kept the same way.
+    grids: deck::Grids,
 }
 
 /// **A load refused**, because the deck is playing and the load was not forced — #416,
@@ -905,11 +907,13 @@ impl PlayerHandle {
         let (record, recorder) =
             Self::recorder(taken, Arc::clone(&shared), device_rate, evt_tx.clone());
         let overviews = deck::Overviews::default();
+        let grids = deck::Grids::default();
         let (deck_loads, loader) = Self::loader(
             handoff,
             Arc::clone(&shared),
             evt_tx.clone(),
             Arc::clone(&overviews),
+            Arc::clone(&grids),
         );
         let dec_shared = Arc::clone(&shared);
         let decoder = std::thread::Builder::new()
@@ -941,6 +945,7 @@ impl PlayerHandle {
             deck_loads: Some(deck_loads),
             loader: Some(loader),
             overviews,
+            grids,
         })
     }
 
@@ -984,11 +989,13 @@ impl PlayerHandle {
         let (evt_tx, evt_rx) = bounded::<PlayerEvent>(64);
         let (record, recorder) = Self::recorder(taken, Arc::clone(&shared), RATE, evt_tx.clone());
         let overviews = deck::Overviews::default();
+        let grids = deck::Grids::default();
         let (deck_loads, loader) = Self::loader(
             handoff,
             Arc::clone(&shared),
             evt_tx.clone(),
             Arc::clone(&overviews),
+            Arc::clone(&grids),
         );
         let dec_shared = Arc::clone(&shared);
         let decoder = std::thread::Builder::new()
@@ -1021,6 +1028,7 @@ impl PlayerHandle {
             deck_loads: Some(deck_loads),
             loader: Some(loader),
             overviews,
+            grids,
         })
     }
 
@@ -1045,11 +1053,12 @@ impl PlayerHandle {
         shared: Arc<Shared>,
         events: Sender<PlayerEvent>,
         overviews: deck::Overviews,
+        grids: deck::Grids,
     ) -> (Sender<deck::LoadCmd>, std::thread::JoinHandle<()>) {
         let (tx, rx) = bounded::<deck::LoadCmd>(8);
         let loader = std::thread::Builder::new()
             .name("gmuse-deck-load".into())
-            .spawn(move || deck::run(rx, handoff, shared, events, overviews))
+            .spawn(move || deck::run(rx, handoff, shared, events, overviews, grids))
             .expect("failed to spawn deck loader thread");
         (tx, loader)
     }
@@ -1065,13 +1074,14 @@ impl PlayerHandle {
         &self,
         deck: deck::DeckId,
         path: PathBuf,
+        grid: Option<deck::Grid>,
         force: bool,
     ) -> Result<(), DeckPlaying> {
         if !force && self.deck_playing(deck) {
             return Err(DeckPlaying(deck));
         }
         if let Some(tx) = &self.deck_loads {
-            let _ = tx.try_send(deck::LoadCmd::Load { deck, path });
+            let _ = tx.try_send(deck::LoadCmd::Load { deck, path, grid });
         }
         Ok(())
     }
@@ -1448,6 +1458,12 @@ impl PlayerHandle {
         Routing::from_u8(self.shared.routing.load(Ordering::Relaxed))
     }
 
+    /// **Where the beats fall on what is on a deck** — #442, or `None` with nothing loaded or
+    /// nothing measured.
+    pub fn deck_grid(&self, deck: deck::DeckId) -> Option<deck::Grid> {
+        self.grids.lock().ok()?[deck.index()]
+    }
+
     /// **The overview of what is on a deck** — #426, or `None` with nothing loaded yet.
     pub fn deck_overview(&self, deck: deck::DeckId) -> Option<deck::Overview> {
         self.overviews.lock().ok()?[deck.index()].clone()
@@ -1486,6 +1502,7 @@ impl PlayerHandle {
                 rate: self.deck_rate(d),
                 fader: self.deck_fader(d),
                 pfl: self.deck_pfl(d),
+                grid: self.deck_grid(d),
             }),
         }
     }
@@ -1775,8 +1792,28 @@ pub(crate) mod tests {
             None,
             "an overview of nothing"
         );
-        player.load_deck(DeckId::B, track.clone(), false).unwrap();
+        // **With its grid** (#442), which the deck holds once the track lands.
+        let grid = deck::Grid {
+            bpm_milli: 128_000,
+            first_beat_us: 250_000,
+            bar_phase: 1,
+            analyser: 1,
+        };
+        player
+            .load_deck(DeckId::B, track.clone(), Some(grid), false)
+            .unwrap();
         assert_eq!(loaded(&player), Duration::from_secs(2));
+        assert_eq!(player.deck_grid(DeckId::B), Some(grid));
+        assert_eq!(
+            player.mixing().decks[1].grid,
+            Some(grid),
+            "the mixing does not say it"
+        );
+        assert_eq!(
+            player.deck_grid(DeckId::A),
+            None,
+            "deck a has deck b's grid"
+        );
         // **And its overview is kept for asking** (#426): on deck b, and only deck b.
         let glance = player.deck_overview(DeckId::B).expect("no overview kept");
         assert_eq!(glance.len(), deck::OVERVIEW_BINS);
@@ -1811,11 +1848,18 @@ pub(crate) mod tests {
         );
 
         assert_eq!(
-            player.load_deck(DeckId::B, track.clone(), false),
+            player.load_deck(DeckId::B, track.clone(), None, false),
             Err(DeckPlaying(DeckId::B))
         );
-        player.load_deck(DeckId::B, track.clone(), true).unwrap();
+        player
+            .load_deck(DeckId::B, track.clone(), None, true)
+            .unwrap();
         loaded(&player);
+        assert_eq!(
+            player.deck_grid(DeckId::B),
+            None,
+            "an unmeasured track kept the last one's grid"
+        );
         assert!(
             !player.deck_playing(DeckId::B),
             "a forced load arrives paused"
@@ -1891,7 +1935,7 @@ pub(crate) mod tests {
         let track = dir.join("sine.wav");
         wav(&track, 48_000 * 4);
         let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
-        player.load_deck(DeckId::A, track, false).unwrap();
+        player.load_deck(DeckId::A, track, None, false).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             assert!(std::time::Instant::now() < deadline, "never loaded");

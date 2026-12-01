@@ -112,11 +112,16 @@ with a dependency decision attached (§9). Vinyl mode is what every controller d
 
 ## 4. The beat grid
 
-An **analysis artifact**, per §11.4: computed by an analysis worker, keyed by the audio hash, delivered once per load
-and never streamed (I12). The first version is the constant grid every DJ program starts from:
+**A fact about the file** — `Fact::EncodingGridMeasured`, keyed by the encoding — measured by the beat analyser and
+delivered once per load, never streamed (I12). This said an analysis artifact in a cache, per the engine's §11.4, and
+was changed on 2026-12-01 (#442, Decision Log): a grid is a measurement of the bytes as a cutoff is, so it is kept the
+way `EncodingMeasured` is, durable and queryable, rather than in a cache whose loss costs hours of analysis. **Per
+encoding**, because two files of one performance can start at different moments. The first version is the constant grid
+every DJ program starts from:
 
 - **tempo**, to at least the hundredth, and the reason the analyser writes `RecordingTempoAsserted` too;
-- **the first downbeat**, as a source-frame offset.
+- **the first beat**, in microseconds from the start of the file, and **which beat opens a bar** (0–3): the downbeat,
+  four beats to a bar.
 
 A beat's position is then `first + n × (60 / tempo) × source rate`, which is all sync, beatjump (`8z` in deck mode,
 D-18) and quantize need. **Variable grids** (live drums, tempo changes) come later and do not change that interface: a
