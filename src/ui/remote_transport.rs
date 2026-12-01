@@ -74,6 +74,10 @@ struct Heard {
     /// **The last meters, and when** — #426. Stale is silence: the engine says silence once
     /// and then nothing, and a dropped subscription says nothing at all.
     meters: Option<(crate::audio::meter::Meters, Instant)>,
+    /// **Each deck's overview, and the length it was asked for at** — #426. From the news when
+    /// a deck loads, or asked for once when the mixing says a deck holds a track of a length
+    /// this has not asked about: a view that attached after the load has had no news.
+    overviews: [Option<(Option<crate::audio::deck::Overview>, f64)>; 2],
 }
 
 impl Default for Heard {
@@ -88,6 +92,7 @@ impl Default for Heard {
             fader: 1.0,
             mixing: None,
             meters: None,
+            overviews: [None, None],
         }
     }
 }
@@ -264,6 +269,21 @@ impl Remote {
                                     }
                                 }
                                 Topic::Engine => {
+                                    // A deck's overview comes with its news, once a load.
+                                    if let (Some(deck), Some(bins), Some(length)) = (
+                                        event.body["deck"]
+                                            .as_str()
+                                            .and_then(crate::audio::deck::DeckId::parse),
+                                        event.body["overview"].as_array(),
+                                        event.body["duration"].as_f64(),
+                                    ) {
+                                        let glance: crate::audio::deck::Overview = bins
+                                            .iter()
+                                            .map(|b| b.as_u64().unwrap_or(0) as u8)
+                                            .collect();
+                                        heard.lock().expect("heard").overviews[deck.index()] =
+                                            Some((Some(glance), length));
+                                    }
                                     if let Some(notice) = notice_of(&event.body) {
                                         said.lock().expect("notices").push(notice);
                                     }
@@ -568,6 +588,38 @@ impl Transport for Remote {
         })
     }
 
+    /// **From the news, or asked for once a load** — keyed by the deck's length, because the
+    /// mixing says what is on a deck and a different length is a different track.
+    fn deck_overview(
+        &self,
+        deck: crate::audio::deck::DeckId,
+    ) -> Option<crate::audio::deck::Overview> {
+        let length = self.mixing()?.decks[deck.index()].length?;
+        if let Some((held, at)) = &self.heard.lock().expect("heard").overviews[deck.index()]
+            && (*at - length).abs() < 0.01
+        {
+            return held.clone();
+        }
+        let asked = self
+            .client
+            .call(
+                gmuse_proto::request::method::DECK_OVERVIEW,
+                Some(serde_json::json!({ "deck": deck.label() })),
+            )
+            .ok()
+            .and_then(|r| {
+                r["overview"].as_array().map(|bins| {
+                    bins.iter()
+                        .map(|b| b.as_u64().unwrap_or(0) as u8)
+                        .collect::<crate::audio::deck::Overview>()
+                })
+            });
+        // Remembered even when it is `None`, so a deck with no overview is asked once a load
+        // and not once a frame.
+        self.heard.lock().expect("heard").overviews[deck.index()] = Some((asked.clone(), length));
+        asked
+    }
+
     fn want_meters(&self, on: bool) {
         let topics = [Topic::Meters];
         let _ = if on {
@@ -737,6 +789,7 @@ mod tests {
             fader: 1.0,
             mixing: None,
             meters: None,
+            overviews: [None, None],
         };
 
         let running = Remote::extrapolated(&held(1.0));

@@ -6943,3 +6943,17 @@ Read these for the audio plumbing. None of them implement cmus's library model �
     frame, so the socket still carries only windows. Measured again against `main` alongside, pair by pair: 1.90/1.90,
     2.10/3.25 and then 3.50/3.35, 3.35/3.40, 3.45/3.45 with two decks playing as the machine's load rose from 12 to 70 —
     the outlier was the load, and the pairs agree.
+- **2026-12-01** **The first images, by kitty's graphics protocol (#426).** A deck's waveform, in the mixer. The
+  protocol is **copied from vimtracker** (`graphics/protocol.rs`), as its DSP was: the placeholder character U+10EEEE,
+  kitty's 297 row-and-column marks, the commands, and the question at start. An image is sent once and placed by text —
+  each cell it covers is a placeholder whose colour is the image's id — so ratatui draws it as it draws anything, and a
+  popup draws over it.
+  - **No dependency.** vimtracker sends PNG through an encoder and the `base64` crate; this sends raw RGBA (`f=32`) and
+    has its own twenty-line base64, because that is all of either that is needed. A waveform is a few kilobytes, sent
+    once a load.
+  - **A named colour is taken as Frappé's** (`theme::rgb_of`) wherever pixels or a blend need red, green and blue — the
+    waveform's colour, the meters' fade and trail. The default theme names its colours so a themed terminal decides
+    them, and an image cannot be told "the terminal's blue"; Frappé is the palette the defaults are written for, so it
+    is the nearest guess, and a theme that gives exact colours is exact.
+  - **Without the protocol it is text**, eighth-blocks rising from the bottom, and every test terminal is that. The
+    question is asked before the screen is taken, like the keyboard's, and `GMUSE_GRAPHICS=0` skips it.

@@ -2899,6 +2899,11 @@ fn run_tui(
     // yes would leave a verb that silently does nothing.
     state.hold_capable =
         ratatui::crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
+    // **And whether it draws images** — #426, asked the same way and at the same moment: the
+    // answer comes back as input, so it must be read before anything else reads the keyboard.
+    // `GMUSE_GRAPHICS=0` skips the question, and a waveform is drawn in text.
+    state.graphics = std::env::var("GMUSE_GRAPHICS").map_or(true, |v| v != "0")
+        && gmuse::ui::graphics::supported().unwrap_or(false);
 
     let mut terminal = ratatui::init();
     hold_on(state.hold_capable);

@@ -9,6 +9,7 @@
 /// to be able to read it. Re-exported here because it was `ui::fold` for its whole life and a
 /// path is not worth churning.
 pub use gmuse_library::fold;
+pub mod graphics;
 pub mod holding;
 pub mod holding_remote;
 pub mod list;
@@ -23,6 +24,7 @@ pub mod statusline;
 pub mod theme;
 pub mod transport;
 pub mod tree;
+mod waveform;
 
 use std::io;
 use std::path::PathBuf;
@@ -902,6 +904,12 @@ pub struct Ui {
     pub meter_board: meter::Meterboard,
     /// When the meters last moved on, so each frame moves them by the time it took.
     pub meter_at: Option<Instant>,
+    /// **Whether this terminal draws images** — #426, asked once at start. Off, a waveform is
+    /// drawn in text; and off in every test, whose terminal is a buffer.
+    pub graphics: bool,
+    /// **The images a draw asked for, and what the terminal already has** — sent between
+    /// frames, by the loop that owns the terminal.
+    pub pictures: std::cell::RefCell<graphics::Pictures>,
     /// The page last built, and what it was built for — #128.
     ///
     /// **A frame redraws every 200ms whether or not anything moved**, and
@@ -1026,6 +1034,8 @@ impl Ui {
             metering: false,
             meter_board: meter::Meterboard::default(),
             meter_at: None,
+            graphics: false,
+            pictures: std::cell::RefCell::default(),
             // **The fact log starts folded** (#128). Eleven facts is fine
             // and eleven hundred is not, and what a reader opened the panel
             // for is almost never the log. One keystroke opens it.
@@ -1531,7 +1541,9 @@ where
 
 pub fn run<B>(terminal: &mut Terminal<B>, ui: &mut Ui, ctx: &Context<'_>) -> io::Result<Stop>
 where
-    B: ratatui::backend::Backend<Error = io::Error>,
+    // **And written to directly**, for the images a frame placed (#426): they go to the
+    // terminal beside the frame rather than through ratatui's buffer, which holds only text.
+    B: ratatui::backend::Backend<Error = io::Error> + io::Write,
 {
     while !ui.quit {
         if let Some(why) = ui.stop.take() {
@@ -1548,6 +1560,11 @@ where
         // Only frames over the threshold, so a quiet session writes nothing.
         let began = Instant::now();
         terminal.draw(|frame| draw(frame, ui, ctx))?;
+        // **The images the frame placed, sent if the terminal has not got them** — #426. The
+        // placeholders are already on screen; the terminal fills them in when the image lands.
+        if ui.graphics && ui.pictures.borrow().pending() {
+            ui.pictures.borrow_mut().send(terminal.backend_mut())?;
+        }
         let drew = began.elapsed();
         let page = ui.page_cost.take();
         if drew >= SLOW_FRAME {
@@ -15067,6 +15084,116 @@ mod tests {
         );
     }
 
+    /// **A deck's waveform, on its own strip, with the playhead under it** — #426. Deck a holds
+    /// a track loud for its first half and is a tenth of the way in; deck b holds nothing.
+    /// In text first, as every test terminal is; then as images, which are placeholders on
+    /// screen and one transmission off it, and none the second frame.
+    #[test]
+    fn a_decks_waveform_is_on_its_strip_with_the_playhead_under_it() {
+        let store = fixture();
+        let noted = Noted::default();
+        *noted.3.lock().unwrap() = Some(a_mixing());
+        let half: crate::audio::deck::Overview =
+            (0..512).map(|i| if i < 256 { 255 } else { 0 }).collect();
+        noted.5.lock().unwrap()[0] = Some(half);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        press(&mut ui, &ctx, "<leader> 4");
+
+        let out = render(&ui, &ctx, 130, 34);
+        assert_eq!(out.matches('▲').count(), 1, "one ruler, on deck a:\n{out}");
+        // Positions in characters, not bytes: the borders are several bytes each.
+        let column_of =
+            |line: &str, needle: &str| line.find(needle).map(|at| line[..at].chars().count());
+        let ruler: Vec<char> = out
+            .lines()
+            .find(|l| l.contains('▲'))
+            .unwrap()
+            .chars()
+            .collect();
+        let (a, b) = (
+            out.lines().find_map(|l| column_of(l, "deck a")).unwrap(),
+            out.lines().find_map(|l| column_of(l, "deck b")).unwrap(),
+        );
+        let mark = ruler.iter().position(|c| *c == '▲').unwrap();
+        assert!(
+            a < mark && mark < b,
+            "the ruler is not under deck a:\n{out}"
+        );
+        // A tenth of the way along the ruler, as 0:30 is of 5:00.
+        let dots_before = ruler[..mark]
+            .iter()
+            .rev()
+            .take_while(|c| **c == '·')
+            .count();
+        let dots_after = ruler[mark + 1..].iter().take_while(|c| **c == '·').count();
+        let columns = dots_before + dots_after + 1;
+        assert_eq!(
+            dots_before,
+            columns / 10,
+            "{}",
+            ruler.iter().collect::<String>()
+        );
+        // Above the ruler, full for the first half of its width and empty for the second.
+        let lines: Vec<&str> = out.lines().collect();
+        let at = lines.iter().position(|l| l.contains('▲')).unwrap();
+        let wave: Vec<char> = lines[at - 1].chars().collect();
+        let start = mark - dots_before;
+        assert_eq!(wave[start], '█', "{}", lines[at - 1]);
+        assert_eq!(wave[start + columns - 1], ' ', "{}", lines[at - 1]);
+
+        // **As images**: placeholders where the blocks were, and the picture sent once.
+        ui.graphics = true;
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains(graphics::PLACEHOLDER),
+            "no placeholders:\n{out}"
+        );
+        // Deck a's part of the row: the strips are boxes side by side, so between its borders.
+        let lines: Vec<&str> = out.lines().collect();
+        let deck_a = lines[at - 1].split('│').nth(3).unwrap_or_default();
+        assert!(
+            !deck_a.contains('█') && deck_a.contains(graphics::PLACEHOLDER),
+            "the text waveform is still drawn where the image goes:\n{out}"
+        );
+        // **The placeholder's colour is the image's id**: it is how the terminal knows which
+        // picture a cell is part of, so a placeholder in any other colour shows nothing.
+        let mut terminal = Terminal::new(TestBackend::new(130, 34)).unwrap();
+        terminal.draw(|f| draw(f, &ui, &ctx)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let placed: Vec<_> = buf
+            .content()
+            .iter()
+            .filter(|c| c.symbol().starts_with(graphics::PLACEHOLDER))
+            .map(|c| c.fg)
+            .collect();
+        assert!(!placed.is_empty());
+        assert!(
+            placed.iter().all(|fg| *fg == graphics::id_color(0x42_00)),
+            "a placeholder is not in deck a's image colour"
+        );
+        let mut sent = Vec::new();
+        ui.pictures.borrow_mut().send(&mut sent).unwrap();
+        let sent = String::from_utf8(sent).unwrap();
+        assert!(
+            sent.contains(&format!("i={}", 0x42_00)),
+            "deck a's image was not sent"
+        );
+        assert!(
+            !sent.contains(&format!("i={}", 0x42_01)),
+            "deck b's was, with nothing on it"
+        );
+        let _ = render(&ui, &ctx, 130, 34);
+        assert!(
+            !ui.pictures.borrow().pending(),
+            "the same waveform was asked for twice"
+        );
+    }
+
     /// **The meters are asked for while the mixer is on screen, and only then** — #426.
     #[test]
     fn the_meters_are_asked_for_only_while_the_mixer_shows() {
@@ -22248,6 +22375,8 @@ mod tests {
         std::sync::Mutex<Option<crate::audio::mixing::Mixing>>,
         /// What `meters` answers, nothing when unset — #426.
         std::sync::Mutex<Option<crate::audio::meter::Meters>>,
+        /// What `deck_overview` answers for each deck — #426.
+        std::sync::Mutex<[Option<crate::audio::deck::Overview>; 2]>,
     );
 
     impl Noted {
@@ -22268,6 +22397,12 @@ mod tests {
         }
         fn want_meters(&self, on: bool) {
             self.note(if on { "meters on" } else { "meters off" });
+        }
+        fn deck_overview(
+            &self,
+            deck: crate::audio::deck::DeckId,
+        ) -> Option<crate::audio::deck::Overview> {
+            self.5.lock().expect("noted")[deck.index()].clone()
         }
         fn state(&self) -> crate::audio::State {
             crate::audio::State::Playing

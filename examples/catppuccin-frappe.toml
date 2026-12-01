@@ -78,3 +78,4 @@ meter_low           = { fg = "green" }
 meter_mid           = { fg = "yellow" }
 meter_high          = { fg = "peach" }
 meter_over          = { fg = "red" }
+waveform            = { fg = "blue" }
