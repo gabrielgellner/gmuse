@@ -10,6 +10,7 @@
 
 pub mod bind;
 pub mod complete;
+pub mod describe;
 pub mod instruction;
 pub mod keys;
 pub mod parse;

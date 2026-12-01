@@ -3321,13 +3321,28 @@ fn refresh_picker(ui: &mut Ui, ctx: &Context<'_>) {
             ]
             .into_iter()
             .map(|(id, detail)| Candidate {
+                // **The key first, read from the table** — #420. A view's key is what
+                // the picker is teaching; `view 1` is only the fallback for a view a
+                // person has unbound.
+                detail: match bind::key_for(
+                    &ui.bindings,
+                    crate::cmd::Context::Common,
+                    &[Command::View(id)],
+                ) {
+                    Some(key) => format!(
+                        "{key} · {}",
+                        detail.split_once(" · ").map_or("", |(_, d)| d)
+                    )
+                    .trim_end_matches(" · ")
+                    .to_string(),
+                    None => detail.to_string(),
+                },
                 label: match id {
                     // The two drawings of view 1 need telling apart, and the
                     // strip cannot do it: it has one tab for both.
                     ViewId::Sorted => "library, flat".to_string(),
                     _ => View::from_id(id).title().to_string(),
                 },
-                detail: detail.to_string(),
                 chosen: Chosen::Show(id),
             })
             .collect()
@@ -4806,7 +4821,10 @@ fn show_help(ui: &mut Ui) {
         }
         for (ctx, key, cmd) in bind::sorted(&ui.bindings) {
             if ctx == want {
-                rows.push(format!("{key}  {}", crate::cmd::parse::one_line(cmd)));
+                rows.push(format!(
+                    "{key}  {}",
+                    crate::cmd::describe::describe_all(cmd)
+                ));
             }
         }
     }
@@ -7913,10 +7931,14 @@ pub fn draw(frame: &mut Frame, ui: &Ui, ctx: &Context<'_>) {
     // same reason the pending-key indicator is — there is no second copy of
     // the truth to keep in step.
     let which = which_key_rows(ui, Instant::now());
-    let menu_height = match (&ui.prompt, &ui.help, &which) {
-        (Some(p), _, _) => menu_height(p, frame.area().width),
-        (None, Some(rows), _) => rows_height(rows, frame.area().width),
-        (None, None, Some(rows)) => rows_height(rows, frame.area().width),
+    //
+    // **Not any more** — #420. With the views behind the leader it offered eighteen keys,
+    // and a slot capped at ten rows hid the transport row under "… 4 more". It floats in
+    // the bottom right of the body now, as vimtracker's does, one key to a line and as
+    // tall as the body allows.
+    let menu_height = match (&ui.prompt, &ui.help) {
+        (Some(p), _) => menu_height(p, frame.area().width),
+        (None, Some(rows)) => rows_height(rows, frame.area().width),
         _ => 0,
     };
 
@@ -7953,15 +7975,6 @@ pub fn draw(frame: &mut Frame, ui: &Ui, ctx: &Context<'_>) {
                         crate::cmd::Mode::Transport => "transport",
                     }
                 ),
-            ),
-            // Named for the prefix rather than the view: what you are looking
-            // at is the continuation of something you started typing.
-            (None, None, Some(rows)) => draw_help(
-                frame,
-                menu,
-                ui,
-                rows,
-                &format!("after {}", crate::cmd::keys::format_seq(&ui.pending)),
             ),
             _ => {}
         }
@@ -8019,6 +8032,26 @@ pub fn draw(frame: &mut Frame, ui: &Ui, ctx: &Context<'_>) {
     // mode the list is not what your hands are doing.
     if ui.mode == crate::cmd::Mode::Transport {
         draw_transport(frame, body, ui, ctx);
+    }
+
+    // **What can follow the keys typed so far, in the bottom right** — #420. Named for
+    // the prefix rather than the view: what you are looking at is the continuation of
+    // something you started typing. Only when no prompt or help has the slot, which is
+    // the precedence it had when it shared it.
+    if let (None, None, Some(rows)) = (&ui.prompt, &ui.help, &which) {
+        let area = bottom_right(
+            body,
+            completion_column(rows) as u16 + 4,
+            rows.len() as u16 + 2,
+        );
+        frame.render_widget(ratatui::widgets::Clear, area);
+        draw_help(
+            frame,
+            area,
+            ui,
+            rows,
+            &format!("after {}", crate::cmd::keys::format_seq(&ui.pending)),
+        );
     }
 
     // **Over everything, including transport.** The picker is a mode with the
@@ -8946,10 +8979,22 @@ fn which_key_rows(ui: &Ui, now: Instant) -> Option<Vec<String>> {
     if !which_key_due(ui.pending_since, now, ui.which_key_delay) {
         return None;
     }
-    let rows: Vec<String> = bind::continuations(&ui.bindings, ui.context(), &ui.pending)
+    let next = bind::continuations(&ui.bindings, ui.context(), &ui.pending);
+    // **Keys in a column of their own**, so `space` does not push its description
+    // out of line with `c`'s.
+    let width = next
+        .iter()
+        .map(|(key, _)| key.chars().count())
+        .max()
+        .unwrap_or(0);
+    let rows: Vec<String> = next
         .into_iter()
+        .map(|(key, next)| (format!("{key:<width$}"), next))
         .map(|(key, next)| match next {
-            bind::Next::Runs(cmd) => format!("{key}  {}", crate::cmd::parse::one_line(cmd)),
+            // **What it does, not what it is called** — #420. `go next-section` is the
+            // language; "next section" is what the person deciding which key to press
+            // wants to read.
+            bind::Next::Runs(cmd) => format!("{key}  {}", crate::cmd::describe::describe_all(cmd)),
             // which-key's `+prefix`, and the `+` is why it is not mistaken for
             // a command name.
             bind::Next::More(n) => format!("{key}  +{n} more"),
@@ -9039,6 +9084,19 @@ const TRANSPORT_PANEL: u16 = 6;
 /// And how wide. Wide enough for a long artist — title line, narrow enough
 /// that the list is visibly still there around it.
 const TRANSPORT_WIDTH: u16 = 64;
+
+/// **A rect of at most `width` by `height` in the bottom-right corner of `area`** — where
+/// which-key floats (#420), out of the way of the cursor, which lives top and left.
+fn bottom_right(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect {
+        x: area.x + area.width - width,
+        y: area.y + area.height - height,
+        width,
+        height,
+    }
+}
 
 /// A rect of `width` by `height` centred in `area`, or `None` if it would not
 /// leave the view visible around it.
@@ -14143,6 +14201,82 @@ mod tests {
             ui.levels().is_flat(),
             "the picker changed the view without the drawing — it is not going \
              through `Command::View`"
+        );
+    }
+
+    /// **`<leader>` and a number go to that view** — #420, and the digit still counts.
+    #[test]
+    fn the_leader_and_a_number_go_to_that_view() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        ui.set_view(View::Tree);
+        assert!(
+            !ui.levels().is_flat(),
+            "already flat; `2` would prove nothing"
+        );
+
+        press(&mut ui, &ctx, "<leader> 3");
+        assert_eq!(ui.view(), View::Playlist);
+        press(&mut ui, &ctx, "<leader> 8");
+        assert_eq!(ui.view(), View::Info);
+        // Through `Command::View`, so `2` is the flat drawing and not only view 1.
+        press(&mut ui, &ctx, "<leader> 2");
+        assert_eq!(ui.view(), View::Tree);
+        assert!(
+            ui.levels().is_flat(),
+            "`<leader>2` reached the library but not flat"
+        );
+
+        // **And a bare digit is still a count**, which is what the leader was for.
+        let from = ui.sorted;
+        assert!(
+            ui.library.sorted().len() > from + 2,
+            "too few rows to move two"
+        );
+        press(&mut ui, &ctx, "2 j");
+        assert_eq!(ui.view(), View::Tree, "a bare digit changed the view");
+        assert!(ui.levels().is_flat(), "a bare digit changed the drawing");
+        assert_eq!(ui.sorted, from + 2, "`2j` did not move two rows");
+    }
+
+    /// **The view picker shows each view's key, read from the table** — #420.
+    ///
+    /// vimtracker's view picker documents its keys and cannot drift from them, because it
+    /// looks each one up. Unbinding one is how this shows it looks rather than knows.
+    #[test]
+    fn the_view_picker_shows_each_views_key_from_the_table() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        let detail_of = |ui: &mut Ui, label: &str| {
+            press(ui, &ctx, "<leader> <leader>");
+            let picker = ui
+                .picker
+                .as_ref()
+                .expect("`<leader><leader>` opened no picker");
+            assert_eq!(picker.source, crate::ui::picker::Source::Views);
+            let detail = picker
+                .shown
+                .iter()
+                .find(|c| c.label == label)
+                .map(|c| c.detail.clone())
+                .unwrap_or_else(|| panic!("no {label:?} row"));
+            press(ui, &ctx, "escape");
+            detail
+        };
+
+        assert_eq!(detail_of(&mut ui, "playlist"), "space 3");
+        assert_eq!(
+            detail_of(&mut ui, "library, flat"),
+            "space 2 · one row a track"
+        );
+
+        type_line(&mut ui, &ctx, ":unbind common \"space 3\"");
+        assert_eq!(
+            detail_of(&mut ui, "playlist"),
+            "view 3",
+            "the row still names a key that no longer goes there"
         );
     }
 
@@ -20231,7 +20365,12 @@ mod tests {
         press(&mut ui, &ctx, "z");
         waited(&mut ui);
         let out = render(&ui, &ctx, 100, 20);
-        for expect in ["o  fold open", "r  fold more", "M  fold none"] {
+        // **Said as what they do** (#420), not as the command each one runs.
+        for expect in [
+            "o  open the fold",
+            "r  open one more level",
+            "M  close every fold",
+        ] {
             assert!(out.contains(expect), "expected {expect:?} in:\n{out}");
         }
     }
@@ -20245,10 +20384,24 @@ mod tests {
 
         press(&mut ui, &ctx, "<leader>");
         waited(&mut ui);
-        let out = render(&ui, &ctx, 100, 20);
-        assert!(out.contains("c  cue"), "{out}");
-        assert!(out.contains("x  pause"), "{out}");
-        assert!(out.contains("?  help"), "{out}");
+        // Tall enough for every key the leader leads to, so none is behind "… more".
+        let drawn = render(&ui, &ctx, 100, 30);
+        assert!(!drawn.contains("more   ^d ^u"), "{drawn}");
+        // The keys are padded to one column, so a row reads `c      back…`; squeezed to
+        // two spaces it reads the way the expectations below are written.
+        let out = drawn
+            .split("  ")
+            .filter(|piece| !piece.trim().is_empty())
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("  ");
+        assert!(out.contains("c  back to the cue, or set it"), "{out}");
+        assert!(out.contains("x  pause or play"), "{out}");
+        assert!(out.contains("?  the keys that work here"), "{out}");
+        // **And the views, by number** — #420. `view 3` is the command; what the
+        // panel names is the view, so a person learns the position, not the syntax.
+        assert!(out.contains("1  the library"), "{out}");
+        assert!(out.contains("3  playlists"), "{out}");
     }
 
     /// It is derived, not stored, so a `:bind` shows up in it at once.
@@ -21778,10 +21931,10 @@ mod tests {
 
         press(&mut ui, &ctx, "z");
         waited(&mut ui);
-        assert!(render(&ui, &ctx, 100, 20).contains("fold open"));
+        assert!(render(&ui, &ctx, 100, 20).contains("open the fold"));
         press(&mut ui, &ctx, "a");
         assert!(
-            !render(&ui, &ctx, 100, 20).contains("fold open"),
+            !render(&ui, &ctx, 100, 20).contains("open the fold"),
             "the panel outlived the chord"
         );
     }

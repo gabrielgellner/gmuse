@@ -31,10 +31,9 @@ filter cannot parse the title says that instead of quietly ranking it as text.
 `enter` **goes** to the row rather than playing it, the same way `gp` and `x` are different keys. `<leader>fg` picks a
 collection or a saved view instead, and shows which kind each is.
 
-`<leader>fv` picks a view. The numbered strip along the top already names them, so this is mostly a slower `gt` — with
-one exception that is the reason it exists: **`library, flat`**. Views 1 and 2 are one library drawn two ways, the strip
-has a single tab for both, and no number key reaches the flat one. It is `:view 2` if you know, and a row in this picker
-if you do not.
+`<leader>fv` picks a view, and so does `<leader><leader>`. Each row shows the key that goes there — read from the
+bindings, so a `:bind` changes it — which makes the picker the place to learn the keys: **`library, flat`** is
+`<leader>2`, the one drawing the numbered strip has no tab for.
 
 This is not what `/` is for. `/` moves the cursor inside the list you are looking at; the picker searches everything and
 takes you there.

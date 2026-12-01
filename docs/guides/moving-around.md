@@ -1,7 +1,18 @@
 # Moving around
 
-Views are switched like nvim tabs. `gt` and `gT` step; `3gt` jumps straight to view 3; `g<Tab>` returns to the one you
-were on before.
+**`<leader>` and a number goes straight to a view.** A bare digit is still a count — `3j` is three rows down — which is
+why the number waits behind the leader.
+
+    <leader>1          the library
+    <leader>2          the library, flat
+    <leader>3          playlists
+    <leader>6          pick a group
+    <leader>7          the guide
+    <leader>8          info
+    <leader><leader>   the views, each with its key beside it
+
+They also step like nvim tabs. `gt` and `gT` step; `3gt` jumps straight to view 3; `g<Tab>` returns to the one you were
+on before.
 
 `]b` and `[b` step as well, if brackets are what your hands reach for — the same shape as `]]` and `[z`, on the prefix
 those already live on. **The count is the one difference between the two spellings**: `3gt` is view 3, while `3]b` is
@@ -11,7 +22,7 @@ are typing.
     1 library    3 playlist   7 guide      8 info
 
 Two of them hold rows, the guide holds prose, and `8` is what the library says about one thing. `2` and `6` still work —
-by either spelling, `2gt` or `:view 2` — and are **not views**:
+by any spelling, `<leader>2`, `2gt` or `:view 2` — and are **not views**:
 
     2   the library, drawn flat — the same rows, ungrouped
     6   the picker over your saved views and collections

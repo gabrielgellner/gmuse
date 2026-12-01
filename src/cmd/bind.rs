@@ -192,6 +192,18 @@ pub const DEFAULTS: &[&str] = &[
     // The views, and the two *drawings* of view 1 that the numbered strip shows
     // as one tab (#277). Speculative and cheap to delete — `view-model.md` §10.
     "bind common \"<leader> f v\" find views",
+    // **`<leader>` and the view's number** — #420, `ui-direction.md` §4. #278 asked
+    // what bare digits would cost and the answer was every count; behind the leader
+    // they cost nothing and give the stable positions that were the case for them.
+    // 4 and 5 are kept for the mixer and the settings (#423, #424).
+    "bind common \"<leader> 1\" view 1",
+    "bind common \"<leader> 2\" view 2",
+    "bind common \"<leader> 3\" view 3",
+    "bind common \"<leader> 6\" view 6",
+    "bind common \"<leader> 7\" view 7",
+    "bind common \"<leader> 8\" view 8",
+    // The leader twice is the view picker, vimtracker's `Space Space`.
+    "bind common \"<leader> <leader>\" find views",
     // `Z` was snacks' close-all, and `M-e` its opposite. Both are gone: `zM`
     // and `zR` say the same thing in the vocabulary the rest of the keymap
     // already speaks, and `zm`/`zr` add the graduated version neither had.
@@ -495,6 +507,18 @@ pub fn continuations<'a>(
 /// Sorted by context then key *name*, because `KeyCode` has no meaningful
 /// ordering of its own and a listing that reshuffled itself between frames
 /// would be unusable.
+/// **The key that runs exactly `cmds` in `ctx`**, the shortest if there are several —
+/// #420. What a picker row shows beside a view, read from the table so a `:bind` moves
+/// it and it cannot name a key that no longer does the thing.
+pub fn key_for(bindings: &Bindings, ctx: Context, cmds: &[Command]) -> Option<String> {
+    bindings
+        .iter()
+        .filter(|((c, _), run)| *c == ctx && run.as_slice() == cmds)
+        .map(|((_, seq), _)| seq)
+        .min_by_key(|seq| (seq.len(), keys::format_seq(seq)))
+        .map(|seq| keys::format_seq(seq))
+}
+
 pub fn sorted(bindings: &Bindings) -> Vec<(Context, String, &[Command])> {
     let mut rows: Vec<(Context, String, &[Command])> = bindings
         .iter()
