@@ -6,6 +6,7 @@ why the number waits behind the leader.
     <leader>1          the library
     <leader>2          the library, flat
     <leader>3          playlists
+    <leader>4          the mixer
     <leader>5          the settings
     <leader>6          pick a group
     <leader>7          the guide
@@ -330,6 +331,18 @@ time. The queue does not — `:queue save <name>` first if you want to keep it.
 
 **Quitting is not a keystroke.** cmus binds `q`, and a single unmodified letter sitting beside `n` and `p` is one slip
 from ending a session — the one action here with nothing behind it to undo. `:q` is the same cost vim charges.
+
+## The mixer
+
+View 4 shows the player and both decks side by side, with what is shared by all of them — the routing, the cue mix, the
+recorder — beneath. Each strip says whether it is playing and where, and lists its controls with a bar for every number:
+the fader, the speed, the tempo target, the three bands and the filter on the player, and on a deck its fader, its speed
+and its pre-listen. A bar that leans from a mark in the middle is a knob with zero in it — speed, a band, the filter —
+so `+2%` and `-2%` lean opposite ways.
+
+`j` and `k` move down a strip and on into the next; `h` and `l` move across, keeping the row. The keys that edit a
+setting edit these too — `=` on the player's speed nudges it by 0.1%, `x` on a band puts it back to flat — and what a
+control is set to is what the engine says, so another view's change shows here as soon as it is made.
 
 ## The settings
 

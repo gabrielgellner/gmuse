@@ -34,6 +34,8 @@ pub enum Context {
     Info,
     /// View 5, the settings (#423).
     Settings,
+    /// View 4, the mixer (#424).
+    Mixer,
     /// Transport mode's keymap (#33). Not a view — a *mode*, so it is the one
     /// context that does not fall through to `Common`.
     Transport,
@@ -49,6 +51,7 @@ impl Context {
             Context::Guide => "guide",
             Context::Info => "info",
             Context::Settings => "settings",
+            Context::Mixer => "mixer",
             Context::Transport => "transport",
         }
     }
@@ -62,6 +65,7 @@ impl Context {
             "guide" => Context::Guide,
             "info" => Context::Info,
             "settings" => Context::Settings,
+            "mixer" => Context::Mixer,
             "transport" => Context::Transport,
             _ => return None,
         })
@@ -116,8 +120,9 @@ pub enum ViewId {
     Library = 1,
     Sorted = 2,
     Playlist = 3,
-    // 4 was the queue, retired by #284: it is not a place you go, it is what
-    // `gq` puts beside what you are doing. It is kept for the mixer (#424).
+    /// **The player and both decks, as strips** — #424. 4 was the queue, retired by #284:
+    /// it is not a place you go, it is what `gq` puts beside what you are doing.
+    Mixer = 4,
     /// **Every setting, as a field** — #423. 5 was the file browser, removed because
     /// gmuse navigates the library and not a filesystem; `ui-direction.md` §6 gave the
     /// number to the settings.
@@ -135,6 +140,7 @@ impl ViewId {
             1 => ViewId::Library,
             2 => ViewId::Sorted,
             3 => ViewId::Playlist,
+            4 => ViewId::Mixer,
             5 => ViewId::Settings,
             6 => ViewId::Filters,
             7 => ViewId::Guide,

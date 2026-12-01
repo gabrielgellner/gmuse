@@ -12,6 +12,7 @@ pub use gmuse_library::fold;
 pub mod holding;
 pub mod holding_remote;
 pub mod list;
+mod mixer;
 pub mod picker;
 mod reading;
 pub mod remote_transport;
@@ -67,7 +68,9 @@ use tree::{Pane, TreeState};
 pub enum View {
     Tree = 1,
     Playlist = 3,
-    Queue = 4,
+    /// **Not a numbered view** (#284) — it is what `gq` puts beside you — so it sits past
+    /// the digits, and 4 is the mixer's.
+    Queue = 10,
     // 5 was the file browser. It is gone rather than renumbered: gmuse
     // navigates the library, and a filesystem view leaks the file-based model
     // back into a library-first player.
@@ -76,6 +79,8 @@ pub enum View {
     /// **Every setting, as a field** — #423, the first view written as a page of its own
     /// (`ui/settings.rs`).
     Settings = 5,
+    /// **The player and both decks, as strips** — #424, `ui/mixer.rs`.
+    Mixer = 4,
     Guide = 7,
     /// What the library says about one thing, and who said it — #126.
     ///
@@ -95,6 +100,7 @@ impl View {
             View::Guide => "guide",
             View::Info => "info",
             View::Settings => "settings",
+            View::Mixer => "mixer",
         }
     }
 
@@ -109,6 +115,7 @@ impl View {
             ViewId::Guide => View::Guide,
             ViewId::Info => View::Info,
             ViewId::Settings => View::Settings,
+            ViewId::Mixer => View::Mixer,
         }
     }
 
@@ -156,6 +163,7 @@ impl View {
     pub const ALL: &'static [View] = &[
         View::Tree,
         View::Playlist,
+        View::Mixer,
         View::Settings,
         View::Guide,
         View::Info,
@@ -170,6 +178,7 @@ impl View {
             View::Guide => C::Guide,
             View::Info => C::Info,
             View::Settings => C::Settings,
+            View::Mixer => C::Mixer,
         }
     }
 }
@@ -882,6 +891,8 @@ pub struct Ui {
     /// View 5's cursor, over [`settings::KNOBS`] — #423.
     pub settings_sel: usize,
     pub settings_scroll: Scroll,
+    /// View 4's cursor, over [`mixer::fields`] — #424.
+    pub mixer_sel: usize,
     /// The page last built, and what it was built for — #128.
     ///
     /// **A frame redraws every 200ms whether or not anything moved**, and
@@ -1002,6 +1013,7 @@ impl Ui {
             info_scroll: Scroll::default(),
             settings_sel: 0,
             settings_scroll: Scroll::default(),
+            mixer_sel: 0,
             // **The fact log starts folded** (#128). Eleven facts is fine
             // and eleven hundred is not, and what a reader opened the panel
             // for is almost never the log. One keystroke opens it.
@@ -1307,7 +1319,7 @@ impl Ui {
             View::Queue => self.queue.entries().nth(self.queue_sel).copied(),
             // None of them draws a list of tracks, so none has one under a
             // cursor. The info panel's own rows are links, not tracks.
-            View::Guide | View::Info | View::Settings => None,
+            View::Guide | View::Info | View::Settings | View::Mixer => None,
         }
     }
 
@@ -1332,7 +1344,7 @@ impl Ui {
             View::Tree => self.library.sorted().get(self.sorted).copied(),
             View::Playlist => self.playlist.entries().get(self.playlist_sel).copied(),
             View::Queue => self.queue.entries().nth(self.queue_sel).copied(),
-            View::Guide | View::Info | View::Settings => None,
+            View::Guide | View::Info | View::Settings | View::Mixer => None,
         }
     }
 }
@@ -3211,15 +3223,17 @@ fn refilter(ui: &mut Ui) {
 }
 
 /// Open the picker over one source, and fill it.
-/// **The field under the cursor**, or `None` said — #423. Only view 5 has fields yet; the
-/// mixer (#424) is the next.
+/// **The field under the cursor**, or `None` said — #423, #424. A match over two views
+/// rather than a `Page` trait: the trait would be this match moved, and a third view with
+/// fields is when the dispatch it saves would be worth a type.
 fn field_here(ui: &mut Ui) -> Option<crate::cmd::param::Knob> {
     let here = match ui.view() {
         View::Settings => settings::knob_at(ui.settings_sel),
+        View::Mixer => mixer::knob_at(ui.mixer_sel),
         _ => None,
     };
     if here.is_none() {
-        ui.notify("no field here — the settings are view 5");
+        ui.notify("no field here — the mixer is view 4, the settings view 5");
     }
     here
 }
@@ -3732,11 +3746,14 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         Command::PaneLeft => match ui.view() {
             View::Playlist => ui.playlist_pane = Pane::Tree,
             View::Guide => ui.guide_pane = Pane::Tree,
+            // **The strip to the left, on the same row** — #424.
+            View::Mixer => ui.mixer_sel = mixer::across(ui.mixer_sel, false),
             _ => {}
         },
         Command::PaneRight => match ui.view() {
             View::Playlist => ui.playlist_pane = Pane::Tracks,
             View::Guide => ui.guide_pane = Pane::Tracks,
+            View::Mixer => ui.mixer_sel = mixer::across(ui.mixer_sel, true),
             _ => {}
         },
         // Run a command as though the named pane had focus, then put focus
@@ -7330,6 +7347,8 @@ fn focused_scroll(ui: &Ui) -> Option<&Scroll> {
         View::Queue => &ui.queue_scroll,
         View::Info => &ui.info_scroll,
         View::Settings => &ui.settings_scroll,
+        // The strips fit on a screen and do not scroll.
+        View::Mixer => return None,
         View::Guide if ui.guide_pane == Pane::Tree => &ui.guides_scroll,
         View::Playlist | View::Guide => return None,
     })
@@ -7546,6 +7565,8 @@ fn search_rows(ui: &Ui, ctx: &Context<'_>) -> Vec<crate::text::Haystack> {
         // search *within* a guide, which is a different motion than moving a
         // cursor between rows.
         View::Guide => Vec::new(),
+        // Twenty fields under three strips; nothing worth searching.
+        View::Mixer => Vec::new(),
         // A setting by its name or by what it does — `/headers` finds album_headers.
         View::Settings => settings::KNOBS
             .iter()
@@ -7687,6 +7708,7 @@ fn current_len(ui: &Ui, ctx: &Context<'_>) -> usize {
             }
         },
         View::Settings => settings::KNOBS.len(),
+        View::Mixer => mixer::fields().len(),
         // Counted, not built: the lines are a `Vec` of every row every call, and this is
         // asked on every motion.
         View::Info => info_about(ui, ctx).map_or(0, |a| {
@@ -7741,6 +7763,7 @@ fn current_cursor(ui: &Ui) -> usize {
         },
         View::Info => ui.info_sel,
         View::Settings => ui.settings_sel,
+        View::Mixer => ui.mixer_sel,
     }
 }
 
@@ -7756,6 +7779,7 @@ fn set_cursor(ui: &mut Ui, next: usize) {
     match ui.view() {
         View::Info => ui.info_sel = next,
         View::Settings => ui.settings_sel = next,
+        View::Mixer => ui.mixer_sel = next,
         View::Tree if ui.levels().is_flat() => point_sorted_at(ui, next),
         View::Tree => ui.tree.selected = next,
         View::Playlist => match ui.playlist_pane {
@@ -8164,6 +8188,7 @@ fn draw_body(
         View::Guide => draw_guides(frame, body, ui),
         View::Info => draw_info(frame, body, ui, ctx, focused),
         View::Settings => settings::draw(frame, body, ui, ctx, focused),
+        View::Mixer => mixer::draw(frame, body, ui, ctx, focused),
     }
 }
 
@@ -13208,7 +13233,7 @@ mod tests {
         // A word from further down is hostage to how long the sections above
         // it happen to be.
         assert!(
-            out.contains("nvim tabs"),
+            out.contains("goes straight to a view"),
             "the guide body is missing:\n{out}"
         );
     }
@@ -13459,6 +13484,7 @@ mod tests {
                 crate::cmd::Context::Guide => View::Guide,
                 crate::cmd::Context::Info => View::Info,
                 crate::cmd::Context::Settings => View::Settings,
+                crate::cmd::Context::Mixer => View::Mixer,
             });
             if bctx == crate::cmd::Context::Transport {
                 ui.mode = crate::cmd::Mode::Transport;
@@ -14718,6 +14744,153 @@ mod tests {
         assert_eq!(value_fg(&ui), dim.unwrap_or_default());
         ui.relative_numbers = true;
         assert_eq!(value_fg(&ui), text.unwrap_or_default());
+    }
+
+    /// A mixing for the mixer's tests: deck a playing half a minute into five, deck b empty
+    /// with its fader at 30%, the player 4% fast with its mid killed, and recording.
+    fn a_mixing() -> crate::audio::mixing::Mixing {
+        use crate::audio::mixing::{Deck, Eq, Mixing};
+        let idle = Deck {
+            playing: false,
+            at: None,
+            length: None,
+            rate: 1.0,
+            fader: 1.0,
+            pfl: false,
+        };
+        Mixing {
+            speed: 1.04,
+            tempo: None,
+            eq: Eq {
+                low: 1.0,
+                mid: 0.0,
+                high: 1.0,
+            },
+            filter: 0.0,
+            pfl: false,
+            cue_mix: 0.5,
+            routing: crate::audio::Routing::Combined,
+            outputs: 2,
+            recording: true,
+            decks: [
+                Deck {
+                    playing: true,
+                    at: Some(30.0),
+                    length: Some(300.0),
+                    ..idle
+                },
+                Deck { fader: 0.3, ..idle },
+            ],
+        }
+    }
+
+    /// **The mixer draws each strip from what the engine said** — #424.
+    #[test]
+    fn the_mixer_draws_each_strip_from_what_the_engine_said() {
+        let store = fixture();
+        let noted = Noted::default();
+        *noted.3.lock().unwrap() = Some(a_mixing());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        press(&mut ui, &ctx, "<leader> 4");
+        assert_eq!(ui.view(), View::Mixer);
+
+        let out = render(&ui, &ctx, 130, 30);
+        for want in [
+            "4:mixer",
+            "player",
+            "deck a",
+            "deck b",
+            "out · 2 outputs",
+            "▶ 0:30 / 5:00",
+            "· empty",
+            "● recording the program",
+        ] {
+            assert!(out.contains(want), "{want:?} missing:\n{out}");
+        }
+        // **Deck a's clock is on deck a's strip, and only there** — by column, because a
+        // strip drawing the wrong deck draws the same text.
+        assert_eq!(out.matches("▶ 0:30 / 5:00").count(), 1, "{out}");
+        let column = |needle: &str| {
+            out.lines()
+                .find_map(|l| l.find(needle).map(|at| l[..at].chars().count()))
+                .unwrap_or_else(|| panic!("no {needle:?}"))
+        };
+        let clock = column("▶ 0:30 / 5:00");
+        assert!(
+            column("deck a") < clock && clock < column("deck b"),
+            "deck a's clock is not under deck a:\n{out}"
+        );
+        // Each number in its own unit, on the strip it belongs to.
+        let line = |label: &str, value: &str| {
+            out.lines().any(|l| {
+                let words: Vec<&str> = l.split_whitespace().collect();
+                words.windows(2).any(|w| w[0] == label && w[1] == value)
+            })
+        };
+        assert!(line("speed", "4%"), "the player's speed:\n{out}");
+        assert!(line("mid", "-24dB"), "a killed mid:\n{out}");
+        assert!(line("fader", "30%"), "deck b's fader:\n{out}");
+
+        // **And with nothing said**, it says so rather than drawing zeros.
+        let silent = Noted::default();
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&silent),
+            gapless: None,
+        };
+        let out = render(&ui, &ctx, 130, 30);
+        assert!(out.contains("nothing has said what the mixer is"), "{out}");
+    }
+
+    /// **The mixer's fields take the settings' keys, and `h`/`l` cross the strips** — #424.
+    #[test]
+    fn the_mixers_keys_edit_the_field_under_the_cursor() {
+        let store = fixture();
+        let noted = Noted::default();
+        *noted.3.lock().unwrap() = Some(a_mixing());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        press(&mut ui, &ctx, "<leader> 4 g g");
+        assert_eq!(
+            mixer::knob_at(ui.mixer_sel),
+            Some(crate::cmd::param::Knob::Volume)
+        );
+
+        // Two strips right is deck b, on its first row, its fader.
+        press(&mut ui, &ctx, "l l");
+        assert_eq!(
+            mixer::knob_at(ui.mixer_sel),
+            Some(crate::cmd::param::Knob::Deck(
+                crate::audio::deck::DeckId::B,
+                crate::cmd::param::DeckKnob::Fader
+            ))
+        );
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "=");
+        let asked = noted.asked();
+        assert_eq!(
+            asked[before..],
+            ["deck b Fader(Absolute(0.35))".to_string()],
+            "`=` on deck b's fader at 30% is not 35%"
+        );
+        // `h` back to deck a keeps the row.
+        press(&mut ui, &ctx, "h");
+        assert_eq!(
+            mixer::knob_at(ui.mixer_sel),
+            Some(crate::cmd::param::Knob::Deck(
+                crate::audio::deck::DeckId::A,
+                crate::cmd::param::DeckKnob::Fader
+            ))
+        );
     }
 
     /// **`2gt` and `:view 2` are one thing** — #280, and the assertion that was

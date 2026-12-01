@@ -125,6 +125,7 @@ pub fn describe(cmd: &Command) -> String {
             ViewId::Guide => "the guide",
             ViewId::Info => "info",
             ViewId::Settings => "the settings",
+            ViewId::Mixer => "the mixer",
         }
         .into(),
         Command::ViewNext => "next view".into(),

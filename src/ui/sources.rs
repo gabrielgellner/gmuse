@@ -147,6 +147,7 @@ fn views(ui: &Ui) -> Vec<Candidate> {
         (ViewId::Library, "grouped"),
         (ViewId::Sorted, "one row a track"),
         (ViewId::Playlist, ""),
+        (ViewId::Mixer, "the player and the decks"),
         (ViewId::Settings, "every setting"),
         (ViewId::Guide, "how to do things"),
         (ViewId::Info, "what the library says"),
