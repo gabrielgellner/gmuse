@@ -63,54 +63,125 @@ impl Glide {
     }
 }
 
-/// The mixer's own state between buffers: where each gain has glided to.
+/// **One channel's two gains**: its fader, and how much of it reaches the cue bus.
 #[derive(Debug)]
-pub struct Mixer {
+struct Gains {
     fader: Glide,
-    /// How much of the channel reaches the cue bus: 0 with listen off, 1 with it on.
+    /// 0 with listen off, 1 with it on.
     listen: Glide,
-    /// Combined routing's two blend gains.
-    program: Glide,
-    cue: Glide,
 }
 
-impl Mixer {
-    /// At rest: the fader at unity, nothing cued, the program at full.
-    pub fn new(rate: u32) -> Self {
-        Mixer {
+impl Gains {
+    fn at_rest(rate: u32) -> Self {
+        Gains {
             fader: Glide::at(1.0, rate),
             listen: Glide::at(0.0, rate),
-            program: Glide::at(1.0, rate),
-            cue: Glide::at(0.0, rate),
         }
     }
 
-    /// **The channel onto the buses.** `channel` comes in as the channel and leaves as the
-    /// program bus; `cue` is written with the cue bus when anything is cued. Returns whether
-    /// it was: with listen off and settled, the cue bus is silence and is not written at all.
-    pub fn channel(&mut self, channel: &mut [f32], cue: &mut [f32], want: Controls) -> bool {
-        let listen = if want.pfl { 1.0 } else { 0.0 };
+    /// **Pre-fader to the cue, then the fader.** The cue bus is written, or added to when
+    /// `add` says an earlier channel wrote it already; `channel` is left post-fader. Returns
+    /// whether this channel reached the cue: with listen off and settled, it does not touch it.
+    fn split(
+        &mut self,
+        channel: &mut [f32],
+        cue: &mut [f32],
+        fader: f32,
+        pfl: bool,
+        add: bool,
+    ) -> bool {
+        let listen = if pfl { 1.0 } else { 0.0 };
         let cued = !(self.listen.settled(0.0) && listen == 0.0);
         if cued {
             // Pre-fader: the cue takes the channel before the fader touches it.
             let to = cue.as_chunks_mut::<BUS>().0;
             for (from, to) in channel.as_chunks::<BUS>().0.iter().zip(to) {
                 let g = self.listen.next(listen);
-                *to = [from[0] * g, from[1] * g];
+                if add {
+                    to[0] += from[0] * g;
+                    to[1] += from[1] * g;
+                } else {
+                    *to = [from[0] * g, from[1] * g];
+                }
             }
         }
-        if self.fader.settled(want.fader) {
-            if want.fader != 1.0 {
-                channel.iter_mut().for_each(|s| *s *= want.fader);
+        if self.fader.settled(fader) {
+            if fader != 1.0 {
+                channel.iter_mut().for_each(|s| *s *= fader);
             }
         } else {
             for frame in channel.as_chunks_mut::<BUS>().0 {
-                let g = self.fader.next(want.fader);
+                let g = self.fader.next(fader);
                 frame[0] *= g;
                 frame[1] *= g;
             }
         }
         cued
+    }
+}
+
+/// The mixer's own state between buffers: where each gain has glided to.
+#[derive(Debug)]
+pub struct Mixer {
+    /// The player's channel.
+    player: Gains,
+    /// Each deck's channel — #416.
+    decks: [Gains; super::deck::DECKS],
+    /// Combined routing's two blend gains.
+    program: Glide,
+    cue: Glide,
+}
+
+impl Mixer {
+    /// At rest: every fader at unity, nothing cued, the program at full.
+    pub fn new(rate: u32) -> Self {
+        Mixer {
+            player: Gains::at_rest(rate),
+            decks: [Gains::at_rest(rate), Gains::at_rest(rate)],
+            program: Glide::at(1.0, rate),
+            cue: Glide::at(0.0, rate),
+        }
+    }
+
+    /// **The player's channel onto the buses.** `channel` comes in as the channel and leaves
+    /// as the program bus; `cue` is written with the cue bus when anything is cued. Returns
+    /// whether it was: with listen off and settled, the cue bus is silence and is not written.
+    pub fn channel(&mut self, channel: &mut [f32], cue: &mut [f32], want: Controls) -> bool {
+        self.player.split(channel, cue, want.fader, want.pfl, false)
+    }
+
+    /// **A silent deck's gains go straight to where they are asked to be** — #416. Nothing
+    /// is sounding, so a jump cannot click; and a fader pulled down on a paused deck must be
+    /// down from its first frame, or the start of it glides into the program and the recording.
+    pub fn deck_at_rest(&mut self, i: usize, fader: f32, pfl: bool) {
+        if let Some(gains) = self.decks.get_mut(i) {
+            gains.fader.now = fader;
+            gains.listen.now = if pfl { 1.0 } else { 0.0 };
+        }
+    }
+
+    /// **A deck's channel added onto the buses** — #416. `deck` is the deck's stretch and is
+    /// left post-fader; it is summed into `program`, and into `cue` when it is cued. `cued`
+    /// says whether the cue bus already holds something; the return says whether it does now.
+    #[allow(clippy::too_many_arguments)]
+    pub fn deck(
+        &mut self,
+        i: usize,
+        deck: &mut [f32],
+        program: &mut [f32],
+        cue: &mut [f32],
+        cued: bool,
+        fader: f32,
+        pfl: bool,
+    ) -> bool {
+        let Some(gains) = self.decks.get_mut(i) else {
+            return cued;
+        };
+        let now = gains.split(deck, cue, fader, pfl, cued);
+        for (to, from) in program.iter_mut().zip(deck.iter()) {
+            *to += *from;
+        }
+        cued || now
     }
 
     /// **The buses onto the device's outputs**, per the routing. A routing the device has too

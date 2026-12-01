@@ -1018,6 +1018,52 @@ fn to_bus(raw: Vec<f32>, from: usize) -> Vec<f32> {
     }
 }
 
+/// **A whole file, decoded at its own rate** — #416, for a deck.
+///
+/// Opened the way the player opens a track, so a deck refuses what the player refuses and
+/// spreads mono the same way; but nothing is resampled and no gain is applied, because a
+/// deck reads the result at a playhead and its channel has its own fader. The rate given to
+/// `open` only builds a resampler this never runs.
+pub(super) fn whole(path: &Path) -> Result<(Vec<f32>, u32), DecodeError> {
+    let mut t = open(
+        path,
+        &codec_registry(),
+        48_000,
+        super::BUS_CHANNELS,
+        Quality::Fast,
+        1.0,
+        1.0,
+    )?;
+    let mut samples = std::mem::take(&mut t.head);
+    let mut raw: Vec<f32> = Vec::new();
+    loop {
+        let packet = match t.format.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(DecodeError::Symphonia(e.to_string())),
+        };
+        if packet.track_id != t.track_id {
+            continue;
+        }
+        match t.decoder.decode(&packet) {
+            Ok(buf) => {
+                raw.resize(buf.samples_interleaved(), 0.0);
+                buf.copy_to_slice_interleaved(&mut raw[..]);
+                if t.source_channels == 1 {
+                    samples.extend(raw.iter().flat_map(|&s| [s, s]));
+                } else {
+                    samples.extend_from_slice(&raw);
+                }
+            }
+            // Skip corrupt packets rather than abandoning the track, as the player does.
+            Err(SymError::DecodeError(_)) | Err(SymError::IoError(_)) => continue,
+            Err(e) => return Err(DecodeError::Symphonia(e.to_string())),
+        }
+    }
+    Ok((samples, t.source_rate))
+}
+
 fn track_duration(t: &Track) -> Option<Duration> {
     let track = t.format.tracks().iter().find(|tr| tr.id == t.track_id)?;
     let tb = track.time_base?;

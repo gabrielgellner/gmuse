@@ -242,6 +242,10 @@ become linear gains before they reach it.
 the routing lays both onto the device's outputs, on two bus-sized buffers allocated with the stream. The same rules
 hold; every gain glides at a fixed rate.
 
+**And play decks** (§13, 2026-12-01, #416): each deck is a buffer read at a fractional playhead with a four-point
+interpolator, then summed in through its own fader and listen. A load arrives as a `Box` on one ring and the buffer it
+replaces leaves on another, to be freed by the loader thread, so the callback moves pointers and never frees.
+
 Violating this produces the clicks, pops, and dropouts that distinguish an amateur player from a usable one. It is the
 single most common failure mode in this class of project and it will not show up in tests — only in listening.
 
@@ -6900,3 +6904,15 @@ Read these for the audio plumbing. None of them implement cmus's library model �
   - **The recorder's tap is in the callback too**: two slice copies into a ring while recording is on, with a full ring
     dropping and counting rather than waiting. The file is written by a thread of its own. Recording costs about 0.1% of
     a core on top of playback (1.00–1.07% without, 1.10–1.17% with, the same session).
+- **2026-12-01** **Decks play in the callback (#416).** Step 5a of `decks.md`, under the same widened rule. A deck's
+  buffer is a `Box` handed over on an `rtrb` ring of three slots, and the one it replaces is handed back on a second
+  ring for the loader thread to free; the callback takes a load only while that second ring has room, so it never holds
+  a buffer it would have to drop. The allocator guard confirms a swap neither allocates nor frees.
+  - **A thread of its own, `gmuse-deck-load`**, decodes whole files. Off every audio path in the §3 sense: it shares two
+    rings and some atomics with the callback and nothing with the decoder.
+  - **The rate is the playhead's step**, so a deck's speed change is not a seek and does not click; the player's still
+    is, until it is a deck (#405).
+  - **Measured in a running player** (`examples/what_speed_costs`, 30 s, a 5:13 FLAC at 44.1 kHz on 48 kHz, machine load
+    20 to 30 from another build): one deck loaded and paused 0.96%, playing 1.03–1.06%; two paused 1.76–1.80%, playing
+    1.96–2.10%. About 0.1% of a core per playing deck. The rest is the one-time decode of the whole file, about 0.25 s
+    of CPU per five minutes of FLAC, which a deck pays when it loads rather than as it plays.
