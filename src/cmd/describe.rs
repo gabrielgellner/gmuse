@@ -124,6 +124,7 @@ pub fn describe(cmd: &Command) -> String {
             ViewId::Filters => "pick a group",
             ViewId::Guide => "the guide",
             ViewId::Info => "info",
+            ViewId::Settings => "the settings",
         }
         .into(),
         Command::ViewNext => "next view".into(),
@@ -170,6 +171,16 @@ pub fn describe(cmd: &Command) -> String {
         Command::SearchPrev => "previous match".into(),
         Command::NoHighlight => "clear the highlight".into(),
         Command::Help => "the keys that work here".into(),
+        Command::Step { up, large } => match (up, large) {
+            (true, false) => "nudge up",
+            (false, false) => "nudge down",
+            (true, true) => "jump up",
+            (false, true) => "jump down",
+        }
+        .into(),
+        Command::Reset => "back to the default".into(),
+        Command::Choose => "pick a value".into(),
+        Command::TypeValue => "type a value".into(),
         Command::Quit => "quit".into(),
         Command::QuitAll { force: false } => "quit and stop the engine".into(),
         Command::QuitAll { force: true } => "quit and stop the engine, now".into(),

@@ -15,6 +15,7 @@ pub mod list;
 pub mod picker;
 mod reading;
 pub mod remote_transport;
+mod settings;
 mod sources;
 pub mod statusline;
 pub mod theme;
@@ -72,6 +73,9 @@ pub enum View {
     // back into a library-first player.
     /// Prose: how to do the things, as against which key does what — plus the
     /// generated index of every binding, which is what view 7 used to be (#47).
+    /// **Every setting, as a field** — #423, the first view written as a page of its own
+    /// (`ui/settings.rs`).
+    Settings = 5,
     Guide = 7,
     /// What the library says about one thing, and who said it — #126.
     ///
@@ -90,6 +94,7 @@ impl View {
             View::Queue => "queue",
             View::Guide => "guide",
             View::Info => "info",
+            View::Settings => "settings",
         }
     }
 
@@ -103,6 +108,7 @@ impl View {
             ViewId::Filters => View::Tree,
             ViewId::Guide => View::Guide,
             ViewId::Info => View::Info,
+            ViewId::Settings => View::Settings,
         }
     }
 
@@ -147,7 +153,13 @@ impl View {
     /// is what `gq` puts beside what you are doing, the way `<leader>K` does the
     /// panel. A tab for it was the second placement of one set of rows, which is
     /// what §1's test removed `Sorted` and `Filters` for.
-    pub const ALL: &'static [View] = &[View::Tree, View::Playlist, View::Guide, View::Info];
+    pub const ALL: &'static [View] = &[
+        View::Tree,
+        View::Playlist,
+        View::Settings,
+        View::Guide,
+        View::Info,
+    ];
 
     pub fn context(self) -> crate::cmd::Context {
         use crate::cmd::Context as C;
@@ -157,6 +169,7 @@ impl View {
             View::Queue => C::Queue,
             View::Guide => C::Guide,
             View::Info => C::Info,
+            View::Settings => C::Settings,
         }
     }
 }
@@ -866,6 +879,9 @@ pub struct Ui {
     pub focus: Vec<crate::model::focus::Focus>,
     pub info_sel: usize,
     pub info_scroll: Scroll,
+    /// View 5's cursor, over [`settings::KNOBS`] — #423.
+    pub settings_sel: usize,
+    pub settings_scroll: Scroll,
     /// The page last built, and what it was built for — #128.
     ///
     /// **A frame redraws every 200ms whether or not anything moved**, and
@@ -984,6 +1000,8 @@ impl Ui {
             focus: Vec::new(),
             info_sel: 0,
             info_scroll: Scroll::default(),
+            settings_sel: 0,
+            settings_scroll: Scroll::default(),
             // **The fact log starts folded** (#128). Eleven facts is fine
             // and eleven hundred is not, and what a reader opened the panel
             // for is almost never the log. One keystroke opens it.
@@ -1287,9 +1305,9 @@ impl Ui {
                 .or_else(|| self.tree.tracks_for(&self.library).first().copied()),
             View::Playlist => self.playlist.entries().get(self.playlist_sel).copied(),
             View::Queue => self.queue.entries().nth(self.queue_sel).copied(),
-            // Neither draws a list of tracks, so neither has one under a
+            // None of them draws a list of tracks, so none has one under a
             // cursor. The info panel's own rows are links, not tracks.
-            View::Guide | View::Info => None,
+            View::Guide | View::Info | View::Settings => None,
         }
     }
 
@@ -1314,7 +1332,7 @@ impl Ui {
             View::Tree => self.library.sorted().get(self.sorted).copied(),
             View::Playlist => self.playlist.entries().get(self.playlist_sel).copied(),
             View::Queue => self.queue.entries().nth(self.queue_sel).copied(),
-            View::Guide | View::Info => None,
+            View::Guide | View::Info | View::Settings => None,
         }
     }
 }
@@ -3193,25 +3211,43 @@ fn refilter(ui: &mut Ui) {
 }
 
 /// Open the picker over one source, and fill it.
+/// **The field under the cursor**, or `None` said — #423. Only view 5 has fields yet; the
+/// mixer (#424) is the next.
+fn field_here(ui: &mut Ui) -> Option<crate::cmd::param::Knob> {
+    let here = match ui.view() {
+        View::Settings => settings::knob_at(ui.settings_sel),
+        _ => None,
+    };
+    if here.is_none() {
+        ui.notify("no field here — the settings are view 5");
+    }
+    here
+}
+
+/// **The line, opened on a knob's value** — `enter` on a field, and `:set` on a number.
+fn type_value(ui: &mut Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) {
+    let now = reading::now(ui, ctx, knob)
+        .map(|r| crate::cmd::param::written_reading(&r))
+        .unwrap_or_default();
+    let buffer = match knob {
+        crate::cmd::param::Knob::Setting(key) => format!("set {}={now}", key.name()),
+        other => format!("{} {now}", other.param().name),
+    };
+    ui.prompt = Some(Prompt {
+        kind: PromptKind::Command,
+        buffer,
+        menu: None,
+        selected: 0,
+    });
+}
+
 fn open_picker(ui: &mut Ui, ctx: &Context<'_>, source: crate::ui::picker::Source) {
     // **A number has no list to pick from, so it is typed** — #422. The line opens with
     // the setting and what it is now, as vim's `:set scrolloff=` completes to the value.
     if let crate::ui::picker::Source::Values(knob) = source
         && knob.choices().is_empty()
     {
-        let now = reading::now(ui, ctx, knob)
-            .map(|r| crate::cmd::param::written_reading(&r))
-            .unwrap_or_default();
-        let buffer = match knob {
-            crate::cmd::param::Knob::Setting(key) => format!("set {}={now}", key.name()),
-            other => format!("{} {now}", other.param().name),
-        };
-        ui.prompt = Some(Prompt {
-            kind: PromptKind::Command,
-            buffer,
-            menu: None,
-            selected: 0,
-        });
+        type_value(ui, ctx, knob);
         return;
     }
     ui.picker = Some(crate::ui::picker::Picker::new(source));
@@ -4346,6 +4382,41 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
             }
         }
         Command::Help => show_help(ui),
+        // **The field verbs, on the field under the cursor** — #423.
+        Command::Step { up, large } => {
+            if let Some(knob) = field_here(ui) {
+                match reading::now(ui, ctx, knob) {
+                    Some(now) => {
+                        if let Some(cmd) = knob.step(&now, up, large, n) {
+                            execute(ui, ctx, cmd);
+                        }
+                    }
+                    // Stepping from a value nobody reported would be stepping from a guess.
+                    None => ui.notify(format!(
+                        "{} is not reported here, so there is nothing to step from — `K` picks one",
+                        knob.param().name
+                    )),
+                }
+            }
+        }
+        Command::Reset => {
+            if let Some(knob) = field_here(ui) {
+                match knob.reset() {
+                    Some(cmd) => execute(ui, ctx, cmd),
+                    None => ui.notify(format!("{} has no default", knob.param().name)),
+                }
+            }
+        }
+        Command::Choose => {
+            if let Some(knob) = field_here(ui) {
+                open_picker(ui, ctx, crate::ui::picker::Source::Values(knob));
+            }
+        }
+        Command::TypeValue => {
+            if let Some(knob) = field_here(ui) {
+                type_value(ui, ctx, knob);
+            }
+        }
         Command::Quit => ui.quit = true,
         // **`:q` detaches, `:qa` stops the engine.** Attaching is the default (#233) and the
         // engine outlives any one view, so the ordinary quit leaves music playing — which is
@@ -7258,6 +7329,7 @@ fn focused_scroll(ui: &Ui) -> Option<&Scroll> {
         View::Playlist if ui.playlist_pane == Pane::Tracks => &ui.playlist_scroll,
         View::Queue => &ui.queue_scroll,
         View::Info => &ui.info_scroll,
+        View::Settings => &ui.settings_scroll,
         View::Guide if ui.guide_pane == Pane::Tree => &ui.guides_scroll,
         View::Playlist | View::Guide => return None,
     })
@@ -7474,6 +7546,14 @@ fn search_rows(ui: &Ui, ctx: &Context<'_>) -> Vec<crate::text::Haystack> {
         // search *within* a guide, which is a different motion than moving a
         // cursor between rows.
         View::Guide => Vec::new(),
+        // A setting by its name or by what it does — `/headers` finds album_headers.
+        View::Settings => settings::KNOBS
+            .iter()
+            .map(|(key, _)| {
+                let knob = crate::cmd::param::Knob::Setting(*key);
+                crate::text::Haystack::of(&format!("{} {}", key.name(), knob.param().meaning))
+            })
+            .collect(),
     }
 }
 
@@ -7606,6 +7686,7 @@ fn current_len(ui: &Ui, ctx: &Context<'_>) -> usize {
                 lines.saturating_sub(height) + 1
             }
         },
+        View::Settings => settings::KNOBS.len(),
         // Counted, not built: the lines are a `Vec` of every row every call, and this is
         // asked on every motion.
         View::Info => info_about(ui, ctx).map_or(0, |a| {
@@ -7659,6 +7740,7 @@ fn current_cursor(ui: &Ui) -> usize {
             Pane::Tracks => ui.guide_scroll,
         },
         View::Info => ui.info_sel,
+        View::Settings => ui.settings_sel,
     }
 }
 
@@ -7673,6 +7755,7 @@ fn point_sorted_at(ui: &mut Ui, next: usize) {
 fn set_cursor(ui: &mut Ui, next: usize) {
     match ui.view() {
         View::Info => ui.info_sel = next,
+        View::Settings => ui.settings_sel = next,
         View::Tree if ui.levels().is_flat() => point_sorted_at(ui, next),
         View::Tree => ui.tree.selected = next,
         View::Playlist => match ui.playlist_pane {
@@ -8080,6 +8163,7 @@ fn draw_body(
         View::Queue => draw_queue(frame, body, ui, ctx, focused),
         View::Guide => draw_guides(frame, body, ui),
         View::Info => draw_info(frame, body, ui, ctx, focused),
+        View::Settings => settings::draw(frame, body, ui, ctx, focused),
     }
 }
 
@@ -12282,13 +12366,14 @@ mod tests {
         }
     }
 
-    /// The gap is load-bearing, so it is asserted rather than left to drift
-    /// back: `:view 5` must be an error, not a no-op or a surprise view.
+    /// **5 was the file browser, and is the settings now** — #423. The browser is not
+    /// coming back as a context either: `ui-direction.md` §6 gave the number away rather
+    /// than leaving it to drift back.
     #[test]
-    fn five_is_unbound_because_the_browser_is_gone() {
-        assert!(
-            crate::cmd::ViewId::from_number(5).is_none(),
-            "5 was the file browser and must stay unbound"
+    fn five_is_the_settings_and_not_the_browser() {
+        assert_eq!(
+            crate::cmd::ViewId::from_number(5),
+            Some(crate::cmd::ViewId::Settings)
         );
         assert!(
             crate::cmd::Context::parse("browser").is_none(),
@@ -13373,6 +13458,7 @@ mod tests {
                 crate::cmd::Context::Queue => View::Queue,
                 crate::cmd::Context::Guide => View::Guide,
                 crate::cmd::Context::Info => View::Info,
+                crate::cmd::Context::Settings => View::Settings,
             });
             if bctx == crate::cmd::Context::Transport {
                 ui.mode = crate::cmd::Mode::Transport;
@@ -14488,6 +14574,150 @@ mod tests {
         type_line(&mut ui, &ctx, ":set routing");
         let p = ui.picker.as_ref().expect("no picker");
         assert_eq!(p.under_cursor().map(|c| c.label.as_str()), Some("split"));
+    }
+
+    /// Put view 5's cursor on `key`, by pressing `j` — so the cursor really moves there.
+    fn onto_setting(ui: &mut Ui, ctx: &Context<'_>, key: SettingKey) {
+        press(ui, ctx, "<leader> 5 g g");
+        let at = settings::KNOBS
+            .iter()
+            .position(|(k, _)| *k == key)
+            .expect("not listed");
+        for _ in 0..at {
+            press(ui, ctx, "j");
+        }
+        assert_eq!(
+            settings::knob_at(ui.settings_sel),
+            Some(crate::cmd::param::Knob::Setting(key))
+        );
+    }
+
+    /// **Every setting is listed, with what it is set to** — #423.
+    #[test]
+    fn the_settings_view_lists_every_setting_with_its_value() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        press(&mut ui, &ctx, "<leader> 5");
+        assert_eq!(ui.view(), View::Settings);
+
+        // **Every key, by the enum rather than by the list**, so a setting added to
+        // `SettingKey` and not to the view fails here.
+        assert_eq!(settings::KNOBS.len(), SettingKey::ALL.len());
+        let out = render(&ui, &ctx, 120, 30);
+        for key in SettingKey::ALL {
+            assert!(
+                out.contains(key.name()),
+                "{} is not listed:\n{out}",
+                key.name()
+            );
+        }
+        assert!(out.contains("5:settings"), "no tab:\n{out}");
+        let row = |name: &str| {
+            out.lines()
+                .find(|l| l.contains(&format!(" {name} ")))
+                .unwrap_or_else(|| panic!("no {name} row"))
+                .to_string()
+        };
+        ui.which_key_delay = Duration::from_millis(450);
+        let out = render(&ui, &ctx, 120, 30);
+        assert!(
+            out.lines()
+                .any(|l| l.contains(" which_key_delay ") && l.contains("450ms")),
+            "{out}"
+        );
+        assert!(row("replaygain").contains("auto"), "{}", row("replaygain"));
+    }
+
+    /// **The keys edit the field under the cursor**, each as the `:set` it is — #423.
+    #[test]
+    fn the_settings_keys_edit_the_field_under_the_cursor() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        let delay = |ui: &Ui| ui.which_key_delay.as_millis();
+
+        onto_setting(&mut ui, &ctx, SettingKey::WhichKeyDelay);
+        assert_eq!(delay(&ui), 300, "the fixture moved the default");
+        press(&mut ui, &ctx, "=");
+        assert_eq!(delay(&ui), 350, "`=` is a nudge of 50");
+        press(&mut ui, &ctx, "3 -");
+        assert_eq!(delay(&ui), 200, "a count multiplies the nudge");
+        press(&mut ui, &ctx, "+");
+        assert_eq!(delay(&ui), 450, "`+` is a jump of 250");
+        press(&mut ui, &ctx, "x");
+        assert_eq!(delay(&ui), 300, "`x` is the default");
+
+        // A switch flips, and the cursor's row is the one that moves.
+        onto_setting(&mut ui, &ctx, SettingKey::AlbumHeaders);
+        let was = ui.album_headers;
+        press(&mut ui, &ctx, "=");
+        assert_eq!(ui.album_headers, !was);
+        assert_eq!(delay(&ui), 300, "it stepped the wrong field");
+
+        // `K` picks from a list; `enter` types.
+        onto_setting(&mut ui, &ctx, SettingKey::ReplayGain);
+        press(&mut ui, &ctx, "K");
+        assert_eq!(
+            ui.picker.as_ref().map(|p| p.source),
+            Some(crate::ui::picker::Source::Values(
+                crate::cmd::param::Knob::Setting(SettingKey::ReplayGain)
+            ))
+        );
+        press(&mut ui, &ctx, "escape enter");
+        assert_eq!(
+            ui.prompt.as_ref().map(|p| p.buffer.as_str()),
+            Some("set replaygain=auto")
+        );
+        press(&mut ui, &ctx, "escape");
+
+        // What this view cannot read has nothing to step from, and says so.
+        onto_setting(&mut ui, &ctx, SettingKey::ResampleQuality);
+        press(&mut ui, &ctx, "=");
+        assert!(ui.status.contains("nothing to step from"), "{}", ui.status);
+
+        // **And only here**: `=` elsewhere is not a field edit.
+        press(&mut ui, &ctx, "<leader> 1");
+        let headers = ui.album_headers;
+        type_line(&mut ui, &ctx, ":step +");
+        assert_eq!(ui.album_headers, headers);
+        assert!(ui.status.contains("no field here"), "{}", ui.status);
+    }
+
+    /// **A value left at its default is dim; a changed one is not** — vimtracker's rule,
+    /// read off the buffer's styles because a dim value draws the same characters.
+    #[test]
+    fn a_changed_setting_stands_out_from_its_default() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        press(&mut ui, &ctx, "<leader> 5");
+        let value_fg = |ui: &Ui| {
+            let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+            terminal.draw(|f| draw(f, ui, &ctx)).unwrap();
+            let buf = terminal.backend().buffer().clone();
+            (0..buf.area.height)
+                .find_map(|y| {
+                    let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+                    let at = line.find(" relative_numbers ")?;
+                    // The value starts after the name column and its gap.
+                    let name = line[at..].trim_start();
+                    let skip =
+                        line[..at].chars().count() + 1 + name.find("off").or(name.find("on"))?;
+                    Some(buf[(skip as u16, y)].fg)
+                })
+                .expect("no relative_numbers row")
+        };
+        let dim = ui.theme.get(theme::Role::StatusDim).fg;
+        let text = ui.theme.get(theme::Role::StatusText).fg;
+        assert_ne!(
+            dim, text,
+            "the theme draws dim and plain alike; nothing to tell apart"
+        );
+        assert!(!ui.relative_numbers, "the fixture changed the default");
+        assert_eq!(value_fg(&ui), dim.unwrap_or_default());
+        ui.relative_numbers = true;
+        assert_eq!(value_fg(&ui), text.unwrap_or_default());
     }
 
     /// **`2gt` and `:view 2` are one thing** — #280, and the assertion that was

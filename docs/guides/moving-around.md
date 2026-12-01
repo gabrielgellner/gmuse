@@ -6,6 +6,7 @@ why the number waits behind the leader.
     <leader>1          the library
     <leader>2          the library, flat
     <leader>3          playlists
+    <leader>5          the settings
     <leader>6          pick a group
     <leader>7          the guide
     <leader>8          info
@@ -329,6 +330,22 @@ time. The queue does not — `:queue save <name>` first if you want to keep it.
 
 **Quitting is not a keystroke.** cmus binds `q`, and a single unmodified letter sitting beside `n` and `p` is one slip
 from ending a session — the one action here with nothing behind it to undo. `:q` is the same cost vim charges.
+
+## The settings
+
+View 5 lists every setting with its value and what it does. A value left at its default is dim, so what you changed
+stands out. The keys edit the setting under the cursor:
+
+    =        nudge up
+    -        nudge down
+    +        jump up
+    _        jump down
+    x        back to the default
+    K        pick from its values — or, for a number, type one
+    enter    type a value, the line opened on what it is now
+
+Each is the `:set` the line would run — `=` on `cue_mix` is `:set cue_mix=55` — so a setting changed here is changed the
+same way as anywhere else. A value this view cannot read is a dash, and has nothing to step from; `K` still sets it.
 
 ## Numbers down the side
 

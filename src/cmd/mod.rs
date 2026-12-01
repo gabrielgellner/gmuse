@@ -32,6 +32,8 @@ pub enum Context {
     Guide,
     /// View 8, the info panel (#126).
     Info,
+    /// View 5, the settings (#423).
+    Settings,
     /// Transport mode's keymap (#33). Not a view — a *mode*, so it is the one
     /// context that does not fall through to `Common`.
     Transport,
@@ -46,6 +48,7 @@ impl Context {
             Context::Queue => "queue",
             Context::Guide => "guide",
             Context::Info => "info",
+            Context::Settings => "settings",
             Context::Transport => "transport",
         }
     }
@@ -58,6 +61,7 @@ impl Context {
             "queue" => Context::Queue,
             "guide" => Context::Guide,
             "info" => Context::Info,
+            "settings" => Context::Settings,
             "transport" => Context::Transport,
             _ => return None,
         })
@@ -113,9 +117,11 @@ pub enum ViewId {
     Sorted = 2,
     Playlist = 3,
     // 4 was the queue, retired by #284: it is not a place you go, it is what
-    // `gq` puts beside what you are doing. 5 was the file browser, removed
-    // because gmuse navigates the library and not a filesystem. Both digits are
-    // left unbound rather than renumbering what is above them.
+    // `gq` puts beside what you are doing. It is kept for the mixer (#424).
+    /// **Every setting, as a field** — #423. 5 was the file browser, removed because
+    /// gmuse navigates the library and not a filesystem; `ui-direction.md` §6 gave the
+    /// number to the settings.
+    Settings = 5,
     Filters = 6,
     Guide = 7,
     /// The info panel (#126).
@@ -129,6 +135,7 @@ impl ViewId {
             1 => ViewId::Library,
             2 => ViewId::Sorted,
             3 => ViewId::Playlist,
+            5 => ViewId::Settings,
             6 => ViewId::Filters,
             7 => ViewId::Guide,
             _ => return None,
@@ -1093,6 +1100,19 @@ pub enum Command {
     /// here" actually means — the index guide's flat list of every binding in every
     /// context answers a different question.
     Help,
+    /// **Move the field under the cursor** — #423. `=`/`-` nudge (`large: false`), `+`/`_`
+    /// jump; a count multiplies. Each is the field's own command from
+    /// [`param::Knob::step`], so it is the `:set` the line would have run.
+    Step {
+        up: bool,
+        large: bool,
+    },
+    /// `x`: the field under the cursor back to its default.
+    Reset,
+    /// `K` on a field: pick from its values, or type a number.
+    Choose,
+    /// `enter` on a field: the line, opened on its value.
+    TypeValue,
     Quit,
     /// **Quit, and stop the engine** — `:qa`, which is vim's "quit all" and spelled its way.
     ///

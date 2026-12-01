@@ -199,6 +199,7 @@ pub const DEFAULTS: &[&str] = &[
     "bind common \"<leader> 1\" view 1",
     "bind common \"<leader> 2\" view 2",
     "bind common \"<leader> 3\" view 3",
+    "bind common \"<leader> 5\" view 5",
     "bind common \"<leader> 6\" view 6",
     "bind common \"<leader> 7\" view 7",
     "bind common \"<leader> 8\" view 8",
@@ -354,6 +355,17 @@ pub const DEFAULTS: &[&str] = &[
     // what the page stands for is the one "add" a page has. `dd` on a `filed in` row is
     // the other half, through `remove`, which the panel answers for itself.
     "bind info a file",
+    // **View 5's fields** — #423, vimtracker's keys. `=`/`-` nudge and `+`/`_` jump, one
+    // key apart as the signs are; `x` resets, as it clears a cell there. `K` is "tell me
+    // more" everywhere, and on a field the more is its values. `enter` types one, because
+    // `i` is the player key (`ui-direction.md` §6).
+    "bind settings = step +",
+    "bind settings - step -",
+    "bind settings + step ++",
+    "bind settings _ step --",
+    "bind settings x reset",
+    "bind settings K choose",
+    "bind settings enter type",
 ];
 
 /// Build the default table.
