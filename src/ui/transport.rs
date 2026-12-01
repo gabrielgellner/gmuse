@@ -327,6 +327,15 @@ pub trait Transport {
     /// measures whether asked or not, and has nothing to start.
     fn want_meters(&self, _on: bool) {}
 
+    /// **What is on a deck, at a glance** — #426: its overview, or `None` with nothing loaded
+    /// or nobody able to say.
+    fn deck_overview(
+        &self,
+        _deck: crate::audio::deck::DeckId,
+    ) -> Option<crate::audio::deck::Overview> {
+        None
+    }
+
     /// Move the fader by `by`, resolved **where the value lives** — #366.
     ///
     /// Not `set_volume(volume() + by)` at the call site. That is D-8's read-modify-write:
@@ -458,6 +467,12 @@ impl Transport for crate::audio::PlayerHandle {
     /// The view is the meters' one reader here, so reading them starts the next window.
     fn meters(&self) -> Option<crate::audio::meter::Meters> {
         Some(crate::audio::PlayerHandle::take_meters(self))
+    }
+    fn deck_overview(
+        &self,
+        deck: crate::audio::deck::DeckId,
+    ) -> Option<crate::audio::deck::Overview> {
+        crate::audio::PlayerHandle::deck_overview(self, deck)
     }
     fn underruns(&self) -> u32 {
         crate::audio::PlayerHandle::underruns(self)

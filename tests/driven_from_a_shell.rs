@@ -2584,6 +2584,34 @@ fn a_deck_loads_a_recording_and_refuses_to_replace_one_playing() {
         serde_json::Value::Null,
         "deck a has deck b's overview"
     );
+    // **A view that attached after the load asks for it**, since it had none of the news.
+    {
+        use gmuse::ui::transport::Transport;
+        let view =
+            std::sync::Arc::new(Client::connect(&engine.socket, "tui", "0").expect("connect"));
+        let remote = gmuse::ui::remote_transport::Remote::attach(view).expect("attach");
+        let b = gmuse::audio::deck::DeckId::B;
+        assert!(
+            wait_until(|| remote.deck_overview(b).is_some_and(|o| o.len() == 512)),
+            "the view never had deck b's overview"
+        );
+        let held: Vec<u64> = remote
+            .deck_overview(b)
+            .unwrap()
+            .iter()
+            .map(|b| u64::from(*b))
+            .collect();
+        let said: Vec<u64> = said.iter().filter_map(|b| b.as_u64()).collect();
+        assert_eq!(
+            held, said,
+            "the view's overview is not the one the engine said"
+        );
+        assert!(
+            remote
+                .deck_overview(gmuse::audio::deck::DeckId::A)
+                .is_none()
+        );
+    }
 
     client
         .call(

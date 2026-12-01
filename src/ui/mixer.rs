@@ -250,6 +250,9 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                 ),
                 Span::styled(clock, if loaded { text } else { dim }),
             ]));
+            if let Strip::Deck(d) = strip {
+                lines.extend(waveform_lines(ui, ctx, theme, d, &mixing, fields_width));
+            }
             lines.push(Line::from(""));
         }
         if strip == Strip::Master {
@@ -320,6 +323,66 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
             super::meter::draw_strip(frame, at, theme, motion);
         }
     }
+}
+
+/// The first of the two ids a deck's waveform is sent under; deck b's is the next.
+const WAVEFORM_ID: u32 = 0x00_42_00;
+
+/// **A deck's waveform and the ruler under it** — #426, or nothing with nothing on the deck.
+///
+/// In pixels where the terminal draws images — asked for here and sent by the loop between
+/// frames, once a load — and in eighth-blocks where it does not. The playhead is the ruler's
+/// `▲`, so a playing track never asks for a new image.
+fn waveform_lines(
+    ui: &Ui,
+    ctx: &Context<'_>,
+    theme: &theme::Theme,
+    deck: DeckId,
+    mixing: &crate::audio::mixing::Mixing,
+    width: u16,
+) -> Vec<Line<'static>> {
+    use super::waveform::{self, ROWS};
+    let Some(glance) = ctx.player.and_then(|p| p.deck_overview(deck)) else {
+        return Vec::new();
+    };
+    let columns = usize::from(width.saturating_sub(4));
+    if columns < 4 {
+        return Vec::new();
+    }
+    let style = theme.get(theme::Role::Waveform);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(ROWS + 1);
+    if ui.graphics {
+        let rgb = super::theme::rgb_of(style.fg);
+        let id = WAVEFORM_ID + deck.index() as u32;
+        ui.pictures
+            .borrow_mut()
+            .want(id, waveform::key(&glance, columns, ROWS, rgb), || {
+                waveform::picture(&glance, columns, ROWS, rgb)
+            });
+        let placed = ratatui::style::Style::new().fg(super::graphics::id_color(id));
+        for row in 0..ROWS {
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(super::graphics::placeholder_row(row, columns), placed),
+            ]));
+        }
+    } else {
+        for row in waveform::text(&glance, columns, ROWS) {
+            lines.push(Line::from(vec![Span::raw("  "), Span::styled(row, style)]));
+        }
+    }
+    let d = mixing.decks[deck.index()];
+    let ruler = waveform::ruler(d.at.unwrap_or(0.0), d.length.unwrap_or(0.0), columns);
+    let dim = theme.get(theme::Role::StatusDim);
+    let mut spans = vec![Span::raw("  ")];
+    for c in ruler.chars() {
+        spans.push(Span::styled(
+            c.to_string(),
+            if c == '▲' { style } else { dim },
+        ));
+    }
+    lines.push(Line::from(spans));
+    lines
 }
 
 /// `▶ 1:23 / 4:56`, or `⏸ empty` — the play state and the clock.

@@ -68,6 +68,8 @@ pub enum Role {
     MeterMid,
     MeterHigh,
     MeterOver,
+    /// **A deck's waveform** — #426, and the playhead's mark under it.
+    Waveform,
     /// **A track the library knows about and holds no file for** — #155.
     ///
     /// Its own role rather than a reuse of [`Role::Gutter`]'s grey, because
@@ -111,6 +113,7 @@ impl Role {
             Role::MeterMid => "meter_mid",
             Role::MeterHigh => "meter_high",
             Role::MeterOver => "meter_over",
+            Role::Waveform => "waveform",
         }
     }
 
@@ -151,6 +154,7 @@ impl Role {
         Role::MeterMid,
         Role::MeterHigh,
         Role::MeterOver,
+        Role::Waveform,
     ];
 }
 
@@ -352,6 +356,8 @@ impl Default for Theme {
                 Role::MeterMid => Style::default().fg(Color::Yellow),
                 Role::MeterHigh => Style::default().fg(Color::LightRed),
                 Role::MeterOver => Style::default().fg(Color::Red),
+                // The borders' blue: a waveform is the deck's picture, not a level.
+                Role::Waveform => Style::default().fg(Color::Blue),
             };
             styles.insert(role, style);
         }

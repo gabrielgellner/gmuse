@@ -1,0 +1,612 @@
+//! **Pictures in the terminal, by kitty's graphics protocol** — #426, `ui-direction.md` step 8.
+//!
+//! An image is sent once, and then **placed by text**: each cell it covers holds a placeholder
+//! character, U+10EEEE, whose two combining marks say which row and column of the image it is
+//! and whose foreground colour says which image. Because they are text, ratatui draws them like
+//! any other cell, and a popup draws over them the same way. kitty and Ghostty both have it.
+//!
+//! **Copied from vimtracker** (`graphics/protocol.rs`), as its DSP was (Decision Log,
+//! 2026-11-30): the placeholder, the marks — kitty's `rowcolumn-diacritics.txt` — the commands
+//! and the question asked at start. Two things differ. The image is raw RGBA rather than PNG,
+//! so there is no encoder to carry; and base64 is the twenty lines below rather than a
+//! dependency, because that is all of it that is needed.
+
+use std::io::{self, Write};
+
+use ratatui::style::Color;
+
+/// The character that stands for a piece of an image.
+pub const PLACEHOLDER: char = '\u{10EEEE}';
+/// The most cells an image can cover across or down: one for each mark.
+pub const MOST_CELLS: usize = 297;
+/// The marks that give a placeholder's row and column, all of kitty's
+/// `rowcolumn-diacritics.txt`, in its order.
+const POSITIONS: [char; MOST_CELLS] = [
+    '\u{305}',
+    '\u{30D}',
+    '\u{30E}',
+    '\u{310}',
+    '\u{312}',
+    '\u{33D}',
+    '\u{33E}',
+    '\u{33F}',
+    '\u{346}',
+    '\u{34A}',
+    '\u{34B}',
+    '\u{34C}',
+    '\u{350}',
+    '\u{351}',
+    '\u{352}',
+    '\u{357}',
+    '\u{35B}',
+    '\u{363}',
+    '\u{364}',
+    '\u{365}',
+    '\u{366}',
+    '\u{367}',
+    '\u{368}',
+    '\u{369}',
+    '\u{36A}',
+    '\u{36B}',
+    '\u{36C}',
+    '\u{36D}',
+    '\u{36E}',
+    '\u{36F}',
+    '\u{483}',
+    '\u{484}',
+    '\u{485}',
+    '\u{486}',
+    '\u{487}',
+    '\u{592}',
+    '\u{593}',
+    '\u{594}',
+    '\u{595}',
+    '\u{597}',
+    '\u{598}',
+    '\u{599}',
+    '\u{59C}',
+    '\u{59D}',
+    '\u{59E}',
+    '\u{59F}',
+    '\u{5A0}',
+    '\u{5A1}',
+    '\u{5A8}',
+    '\u{5A9}',
+    '\u{5AB}',
+    '\u{5AC}',
+    '\u{5AF}',
+    '\u{5C4}',
+    '\u{610}',
+    '\u{611}',
+    '\u{612}',
+    '\u{613}',
+    '\u{614}',
+    '\u{615}',
+    '\u{616}',
+    '\u{617}',
+    '\u{657}',
+    '\u{658}',
+    '\u{659}',
+    '\u{65A}',
+    '\u{65B}',
+    '\u{65D}',
+    '\u{65E}',
+    '\u{6D6}',
+    '\u{6D7}',
+    '\u{6D8}',
+    '\u{6D9}',
+    '\u{6DA}',
+    '\u{6DB}',
+    '\u{6DC}',
+    '\u{6DF}',
+    '\u{6E0}',
+    '\u{6E1}',
+    '\u{6E2}',
+    '\u{6E4}',
+    '\u{6E7}',
+    '\u{6E8}',
+    '\u{6EB}',
+    '\u{6EC}',
+    '\u{730}',
+    '\u{732}',
+    '\u{733}',
+    '\u{735}',
+    '\u{736}',
+    '\u{73A}',
+    '\u{73D}',
+    '\u{73F}',
+    '\u{740}',
+    '\u{741}',
+    '\u{743}',
+    '\u{745}',
+    '\u{747}',
+    '\u{749}',
+    '\u{74A}',
+    '\u{7EB}',
+    '\u{7EC}',
+    '\u{7ED}',
+    '\u{7EE}',
+    '\u{7EF}',
+    '\u{7F0}',
+    '\u{7F1}',
+    '\u{7F3}',
+    '\u{816}',
+    '\u{817}',
+    '\u{818}',
+    '\u{819}',
+    '\u{81B}',
+    '\u{81C}',
+    '\u{81D}',
+    '\u{81E}',
+    '\u{81F}',
+    '\u{820}',
+    '\u{821}',
+    '\u{822}',
+    '\u{823}',
+    '\u{825}',
+    '\u{826}',
+    '\u{827}',
+    '\u{829}',
+    '\u{82A}',
+    '\u{82B}',
+    '\u{82C}',
+    '\u{82D}',
+    '\u{951}',
+    '\u{953}',
+    '\u{954}',
+    '\u{F82}',
+    '\u{F83}',
+    '\u{F86}',
+    '\u{F87}',
+    '\u{135D}',
+    '\u{135E}',
+    '\u{135F}',
+    '\u{17DD}',
+    '\u{193A}',
+    '\u{1A17}',
+    '\u{1A75}',
+    '\u{1A76}',
+    '\u{1A77}',
+    '\u{1A78}',
+    '\u{1A79}',
+    '\u{1A7A}',
+    '\u{1A7B}',
+    '\u{1A7C}',
+    '\u{1B6B}',
+    '\u{1B6D}',
+    '\u{1B6E}',
+    '\u{1B6F}',
+    '\u{1B70}',
+    '\u{1B71}',
+    '\u{1B72}',
+    '\u{1B73}',
+    '\u{1CD0}',
+    '\u{1CD1}',
+    '\u{1CD2}',
+    '\u{1CDA}',
+    '\u{1CDB}',
+    '\u{1CE0}',
+    '\u{1DC0}',
+    '\u{1DC1}',
+    '\u{1DC3}',
+    '\u{1DC4}',
+    '\u{1DC5}',
+    '\u{1DC6}',
+    '\u{1DC7}',
+    '\u{1DC8}',
+    '\u{1DC9}',
+    '\u{1DCB}',
+    '\u{1DCC}',
+    '\u{1DD1}',
+    '\u{1DD2}',
+    '\u{1DD3}',
+    '\u{1DD4}',
+    '\u{1DD5}',
+    '\u{1DD6}',
+    '\u{1DD7}',
+    '\u{1DD8}',
+    '\u{1DD9}',
+    '\u{1DDA}',
+    '\u{1DDB}',
+    '\u{1DDC}',
+    '\u{1DDD}',
+    '\u{1DDE}',
+    '\u{1DDF}',
+    '\u{1DE0}',
+    '\u{1DE1}',
+    '\u{1DE2}',
+    '\u{1DE3}',
+    '\u{1DE4}',
+    '\u{1DE5}',
+    '\u{1DE6}',
+    '\u{1DFE}',
+    '\u{20D0}',
+    '\u{20D1}',
+    '\u{20D4}',
+    '\u{20D5}',
+    '\u{20D6}',
+    '\u{20D7}',
+    '\u{20DB}',
+    '\u{20DC}',
+    '\u{20E1}',
+    '\u{20E7}',
+    '\u{20E9}',
+    '\u{20F0}',
+    '\u{2CEF}',
+    '\u{2CF0}',
+    '\u{2CF1}',
+    '\u{2DE0}',
+    '\u{2DE1}',
+    '\u{2DE2}',
+    '\u{2DE3}',
+    '\u{2DE4}',
+    '\u{2DE5}',
+    '\u{2DE6}',
+    '\u{2DE7}',
+    '\u{2DE8}',
+    '\u{2DE9}',
+    '\u{2DEA}',
+    '\u{2DEB}',
+    '\u{2DEC}',
+    '\u{2DED}',
+    '\u{2DEE}',
+    '\u{2DEF}',
+    '\u{2DF0}',
+    '\u{2DF1}',
+    '\u{2DF2}',
+    '\u{2DF3}',
+    '\u{2DF4}',
+    '\u{2DF5}',
+    '\u{2DF6}',
+    '\u{2DF7}',
+    '\u{2DF8}',
+    '\u{2DF9}',
+    '\u{2DFA}',
+    '\u{2DFB}',
+    '\u{2DFC}',
+    '\u{2DFD}',
+    '\u{2DFE}',
+    '\u{2DFF}',
+    '\u{A66F}',
+    '\u{A67C}',
+    '\u{A67D}',
+    '\u{A6F0}',
+    '\u{A6F1}',
+    '\u{A8E0}',
+    '\u{A8E1}',
+    '\u{A8E2}',
+    '\u{A8E3}',
+    '\u{A8E4}',
+    '\u{A8E5}',
+    '\u{A8E6}',
+    '\u{A8E7}',
+    '\u{A8E8}',
+    '\u{A8E9}',
+    '\u{A8EA}',
+    '\u{A8EB}',
+    '\u{A8EC}',
+    '\u{A8ED}',
+    '\u{A8EE}',
+    '\u{A8EF}',
+    '\u{A8F0}',
+    '\u{A8F1}',
+    '\u{AAB0}',
+    '\u{AAB2}',
+    '\u{AAB3}',
+    '\u{AAB7}',
+    '\u{AAB8}',
+    '\u{AABE}',
+    '\u{AABF}',
+    '\u{AAC1}',
+    '\u{FE20}',
+    '\u{FE21}',
+    '\u{FE22}',
+    '\u{FE23}',
+    '\u{FE24}',
+    '\u{FE25}',
+    '\u{FE26}',
+    '\u{10A0F}',
+    '\u{10A38}',
+    '\u{1D185}',
+    '\u{1D186}',
+    '\u{1D187}',
+    '\u{1D188}',
+    '\u{1D189}',
+    '\u{1D1AA}',
+    '\u{1D1AB}',
+    '\u{1D1AC}',
+    '\u{1D1AD}',
+    '\u{1D242}',
+    '\u{1D243}',
+    '\u{1D244}',
+];
+
+/// The most base64 the protocol takes in one command.
+const CHUNK: usize = 4096;
+
+/// **A line of placeholders** for row `row` of an image `columns` cells wide.
+pub fn placeholder_row(row: usize, columns: usize) -> String {
+    let columns = columns.min(MOST_CELLS);
+    (0..columns)
+        .flat_map(|column| {
+            [
+                PLACEHOLDER,
+                POSITIONS[row.min(MOST_CELLS - 1)],
+                POSITIONS[column],
+            ]
+        })
+        .collect()
+}
+
+/// The foreground that says which image a placeholder belongs to: the id, as a colour.
+pub fn id_color(id: u32) -> Color {
+    Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8)
+}
+
+/// Standard base64, padded — what the protocol's payload is written in.
+pub fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Write one command.
+fn command(out: &mut impl Write, controls: &str, data: &[u8]) -> io::Result<()> {
+    out.write_all(b"\x1b_G")?;
+    out.write_all(controls.as_bytes())?;
+    out.write_all(b";")?;
+    out.write_all(data)?;
+    out.write_all(b"\x1b\\")
+}
+
+/// An RGBA image to send, and how many cells it covers.
+pub struct Image<'a> {
+    pub id: u32,
+    pub width: usize,
+    pub height: usize,
+    pub rgba: &'a [u8],
+    pub columns: usize,
+    pub rows: usize,
+}
+
+/// **Send an image for placeholders to place**, in pieces, replacing any under its id. `U=1`
+/// makes the placement a virtual one, which is what placeholders show; `q=2` keeps the
+/// terminal from answering, as its answers would arrive as key presses.
+pub fn transmit(out: &mut impl Write, image: &Image) -> io::Result<()> {
+    let encoded = base64(image.rgba);
+    let mut chunks = encoded.as_bytes().chunks(CHUNK).peekable();
+    let mut first = true;
+    while let Some(chunk) = chunks.next() {
+        let more = u8::from(chunks.peek().is_some());
+        let controls = if first {
+            let Image {
+                id,
+                width,
+                height,
+                columns,
+                rows,
+                ..
+            } = image;
+            format!("a=T,U=1,f=32,s={width},v={height},i={id},c={columns},r={rows},q=2,m={more}")
+        } else {
+            format!("q=2,m={more}")
+        };
+        command(out, &controls, chunk)?;
+        first = false;
+    }
+    Ok(())
+}
+
+/// The id the question about images asks with, which no image of ours has.
+const QUERY_ID: u32 = 31;
+
+/// What the terminal said to the question, once it has said all of it. The question is followed
+/// by one for the terminal's attributes, which every terminal answers, in order — so an answer
+/// that ends without an OK first is a no.
+fn answer(reply: &[u8]) -> Option<bool> {
+    let text = String::from_utf8_lossy(reply);
+    let attributes = text.find("\x1b[?")?;
+    text[attributes..]
+        .contains('c')
+        .then(|| text[..attributes].contains(&format!("\x1b_Gi={QUERY_ID};OK\x1b\\")))
+}
+
+/// **Whether this terminal draws images**, asked before anything else reads the keyboard: send
+/// one pixel to be checked and not shown, ask for the terminal's attributes after it, and read
+/// both answers. A terminal that never answers is a no after two seconds.
+pub fn supported() -> io::Result<bool> {
+    use std::fs::OpenOptions;
+    use std::io::Read;
+    let mut tty = OpenOptions::new().read(true).write(true).open("/dev/tty")?;
+    let mut reader = tty.try_clone()?;
+    ratatui::crossterm::terminal::enable_raw_mode()?;
+    let pixel = base64(&[255, 255, 255, 255]);
+    let asked = command(
+        &mut tty,
+        &format!("a=q,i={QUERY_ID},f=32,s=1,v=1"),
+        pixel.as_bytes(),
+    )
+    .and_then(|()| tty.write_all(b"\x1b[c"))
+    .and_then(|()| tty.flush());
+    let (send, receive) = std::sync::mpsc::channel();
+    // On its own thread, so a terminal that never answers cannot hold the program up.
+    std::thread::spawn(move || {
+        let mut reply = Vec::new();
+        let mut buffer = [0; 256];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => reply.extend(&buffer[..read]),
+            }
+            if let Some(answer) = answer(&reply) {
+                let _ = send.send(answer);
+                return;
+            }
+        }
+    });
+    let supported = receive
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap_or(false);
+    ratatui::crossterm::terminal::disable_raw_mode()?;
+    asked.map(|()| supported)
+}
+
+/// **What the view wants on screen, and what the terminal already has.** A draw says which
+/// images it placed and from what; between frames the loop sends only those that changed.
+#[derive(Debug, Default)]
+pub struct Pictures {
+    /// Asked for this frame: an id, the key that says what it shows, and its pixels.
+    wanted: Vec<(u32, u64, Picture)>,
+    /// What each id was last sent as.
+    sent: std::collections::HashMap<u32, u64>,
+}
+
+/// An image's pixels and the cells it covers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+    pub columns: usize,
+    pub rows: usize,
+}
+
+impl Pictures {
+    /// **Ask for `id` to show what `key` names**, built by `make` only if the terminal does not
+    /// already have it — a waveform is the same frame after frame.
+    pub fn want(&mut self, id: u32, key: u64, make: impl FnOnce() -> Picture) {
+        if self.sent.get(&id) != Some(&key) && !self.wanted.iter().any(|(i, _, _)| *i == id) {
+            self.wanted.push((id, key, make()));
+        }
+    }
+
+    /// **Send what changed** — after a draw, before the next.
+    pub fn send(&mut self, out: &mut impl Write) -> io::Result<()> {
+        for (id, key, p) in self.wanted.drain(..) {
+            transmit(
+                out,
+                &Image {
+                    id,
+                    width: p.width,
+                    height: p.height,
+                    rgba: &p.rgba,
+                    columns: p.columns,
+                    rows: p.rows,
+                },
+            )?;
+            self.sent.insert(id, key);
+        }
+        out.flush()
+    }
+
+    /// Whether anything waits to be sent.
+    pub fn pending(&self) -> bool {
+        !self.wanted.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_is_the_standard_one() {
+        // RFC 4648 §10's vectors.
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(plain.as_bytes()), encoded, "{plain:?}");
+        }
+        assert_eq!(base64(&[0xff, 0xfe]), "//4=");
+    }
+
+    #[test]
+    fn a_large_image_goes_in_pieces_and_only_the_first_says_what_it_is() {
+        let rgba = vec![7u8; 3 * CHUNK];
+        let mut out = Vec::new();
+        transmit(
+            &mut out,
+            &Image {
+                id: 1001,
+                width: 64,
+                height: 48,
+                rgba: &rgba,
+                columns: 8,
+                rows: 3,
+            },
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let commands: Vec<&str> = text.split("\x1b_G").filter(|c| !c.is_empty()).collect();
+        assert_eq!(commands.len(), base64(&rgba).len().div_ceil(CHUNK));
+        assert!(commands[0].starts_with("a=T,U=1,f=32,s=64,v=48,i=1001,c=8,r=3,q=2,m=1;"));
+        assert!(commands[1].starts_with("q=2,m=1;"));
+        assert!(commands.last().unwrap().starts_with("q=2,m=0;"));
+        assert!(commands.iter().all(|c| c.ends_with("\x1b\\")));
+    }
+
+    #[test]
+    fn a_placeholder_says_its_row_and_column() {
+        let row: Vec<char> = placeholder_row(1, 2).chars().collect();
+        assert_eq!(
+            row,
+            [
+                PLACEHOLDER,
+                POSITIONS[1],
+                POSITIONS[0],
+                PLACEHOLDER,
+                POSITIONS[1],
+                POSITIONS[1]
+            ]
+        );
+        assert_eq!(id_color(0x01_02_03), Color::Rgb(1, 2, 3));
+    }
+
+    #[test]
+    fn the_terminal_says_yes_only_with_an_ok_before_its_attributes() {
+        assert_eq!(answer(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;c"), Some(true));
+        assert_eq!(answer(b"\x1b[?62;c"), Some(false));
+        assert_eq!(answer(b"\x1b_Gi=31;OK\x1b\\"), None, "not finished yet");
+    }
+
+    #[test]
+    fn a_picture_is_sent_once_until_what_it_shows_changes() {
+        let mut pictures = Pictures::default();
+        let make = || Picture {
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 4],
+            columns: 1,
+            rows: 1,
+        };
+        pictures.want(5, 100, make);
+        let mut out = Vec::new();
+        pictures.send(&mut out).unwrap();
+        assert!(!out.is_empty());
+        pictures.want(5, 100, || panic!("built again though nothing changed"));
+        assert!(!pictures.pending());
+        pictures.want(5, 101, make);
+        assert!(pictures.pending(), "a change was not sent");
+    }
+}

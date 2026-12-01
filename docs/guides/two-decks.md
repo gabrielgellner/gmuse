@@ -20,6 +20,12 @@ which for a long FLAC is a moment.
 **A deck that is playing will not take a load.** A slip of the finger mid-mix cannot cut off what the room is hearing;
 the capital `L` is the one that does it anyway. The same from the line is `:deck a load` and `:deck a load force`.
 
+## Seeing where you are
+
+In the mixer (`<leader>4`) a loaded deck shows its whole track as a **waveform** under its clock — loud passages tall,
+breakdowns thin — and a `▲` beneath it marks where the playhead is. In kitty or Ghostty it is drawn in pixels; in a
+terminal without their graphics it is drawn in blocks. `GMUSE_GRAPHICS=0` asks for the blocks anywhere.
+
 ## Playing and cueing
 
     <leader>a x      play or pause deck a
