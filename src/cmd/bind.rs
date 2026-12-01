@@ -378,11 +378,13 @@ pub const DEFAULTS: &[&str] = &[
     "bind common \"<leader> a x\" deck a toggle",
     "bind common \"<leader> a c\" deck a cue",
     "bind common \"<leader> a h\" deck a pfl",
+    "bind common \"<leader> a s\" deck a sync",
     "bind common \"<leader> b l\" deck b load",
     "bind common \"<leader> b L\" deck b load force",
     "bind common \"<leader> b x\" deck b toggle",
     "bind common \"<leader> b c\" deck b cue",
     "bind common \"<leader> b h\" deck b pfl",
+    "bind common \"<leader> b s\" deck b sync",
     // **View 4's fields take view 5's keys** — #424, one set for every field. `h` and `l`
     // cross the strips, which are panes side by side.
     "bind mixer = step +",

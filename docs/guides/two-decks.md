@@ -69,8 +69,29 @@ meter down the right. `l` and `h` move between strips and `j` down one; on a dec
     x        back to as recorded
 
 Speed is vinyl's, up to sixteen percent either way: pitch goes with it, as a turntable's does, and it changes smoothly
-from where it is rather than jumping. `:deck b speed +1.5` sets it outright. Matching two tracks' beats is by ear for
-now; keeping them in time by their beat grids is the next thing the decks are getting.
+from where it is rather than jumping. `:deck b speed +1.5` sets it outright.
+
+## Keeping in time
+
+    <leader>a s      deck a on deck b's beat, or free
+    <leader>b s      deck b on deck a's beat, or free
+
+**Sync** sets a deck's speed so its tempo is the other deck's — at half or double where that is the one in reach, so a
+70 can follow a 140 — and, while both play, keeps its beats on the other's. A small slip is pulled in by a nudge of the
+speed too small to hear; a large one, which is what starting a synced deck or syncing mid-track finds, is a jump to the
+beat. So the way to bring a track in is: sync it, cue it, and start it; it lands on the beat.
+
+It needs both tracks' **beat grids**, which `gmuse-tools beats` measures and `gmuse shelf apply` records — a track
+without one is refused, and the status line says which. It is also refused where the tempos are too far apart for the
+pitch fader at half, as is or double. Some rules it keeps:
+
+- **One deck follows, the other leads.** Syncing deck a frees deck b, at the speed sync had it at.
+- **A synced deck playing alone keeps its speed.** It is what the room hears, so a stopped deck's tempo — a new track
+  loaded onto it — does not move it.
+- **A hand on its speed takes it off sync.** So does loading a track with no grid onto either deck.
+
+Sync is also a field in each deck's strip in the mixer, and `:deck b sync`, `:deck b sync on` and `:deck b sync off` on
+the line.
 
 ## Fading over
 

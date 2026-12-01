@@ -281,7 +281,13 @@ pub trait Transport {
     fn record(&self, on: bool);
 
     /// **Something done to a deck** — #416. Not a load, which takes [`Transport::load_deck`].
-    fn deck(&self, deck: crate::audio::deck::DeckId, verb: crate::cmd::DeckVerb);
+    /// `Err` is why not, as a sentence — a sync that cannot be kept (#444). An attached
+    /// engine says that as news instead, because the line is sent without waiting.
+    fn deck(
+        &self,
+        deck: crate::audio::deck::DeckId,
+        verb: crate::cmd::DeckVerb,
+    ) -> Result<(), String>;
 
     /// **A track onto a deck** — #416. `Err` is why not, as a sentence: a deck playing and
     /// the load not forced, or a file an attached engine cannot be told about. Whether it
@@ -418,13 +424,18 @@ impl Transport for crate::audio::PlayerHandle {
     fn set_filter(&self, knob: f32) {
         crate::audio::PlayerHandle::set_filter(self, knob);
     }
-    fn deck(&self, deck: crate::audio::deck::DeckId, verb: crate::cmd::DeckVerb) {
+    fn deck(
+        &self,
+        deck: crate::audio::deck::DeckId,
+        verb: crate::cmd::DeckVerb,
+    ) -> Result<(), String> {
         // Through the same translation an engine applies, so the two cannot differ.
         if let Ok(gmuse_engine::instruction::Instruction::Deck(deck, op)) =
             crate::cmd::instruction::instruction_of(&crate::cmd::Command::Deck(deck, verb))
         {
-            crate::audio::PlayerHandle::deck_do(self, deck, op);
+            crate::audio::PlayerHandle::deck_do(self, deck, op).map_err(|e| e.to_string())?;
         }
+        Ok(())
     }
     fn load_deck(
         &self,
@@ -578,8 +589,13 @@ mod tests {
         fn record(&self, on: bool) {
             self.note(format!("record {on}"));
         }
-        fn deck(&self, deck: crate::audio::deck::DeckId, verb: crate::cmd::DeckVerb) {
+        fn deck(
+            &self,
+            deck: crate::audio::deck::DeckId,
+            verb: crate::cmd::DeckVerb,
+        ) -> Result<(), String> {
             self.note(format!("deck {} {verb:?}", deck.label()));
+            Ok(())
         }
         fn load_deck(
             &self,

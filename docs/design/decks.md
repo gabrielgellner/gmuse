@@ -189,6 +189,21 @@ Every step is bounded, allocation-free and lock-free (I2). The buffers are read,
 - **The arguments are the player's own verbs'**: `seek` as `:seek`, `speed` as `:speed`, `fader` as `:vol`, `pfl` as
   `:pfl`, parsed by the same functions so the two cannot drift.
 
+### What step 6b built (#444)
+
+- **Sync is in the render step**, not the control thread: both playheads are exact there and read at the same moment,
+  where a thread reading them between two buffers sees one a buffer ahead of the other. Before either deck moves, each
+  synced deck's speed is worked out from the other's tempo and speed and the two grids (`audio/sync.rs`), at half, as is
+  or double — whichever the pitch fader reaches; two cannot both be in a ±16% range.
+- **Phase is nudged, or jumped.** While both play, the slip between the two beats is pulled in by a speed factor of
+  `1 + 0.2 × slip`, at most 1%; past a twentieth of a beat it is a jump of the playhead under the seek's declick,
+  forward to the next beat when there is no room behind. So a synced deck started at its cue lands on the beat.
+- **The deck that plays alone keeps its speed**, rather than following a stopped deck's tempo: a stopped deck is where
+  the next track is being loaded, and the room is hearing the other.
+- **One follows.** Syncing a deck frees the other at the speed it had; a hand on a synced deck's speed takes it off; a
+  track with no grid on either deck ends it, said by the deck's `sync` going false.
+- Not yet: quantized start (`Armed`) and beatjump (#445), and beats on screen.
+
 ## 7. Loading a deck
 
 `deck.load { deck, recording }` names a **recording** (I17); the librarian resolves which file on this device, as it

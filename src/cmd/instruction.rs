@@ -101,6 +101,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                     DeckVerb::Fader(VolSpec::Absolute(v)) => DeckOp::Fader(Fader::To(*v)),
                     DeckVerb::Fader(VolSpec::Relative(d)) => DeckOp::Fader(Fader::By(*d)),
                     DeckVerb::Pfl(to) => DeckOp::Pfl(switch(*to)),
+                    DeckVerb::Sync(to) => DeckOp::Sync(switch(*to)),
                 },
             ))
         }
@@ -300,6 +301,11 @@ mod tests {
         assert_eq!(
             deck("deck a pfl off"),
             (DeckId::A, DeckOp::Pfl(Switch::Off))
+        );
+        assert_eq!(deck("deck b sync"), (DeckId::B, DeckOp::Sync(Switch::Flip)));
+        assert_eq!(
+            deck("deck a sync on"),
+            (DeckId::A, DeckOp::Sync(Switch::On))
         );
         // The arguments as the player's verbs resolve them, asked of those verbs.
         let Ok(Instruction::Speed(fast)) = of("speed +2") else {

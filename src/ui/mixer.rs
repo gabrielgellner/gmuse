@@ -61,6 +61,7 @@ impl Strip {
                 Knob::Deck(d, DeckKnob::Fader),
                 Knob::Deck(d, DeckKnob::Speed),
                 Knob::Deck(d, DeckKnob::Pfl),
+                Knob::Deck(d, DeckKnob::Sync),
             ],
             Strip::Master => vec![
                 Knob::Setting(crate::cmd::SettingKey::Routing),
@@ -116,6 +117,7 @@ fn label(knob: Knob) -> &'static str {
         Knob::Eq(Band::Low) => "low",
         Knob::Filter => "filter",
         Knob::Pfl | Knob::Deck(_, DeckKnob::Pfl) => "pfl",
+        Knob::Deck(_, DeckKnob::Sync) => "sync",
         Knob::Setting(crate::cmd::SettingKey::Routing) => "routing",
         Knob::Setting(crate::cmd::SettingKey::CueMix) => "cue mix",
         Knob::Setting(_) => "setting",
@@ -425,10 +427,10 @@ mod tests {
             across(at(Strip::Player, 1), true),
             at(Strip::Deck(DeckId::A), 1)
         );
-        // Deck a has three rows, so the player's seventh lands on its last.
+        // Deck a has four rows, so the player's seventh lands on its last.
         assert_eq!(
             across(at(Strip::Player, 6), true),
-            at(Strip::Deck(DeckId::A), 2)
+            at(Strip::Deck(DeckId::A), 3)
         );
         assert_eq!(
             across(at(Strip::Player, 1), false),

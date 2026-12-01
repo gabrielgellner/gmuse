@@ -4098,8 +4098,10 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
             }
         }
         Command::Deck(deck, verb) => {
-            if let Some(p) = ctx.player {
-                p.deck(deck, verb);
+            if let Some(p) = ctx.player
+                && let Err(why) = p.deck(deck, verb)
+            {
+                ui.notify(why);
             }
         }
         // **The mixer's pre-fader listen** — #412, to whoever has the mixer.
@@ -10682,7 +10684,13 @@ mod tests {
         fn set_filter(&self, _knob: f32) {}
         fn set_pfl(&self, _to: Option<bool>) {}
         fn record(&self, _on: bool) {}
-        fn deck(&self, _deck: crate::audio::deck::DeckId, _verb: crate::cmd::DeckVerb) {}
+        fn deck(
+            &self,
+            _deck: crate::audio::deck::DeckId,
+            _verb: crate::cmd::DeckVerb,
+        ) -> Result<(), String> {
+            Ok(())
+        }
         fn load_deck(
             &self,
             _deck: crate::audio::deck::DeckId,
@@ -10791,7 +10799,13 @@ mod tests {
             fn set_filter(&self, _knob: f32) {}
             fn set_pfl(&self, _to: Option<bool>) {}
             fn record(&self, _on: bool) {}
-            fn deck(&self, _deck: crate::audio::deck::DeckId, _verb: crate::cmd::DeckVerb) {}
+            fn deck(
+                &self,
+                _deck: crate::audio::deck::DeckId,
+                _verb: crate::cmd::DeckVerb,
+            ) -> Result<(), String> {
+                Ok(())
+            }
             fn load_deck(
                 &self,
                 _deck: crate::audio::deck::DeckId,
@@ -14687,6 +14701,7 @@ mod tests {
             fader: 1.0,
             pfl: false,
             grid: None,
+            sync: false,
         };
         let noted = Noted::default();
         *noted.3.lock().unwrap() = Some(Mixing {
@@ -14919,6 +14934,7 @@ mod tests {
             fader: 1.0,
             pfl: false,
             grid: None,
+            sync: false,
         };
         Mixing {
             speed: 1.04,
@@ -21482,8 +21498,8 @@ mod tests {
         // panel names is the view, so a person learns the position, not the syntax.
         assert!(out.contains("1  the library"), "{out}");
         // **And each deck, by its name** (#439): a prefix with that deck's verbs under it.
-        assert!(out.contains("a  +5 more"), "{out}");
-        assert!(out.contains("b  +5 more"), "{out}");
+        assert!(out.contains("a  +6 more"), "{out}");
+        assert!(out.contains("b  +6 more"), "{out}");
         assert!(out.contains("3  playlists"), "{out}");
     }
 
@@ -22442,8 +22458,13 @@ mod tests {
         fn set_filter(&self, _knob: f32) {}
         fn set_pfl(&self, _to: Option<bool>) {}
         fn record(&self, _on: bool) {}
-        fn deck(&self, deck: crate::audio::deck::DeckId, verb: crate::cmd::DeckVerb) {
+        fn deck(
+            &self,
+            deck: crate::audio::deck::DeckId,
+            verb: crate::cmd::DeckVerb,
+        ) -> Result<(), String> {
             self.note(&format!("deck {} {verb:?}", deck.label()));
+            Ok(())
         }
         fn load_deck(
             &self,
@@ -22592,7 +22613,13 @@ mod tests {
         fn set_filter(&self, _knob: f32) {}
         fn set_pfl(&self, _to: Option<bool>) {}
         fn record(&self, _on: bool) {}
-        fn deck(&self, _deck: crate::audio::deck::DeckId, _verb: crate::cmd::DeckVerb) {}
+        fn deck(
+            &self,
+            _deck: crate::audio::deck::DeckId,
+            _verb: crate::cmd::DeckVerb,
+        ) -> Result<(), String> {
+            Ok(())
+        }
         fn load_deck(
             &self,
             _deck: crate::audio::deck::DeckId,

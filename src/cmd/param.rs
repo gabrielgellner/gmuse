@@ -39,6 +39,8 @@ pub enum DeckKnob {
     Speed,
     Fader,
     Pfl,
+    /// Kept on the other deck's beat (#444).
+    Sync,
 }
 
 /// What kind of value a knob takes.
@@ -106,7 +108,13 @@ impl Knob {
         out.extend([Knob::Filter, Knob::Pfl]);
         for deck in DeckId::ALL {
             out.extend(
-                [DeckKnob::Speed, DeckKnob::Fader, DeckKnob::Pfl].map(|k| Knob::Deck(deck, k)),
+                [
+                    DeckKnob::Speed,
+                    DeckKnob::Fader,
+                    DeckKnob::Pfl,
+                    DeckKnob::Sync,
+                ]
+                .map(|k| Knob::Deck(deck, k)),
             );
         }
         out
@@ -231,6 +239,12 @@ impl Knob {
                             "the deck's fader",
                         ),
                         DeckKnob::Pfl => ("pfl", Kind::Switch, on(false), "the deck in the cue"),
+                        DeckKnob::Sync => (
+                            "sync",
+                            Kind::Switch,
+                            on(false),
+                            "kept on the other deck's beat",
+                        ),
                     };
                     (
                         format!("deck {} {what}", deck.label()),
@@ -281,6 +295,7 @@ impl Knob {
                     )
                 }
                 DeckKnob::Pfl => format!("deck {} pfl {text}", deck.label()),
+                DeckKnob::Sync => format!("deck {} sync {text}", deck.label()),
             },
         };
         parse::command(&line)
