@@ -26,6 +26,14 @@ In the mixer (`<leader>4`) a loaded deck shows its whole track as a **waveform**
 breakdowns thin — and a `▲` beneath it marks where the playhead is. In kitty or Ghostty it is drawn in pixels; in a
 terminal without their graphics it is drawn in blocks. `GMUSE_GRAPHICS=0` asks for the blocks anywhere.
 
+Above the waveform is the deck's **beat**, when its track has a grid:
+
+    130.6 bpm  ○ ○ ● ○  bar 17  sync
+
+The tempo you are hearing — the grid's times the speed — then which beat of the bar it is on, and the bar. Two decks in
+time step their dots together. A track with no grid says `no beat grid` there instead, and a deck waiting to start on
+the other's beat shows `◌` and says so.
+
 ## Playing and cueing
 
     <leader>a x      play or pause deck a

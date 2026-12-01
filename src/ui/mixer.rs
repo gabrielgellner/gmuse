@@ -215,12 +215,17 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                 let at = ctx.player.map(|p| p.position()).unwrap_or_default();
                 Some(head_line(
                     state == Some(crate::audio::State::Playing),
+                    false,
                     length.map(|l| (at.as_secs_f64(), l.as_secs_f64())),
                 ))
             }
             Strip::Deck(d) => {
                 let deck = mixing.decks[d.index()];
-                Some(head_line(deck.playing, deck.at.zip(deck.length)))
+                Some(head_line(
+                    deck.playing,
+                    deck.armed,
+                    deck.at.zip(deck.length),
+                ))
             }
             Strip::Master => None,
         };
@@ -248,11 +253,16 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("  {glyph} "),
-                    if glyph == "▶" { playing } else { dim },
+                    if glyph == "▶" || glyph == "◌" {
+                        playing
+                    } else {
+                        dim
+                    },
                 ),
                 Span::styled(clock, if loaded { text } else { dim }),
             ]));
             if let Strip::Deck(d) = strip {
+                lines.push(beat_line(theme, &mixing.decks[d.index()]));
                 lines.extend(waveform_lines(ui, ctx, theme, d, &mixing, fields_width));
             }
             lines.push(Line::from(""));
@@ -387,17 +397,74 @@ fn waveform_lines(
     lines
 }
 
-/// `▶ 1:23 / 4:56`, or `⏸ empty` — the play state and the clock.
-fn head_line(playing: bool, clock: Option<(f64, f64)>) -> (&'static str, String, bool) {
-    let glyph = if playing { "▶" } else { "⏸" };
+/// `▶ 1:23 / 4:56`, or `⏸ empty` — the play state and the clock. A deck waiting for the
+/// other's beat (#445) is `◌`, and says so.
+fn head_line(
+    playing: bool,
+    armed: bool,
+    clock: Option<(f64, f64)>,
+) -> (&'static str, String, bool) {
+    let glyph = match (playing, armed) {
+        (true, _) => "▶",
+        (false, true) => "◌",
+        (false, false) => "⏸",
+    };
     match clock {
         Some((at, length)) => {
             let d =
                 |s: f64| super::list::fmt_duration(std::time::Duration::from_secs_f64(s.max(0.0)));
-            (glyph, format!("{} / {}", d(at), d(length)), true)
+            let waiting = if armed && !playing {
+                "  waiting for the beat"
+            } else {
+                ""
+            };
+            (glyph, format!("{} / {}{waiting}", d(at), d(length)), true)
         }
         None => ("·", "empty".into(), false),
     }
+}
+
+/// **Where in its bar a deck is** — #450: the beat (0 to 3) and the bar, counting the first
+/// whole bar as 1, from the grid and a time into the track. Before the first downbeat the
+/// bar is 0 or less, which is what a count-in is.
+pub(super) fn in_bar(grid: &crate::audio::deck::Grid, at: f64) -> (usize, i64) {
+    let beat = grid.beats_at(at).floor() as i64 - i64::from(grid.bar_phase);
+    (beat.rem_euclid(4) as usize, beat.div_euclid(4) + 1)
+}
+
+/// **A deck's beat, as a line** — #450: the tempo heard, which beat of the bar it is on, the
+/// bar, and whether it is kept on the other's. `130.6 bpm  ○ ● ○ ○  bar 12  sync`. Two synced
+/// decks' counters step together, which is what sync working looks like. A track with no
+/// grid says so, where its tempo would be.
+fn beat_line(theme: &theme::Theme, deck: &crate::audio::mixing::Deck) -> Line<'static> {
+    let dim = theme.get(theme::Role::StatusDim);
+    let text = theme.get(theme::Role::StatusText);
+    let lit = theme.get(theme::Role::StatusPlaying);
+    let Some(grid) = deck.grid else {
+        let said = if deck.length.is_some() {
+            "  no beat grid"
+        } else {
+            ""
+        };
+        return Line::from(Span::styled(said, dim));
+    };
+    let (beat, bar) = in_bar(&grid, deck.at.unwrap_or(0.0));
+    let mut spans = vec![Span::styled(
+        format!("  {:.1} bpm  ", grid.bpm() * deck.rate),
+        text,
+    )];
+    for cell in 0..4 {
+        spans.push(if cell == beat {
+            Span::styled("● ", lit)
+        } else {
+            Span::styled("○ ", dim)
+        });
+    }
+    spans.push(Span::styled(format!(" bar {bar}"), dim));
+    if deck.sync {
+        spans.push(Span::styled("  sync", lit));
+    }
+    Line::from(spans)
 }
 
 #[cfg(test)]
@@ -415,6 +482,24 @@ mod tests {
         assert_eq!(bar(0.0, -16.0, 16.0, 8), "▕    │   ▏");
         assert_eq!(bar(16.0, -16.0, 16.0, 8), "▕    ████▏");
         assert_eq!(bar(-8.0, -16.0, 16.0, 8), "▕  ██│   ▏");
+    }
+
+    /// **Where in its bar**, worked out by hand. A 120 grid's first beat at 0.5 s, with the
+    /// second beat opening a bar: at 0.5 s it is the last beat of the count-in, bar 0; at
+    /// 1.0 s the downbeat of bar 1; at 2.6 s (beat 4.2) the fourth of bar 1; at 3.0 s (beat
+    /// 5) the downbeat of bar 2.
+    #[test]
+    fn where_in_its_bar_a_deck_is() {
+        let grid = crate::audio::deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 500_000,
+            bar_phase: 1,
+            analyser: 1,
+        };
+        assert_eq!(in_bar(&grid, 0.5), (3, 0));
+        assert_eq!(in_bar(&grid, 1.0), (0, 1));
+        assert_eq!(in_bar(&grid, 2.6), (3, 1));
+        assert_eq!(in_bar(&grid, 3.0), (0, 2));
     }
 
     #[test]

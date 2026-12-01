@@ -15027,6 +15027,60 @@ mod tests {
         assert!(out.contains("nothing has said what the mixer is"), "{out}");
     }
 
+    /// **Each deck says its tempo heard and where it is in its bar** — #450. Deck a: a 128
+    /// grid at +2%, synced, 31.0375 s in — beat 66.21 by hand, so the third of its bar, in
+    /// bar 17 — heard at 130.56. Deck b: loaded with no grid and waiting for the beat. Each
+    /// read off its own strip by column.
+    #[test]
+    fn each_deck_says_its_tempo_and_where_it_is_in_its_bar() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.decks[0].rate = 1.02;
+        mixing.decks[0].at = Some(31.0375);
+        mixing.decks[0].sync = true;
+        mixing.decks[0].grid = Some(crate::audio::deck::Grid {
+            bpm_milli: 128_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        mixing.decks[1].at = Some(0.0);
+        mixing.decks[1].length = Some(200.0);
+        mixing.decks[1].armed = true;
+        *noted.3.lock().unwrap() = Some(mixing);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        press(&mut ui, &ctx, "<leader> 4");
+        let out = render(&ui, &ctx, 150, 30);
+        let column = |needle: &str| {
+            out.lines()
+                .find_map(|l| l.find(needle).map(|at| l[..at].chars().count()))
+                .unwrap_or_else(|| panic!("no {needle:?}:\n{out}"))
+        };
+        let (a, b) = (column("deck a"), column("deck b"));
+        for (want, under) in [
+            ("130.6 bpm  ○ ○ ● ○  bar 17  sync", a),
+            ("◌ 0:00 / 3:20  waiting for the beat", b),
+            ("no beat grid", b),
+        ] {
+            let at = column(want);
+            assert!(
+                at > under.saturating_sub(4) && at < under + 20,
+                "{want:?} at column {at}, its strip at {under}:\n{out}"
+            );
+        }
+        assert_eq!(
+            out.matches(" bpm").count(),
+            1,
+            "deck b drew a tempo:\n{out}"
+        );
+    }
+
     /// **Each strip's meter on its own strip, and the program's down the right** — #426.
     ///
     /// Deck a playing at half scale and deck b silent; the program louder on the left. Driven
