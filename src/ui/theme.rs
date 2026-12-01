@@ -62,6 +62,12 @@ pub enum Role {
     /// The badge in transport mode — `Mode`'s colour, so the badge and the floating panel
     /// say the same thing.
     BadgeTransport,
+    /// **A level meter's colours, from quiet to over** — #426: below −18 dB, −6 dB, full
+    /// scale, and above it. A theme giving them as exact colours gets a blend between them.
+    MeterLow,
+    MeterMid,
+    MeterHigh,
+    MeterOver,
     /// **A track the library knows about and holds no file for** — #155.
     ///
     /// Its own role rather than a reuse of [`Role::Gutter`]'s grey, because
@@ -101,6 +107,10 @@ impl Role {
             Role::Absent => "absent",
             Role::BadgeNormal => "badge_normal",
             Role::BadgeTransport => "badge_transport",
+            Role::MeterLow => "meter_low",
+            Role::MeterMid => "meter_mid",
+            Role::MeterHigh => "meter_high",
+            Role::MeterOver => "meter_over",
         }
     }
 
@@ -137,6 +147,10 @@ impl Role {
         Role::Absent,
         Role::BadgeNormal,
         Role::BadgeTransport,
+        Role::MeterLow,
+        Role::MeterMid,
+        Role::MeterHigh,
+        Role::MeterOver,
     ];
 }
 
@@ -295,6 +309,12 @@ impl Default for Theme {
                 Role::BadgeTransport => Style::default()
                     .fg(Color::Magenta)
                     .add_modifier(Modifier::REVERSED | Modifier::BOLD),
+                // vimtracker's meter: green, yellow, peach, red — `LightRed` is the ANSI
+                // sixteen's nearest to peach, and a themed terminal decides what it is.
+                Role::MeterLow => Style::default().fg(Color::Green),
+                Role::MeterMid => Style::default().fg(Color::Yellow),
+                Role::MeterHigh => Style::default().fg(Color::LightRed),
+                Role::MeterOver => Style::default().fg(Color::Red),
             };
             styles.insert(role, style);
         }

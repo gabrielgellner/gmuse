@@ -771,25 +771,26 @@ mod tests {
                 .map(|f| f[c].abs())
                 .fold(0.0, f32::max)
         };
-        let (program, cue) = (peak(0).max(peak(1)), peak(2).max(peak(3)));
-        assert!(cue > 0.45, "nothing cued: {cue}");
+        // **Side by side**: program left and right are outputs 1 and 2, the cue's 3 and 4.
+        let (program, cue) = ([peak(0), peak(1)], [peak(2), peak(3)]);
+        assert!(cue[0] > 0.45, "nothing cued: {cue:?}");
         assert!(
-            program > 0.2 && program < cue - 0.1,
-            "the fader did not halve it: {program}, {cue}"
+            program[0] > 0.2 && program[0] < cue[0] - 0.1,
+            "the fader did not halve it: {program:?}, {cue:?}"
         );
-        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        let close = |a: [f32; 2], b: [f32; 2]| (0..2).all(|c| (a[c] - b[c]).abs() < 1e-4);
         assert!(
             close(meters.program.peak, program),
-            "{meters:?} vs {program}"
+            "{meters:?} vs {program:?}"
         );
         assert!(
             close(meters.decks[1].peak, program),
-            "{meters:?} vs {program}"
+            "{meters:?} vs {program:?}"
         );
-        assert!(close(meters.cue.peak, cue), "{meters:?} vs {cue}");
-        assert_eq!(meters.decks[0].peak, 0.0, "deck a read deck b's level");
-        assert_eq!(meters.player.peak, 0.0, "the player read deck b's level");
-        assert!(meters.program.rms > 0.0 && meters.program.rms < meters.program.peak);
+        assert!(close(meters.cue.peak, cue), "{meters:?} vs {cue:?}");
+        assert!(meters.decks[0].silent(), "deck a read deck b's level");
+        assert!(meters.player.silent(), "the player read deck b's level");
+        assert!(meters.program.rms[0] > 0.0 && meters.program.rms[0] < meters.program.peak[0]);
     }
 
     /// **Two decks cued are both on the cue** — the cue bus is a sum, not the last channel

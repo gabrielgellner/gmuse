@@ -167,13 +167,26 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
         );
         return;
     };
+    // **The main meter down the right**, as vimtracker's is, when there is room for it.
+    let (area, main) = if area.width >= 80 {
+        let [left, right] = Layout::horizontal([
+            Constraint::Min(1),
+            Constraint::Length(super::meter::MAIN_WIDTH),
+        ])
+        .areas(area);
+        (left, Some(right))
+    } else {
+        (area, None)
+    };
+    let board = &ui.meter_board;
+    if let Some(main) = main {
+        super::meter::draw_main(frame, main, theme, board);
+    }
     let [strips, master] =
-        Layout::vertical([Constraint::Min(8), Constraint::Length(5)]).areas(area);
+        Layout::vertical([Constraint::Min(8), Constraint::Length(4)]).areas(area);
     let columns = Layout::horizontal([Constraint::Ratio(1, 3); 3]).split(strips);
     let selected = ui.mixer_sel;
     let all = fields();
-    // **Read once a frame** (#426): in a player that is its own, reading starts the next window.
-    let meters = ctx.player.and_then(|p| p.meters()).unwrap_or_default();
     let text = theme.get(theme::Role::StatusText);
     let dim = theme.get(theme::Role::StatusDim);
     let playing = theme.get(theme::Role::StatusPlaying);
@@ -209,7 +222,25 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
             }
             Strip::Master => None,
         };
-        let inner = usize::from(place.width.saturating_sub(2));
+        // **A strip's own meter, down its right edge** — #426.
+        let motion = match strip {
+            Strip::Player => Some(&board.player),
+            Strip::Deck(d) => Some(&board.decks[d.index()]),
+            Strip::Master => None,
+        };
+        let (fields_width, meter_place) = match motion {
+            Some(_) if place.width > 30 && place.height > 2 => {
+                let inside = Rect {
+                    x: place.x + place.width - 1 - super::meter::STRIP_WIDTH,
+                    y: place.y + 1,
+                    width: super::meter::STRIP_WIDTH,
+                    height: place.height - 2,
+                };
+                (place.width - super::meter::STRIP_WIDTH, Some(inside))
+            }
+            _ => (place.width, None),
+        };
+        let inner = usize::from(fields_width.saturating_sub(2));
         let meter_width = inner.saturating_sub(2 + 8 + 9 + 4).min(16);
         if let Some((glyph, clock, loaded)) = head {
             lines.push(Line::from(vec![
@@ -219,17 +250,9 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                 ),
                 Span::styled(clock, if loaded { text } else { dim }),
             ]));
-            let level = match strip {
-                Strip::Player => meters.player,
-                Strip::Deck(d) => meters.decks[d.index()],
-                Strip::Master => meters.program,
-            };
-            lines.push(level_line("level", level, meter_width, theme));
             lines.push(Line::from(""));
         }
         if strip == Strip::Master {
-            lines.push(level_line("program", meters.program, meter_width, theme));
-            lines.push(level_line("cue", meters.cue, meter_width, theme));
             lines.push(Line::from(vec![
                 Span::styled(format!("  {:<8}", "record"), text),
                 if mixing.recording {
@@ -293,43 +316,10 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
             Paragraph::new(lines).block(pane_block(theme, &title, focused && mine)),
             place,
         );
+        if let (Some(motion), Some(at)) = (motion, meter_place) {
+            super::meter::draw_strip(frame, at, theme, motion);
+        }
     }
-}
-
-/// **A meter**: the peak as a bar from the floor to full scale, and the peak in dB. Green, then
-/// the notice colour within 6 dB of full scale, then the error colour at it — the colours a
-/// hardware meter uses, from the roles a theme already sets.
-fn level_line(
-    label: &str,
-    level: crate::audio::meter::Level,
-    width: usize,
-    theme: &theme::Theme,
-) -> Line<'static> {
-    use crate::audio::meter::FLOOR_DB;
-    let db = level.peak_db();
-    let role = if db >= -0.1 {
-        theme::Role::StatusUnderrun
-    } else if db >= -6.0 {
-        theme::Role::StatusNotice
-    } else {
-        theme::Role::StatusPlaying
-    };
-    let said = if db <= FLOOR_DB {
-        "—".to_string()
-    } else {
-        format!("{db:.0}dB")
-    };
-    let mut spans = vec![
-        Span::styled(format!("  {label:<8}"), theme.get(theme::Role::StatusText)),
-        Span::styled(format!("{said:<9}"), theme.get(theme::Role::StatusDim)),
-    ];
-    if width >= 4 {
-        spans.push(Span::styled(
-            format!(" {}", bar(f64::from(db), f64::from(FLOOR_DB), 0.0, width)),
-            theme.get(role),
-        ));
-    }
-    Line::from(spans)
 }
 
 /// `▶ 1:23 / 4:56`, or `⏸ empty` — the play state and the clock.

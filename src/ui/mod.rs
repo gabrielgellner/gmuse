@@ -12,6 +12,7 @@ pub use gmuse_library::fold;
 pub mod holding;
 pub mod holding_remote;
 pub mod list;
+mod meter;
 mod mixer;
 pub mod picker;
 mod reading;
@@ -896,6 +897,11 @@ pub struct Ui {
     /// **Whether the meters are asked for** — #426: while the mixer is on screen, and not
     /// otherwise, because they are twenty events a second.
     pub metering: bool,
+    /// **The meters as they move** — #426: the fall, the hold and the average, a frame at a
+    /// time, from the windows the engine sends.
+    pub meter_board: meter::Meterboard,
+    /// When the meters last moved on, so each frame moves them by the time it took.
+    pub meter_at: Option<Instant>,
     /// The page last built, and what it was built for — #128.
     ///
     /// **A frame redraws every 200ms whether or not anything moved**, and
@@ -1018,6 +1024,8 @@ impl Ui {
             settings_scroll: Scroll::default(),
             mixer_sel: 0,
             metering: false,
+            meter_board: meter::Meterboard::default(),
+            meter_at: None,
             // **The fact log starts folded** (#128). Eleven facts is fine
             // and eleven hundred is not, and what a reader opened the panel
             // for is almost never the log. One keystroke opens it.
@@ -1587,6 +1595,17 @@ pub fn follow_the_meters(ui: &mut Ui, ctx: &Context<'_>) {
             p.want_meters(want);
         }
         ui.metering = want;
+        ui.meter_at = None;
+    }
+    // **Moved on by the time the frame took** — read here, once a frame, and never in the
+    // draw: in a player that is its own, reading is what starts the next window.
+    if ui.metering
+        && let Some(read) = ctx.player.and_then(|p| p.meters())
+    {
+        let now = Instant::now();
+        let elapsed = ui.meter_at.map_or(Duration::ZERO, |at| now - at);
+        ui.meter_board.update(&read, elapsed);
+        ui.meter_at = Some(now);
     }
 }
 
@@ -14937,28 +14956,17 @@ mod tests {
         assert!(out.contains("nothing has said what the mixer is"), "{out}");
     }
 
-    /// **Each strip's meter, and the buses'** — #426. Deck a at half scale is -6 dB on deck
-    /// a's strip; full scale on the program is 0 dB, in the error colour.
+    /// **Each strip's meter on its own strip, and the program's down the right** — #426.
+    ///
+    /// Deck a playing at half scale and deck b silent; the program louder on the left. Driven
+    /// to a steady state through the same `Meterboard::update` the loop calls, then read off
+    /// the screen by column, because a bar on the wrong strip draws the same blocks.
     #[test]
-    fn the_mixer_draws_each_level_where_it_belongs() {
+    fn the_mixer_draws_each_meter_where_it_belongs() {
         use crate::audio::meter::{Level, Meters};
         let store = fixture();
         let noted = Noted::default();
         *noted.3.lock().unwrap() = Some(a_mixing());
-        *noted.4.lock().unwrap() = Some(Meters {
-            decks: [
-                Level {
-                    peak: 0.5,
-                    rms: 0.3,
-                },
-                Level::default(),
-            ],
-            program: Level {
-                peak: 1.0,
-                rms: 0.7,
-            },
-            ..Meters::default()
-        });
         let ctx = Context {
             library: lib_of(&store),
             player: Some(&noted),
@@ -14966,25 +14974,63 @@ mod tests {
         };
         let mut ui = ui_of(&store, true);
         press(&mut ui, &ctx, "<leader> 4");
-        let out = render(&ui, &ctx, 130, 34);
+        let read = Meters {
+            decks: [
+                Level {
+                    peak: [0.5; 2],
+                    rms: [0.5; 2],
+                },
+                Level::default(),
+            ],
+            program: Level {
+                peak: [1.0, 0.25],
+                rms: [0.7, 0.1],
+            },
+            ..Meters::default()
+        };
+        for _ in 0..40 {
+            ui.meter_board.update(&read, Duration::from_millis(100));
+        }
+        let (w, h) = (130u16, 34u16);
+        let out = render(&ui, &ctx, w, h);
+        let lines: Vec<Vec<char>> = out.lines().map(|l| l.chars().collect()).collect();
+        let at = |x: usize, y: usize| lines.get(y).and_then(|l| l.get(x)).copied().unwrap_or(' ');
         let column = |needle: &str| {
             out.lines()
-                .find_map(|l| l.find(needle).map(|at| l[..at].chars().count()))
+                .find_map(|l| l.find(needle).map(|i| l[..i].chars().count()))
                 .unwrap_or_else(|| panic!("no {needle:?}:\n{out}"))
         };
-        assert_eq!(
-            out.matches("level   -6dB").count(),
-            1,
-            "deck a's level twice:\n{out}"
-        );
-        let six = column("level   -6dB");
+        let solid = |from: usize, to: usize| {
+            (0..lines.len())
+                .flat_map(|y| (from..to).map(move |x| (x, y)))
+                .filter(|(x, y)| at(*x, *y) == '█')
+                .count()
+        };
+
+        // The main column: the last thirteen, named, with its bars' letters under them.
+        let main = usize::from(w) - usize::from(meter::MAIN_WIDTH);
+        assert!(out.contains("L  R  C"), "no main column:\n{out}");
+        let (left, right) = (solid(main + 5, main + 7), solid(main + 8, main + 10));
         assert!(
-            column("deck a") < six && six < column("deck b"),
-            "deck a's level is not on deck a:\n{out}"
+            left > right && right > 0,
+            "program left {left}, right {right}:\n{out}"
         );
-        assert!(out.contains("program 0dB"), "{out}");
-        // A silent channel says so rather than a number.
-        assert!(out.contains("level   —"), "{out}");
+
+        // Deck a's strip has a bar and deck b's has none — counted in each strip's meter, the
+        // cells just inside its right border, because a fader's bar is solid blocks too.
+        let b = column("deck b");
+        let width = usize::from(meter::STRIP_WIDTH);
+        // Each box's right border is the cell before the next box's corner, two before its title.
+        let (a_edge, b_edge) = (b - 3, main - 1);
+        assert!(
+            solid(a_edge - width, a_edge) > 0,
+            "deck a has no bar:\n{out}"
+        );
+        assert_eq!(
+            solid(b_edge - width, b_edge),
+            0,
+            "deck b drew a bar it does not have:\n{out}"
+        );
     }
 
     /// **The meters are asked for while the mixer is on screen, and only then** — #426.
@@ -15010,6 +15056,18 @@ mod tests {
         follow_the_meters(&mut ui, &ctx);
         follow_the_meters(&mut ui, &ctx);
         assert_eq!(meters(&noted), ["meters on"], "asked once, on arriving");
+        // **And what is read moves the board** — the loop is the meters' one reader.
+        *noted.4.lock().unwrap() = Some(crate::audio::meter::Meters {
+            program: crate::audio::meter::Level {
+                peak: [0.5, 0.0],
+                rms: [0.3, 0.0],
+            },
+            ..Default::default()
+        });
+        follow_the_meters(&mut ui, &ctx);
+        let moved = ui.meter_board.program.sides;
+        assert!(moved[0].peak.now > -7.0, "{moved:?}");
+        assert_eq!(moved[1].peak.now, crate::audio::meter::FLOOR_DB);
         assert!(
             ui.tick(Instant::now()) < Duration::from_millis(50),
             "the tick did not quicken"
