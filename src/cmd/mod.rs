@@ -141,6 +141,26 @@ pub enum SeekSpec {
     Relative(f64),
 }
 
+/// **How loud a band of the strip is** — #409: gone, or a level in dB. A kill is its own
+/// word rather than a large negative number, because it is what the gesture means and
+/// `-inf` is not something a person types.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EqLevel {
+    Kill,
+    Db(f32),
+}
+
+impl EqLevel {
+    /// The linear gain the strip reads. Computed here, at the boundary, so the render step
+    /// never takes a power.
+    pub fn gain(self) -> f32 {
+        match self {
+            EqLevel::Kill => 0.0,
+            EqLevel::Db(db) => 10f32.powf(db / 20.0),
+        }
+    }
+}
+
 /// `vol +10%`, `vol 50%`, `vol -5`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VolSpec {
@@ -843,6 +863,13 @@ pub enum Command {
     /// **`tempo 128`: every track to 128 BPM**, each at its own speed — #407. `tempo off`
     /// plays them as cut. The target is a tempo, so it is written as one, `127.5` too.
     Tempo(Option<f64>),
+    /// **`eq low kill`, `eq mid -6`, `eq high +3`, `eq flat`** — #409. A band of the strip to
+    /// a level in dB, or killed; `flat` puts every band back. `None` for the band is all.
+    Eq(Option<crate::audio::Band>, EqLevel),
+    /// **`sweep -40`: the strip's filter, as a percentage of the knob** — #409. Negative
+    /// sweeps a low-pass down, positive a high-pass up, `0` is none. Not `filter`, which is
+    /// the library's.
+    Sweep(f32),
     Vol(VolSpec),
     // library
     Add {

@@ -181,6 +181,18 @@ pub struct Strip {
     filter_at: f32,
     /// Frames until the next coefficient update.
     countdown: usize,
+    /// **How much of the isolator is heard**, 0 (dry) to 1 — and why an untouched strip costs
+    /// nothing. Untouched, the isolator is flat in level but not in phase (its allpass), so
+    /// switching it in or out would step the waveform; it crossfades over the same glide as
+    /// everything else instead, and once it has faded out it is not computed at all.
+    ///
+    /// Measured in a running player, the isolator always on cost about 0.5% of a core,
+    /// five times its throughput figure and enough to break the ~1% budget for ordinary
+    /// listening, which is nearly all of it untouched.
+    wet: f32,
+    /// For the tests that measure the isolator itself rather than the bypass.
+    #[cfg(test)]
+    always_engaged: bool,
 }
 
 impl Strip {
@@ -200,7 +212,31 @@ impl Strip {
             filter: Biquad::FLAT,
             filter_at: 0.0,
             countdown: 0,
+            wet: 0.0,
+            #[cfg(test)]
+            always_engaged: false,
         }
+    }
+
+    /// Whether the isolator is wanted: any band off unity.
+    fn engaged(&self, want: Targets) -> bool {
+        #[cfg(test)]
+        if self.always_engaged {
+            return true;
+        }
+        let at_unity = |g: f32| g.clamp(0.0, BAND_MAX) == 1.0;
+        !(at_unity(want.low) && at_unity(want.mid) && at_unity(want.high))
+    }
+
+    /// **Nothing to do for this whole buffer**: the isolator faded out and not wanted, the
+    /// filter open and its memory empty. The output would be the input to the bit.
+    fn idle(&self, want: Targets, memory: &[Memory]) -> bool {
+        self.wet == 0.0
+            && !self.engaged(want)
+            && want.filter.clamp(-1.0, 1.0).abs() < DEAD_ZONE
+            && self.filter == Biquad::FLAT
+            && self.now.filter.abs() < DEAD_ZONE
+            && memory.iter().all(|m| m.filter == [0.0; 2])
     }
 
     /// Process interleaved frames in place, moving toward `want`.
@@ -211,8 +247,25 @@ impl Strip {
         // Out and back again, so the filters can be read while the memory is written. An
         // empty `Vec` does not allocate, so the swap costs the render step nothing.
         let mut memory = std::mem::take(&mut self.memory);
+        if self.idle(want, &memory) {
+            self.memory = memory;
+            return;
+        }
+        let engaged = self.engaged(want);
         for frame in out.chunks_mut(channels) {
-            self.step(want);
+            self.step(want, engaged);
+            if self.wet == 0.0 && !engaged {
+                // Faded out: settle where untouched is, and start clean if it comes back.
+                self.now.low = 1.0;
+                self.now.mid = 1.0;
+                self.now.high = 1.0;
+                for m in memory.iter_mut() {
+                    *m = Memory {
+                        filter: m.filter,
+                        ..Memory::default()
+                    };
+                }
+            }
             for (sample, m) in frame.iter_mut().zip(memory.iter_mut()) {
                 *sample = self.one(m, *sample);
             }
@@ -222,8 +275,13 @@ impl Strip {
 
     /// Move the in-use values one frame toward the targets.
     #[inline]
-    fn step(&mut self, want: Targets) {
+    fn step(&mut self, want: Targets, engaged: bool) {
         let g = self.glide;
+        let to = if engaged { 1.0 } else { 0.0 };
+        self.wet += (to - self.wet) * g;
+        if !engaged && self.wet < 1e-4 {
+            self.wet = 0.0;
+        }
         self.now.low += (want.low.clamp(0.0, BAND_MAX) - self.now.low) * g;
         self.now.mid += (want.mid.clamp(0.0, BAND_MAX) - self.now.mid) * g;
         self.now.high += (want.high.clamp(0.0, BAND_MAX) - self.now.high) * g;
@@ -240,6 +298,20 @@ impl Strip {
 
     #[inline]
     fn one(&self, m: &mut Memory, x: f32) -> f32 {
+        let mixed = if self.wet == 0.0 {
+            x
+        } else {
+            x * (1.0 - self.wet) + self.isolate(m, x) * self.wet
+        };
+        // An open filter with nothing in its memory is no filter, to the bit.
+        if self.filter == Biquad::FLAT && m.filter == [0.0; 2] {
+            return mixed;
+        }
+        self.filter.process(&mut m.filter, mixed)
+    }
+
+    #[inline]
+    fn isolate(&self, m: &mut Memory, x: f32) -> f32 {
         let low = self.split_low.process(&mut m.low, x);
         // The high crossover's allpass, so the low band's phase matches the other two.
         let low = self.split_high_low.process(&mut m.low_align_low, low)
@@ -247,8 +319,7 @@ impl Strip {
         let upper = self.split_low_high.process(&mut m.upper, x);
         let mid = self.split_high_low.process(&mut m.mid, upper);
         let high = self.split_high.process(&mut m.high, upper);
-        let summed = low * self.now.low + mid * self.now.mid + high * self.now.high;
-        self.filter.process(&mut m.filter, summed)
+        low * self.now.low + mid * self.now.mid + high * self.now.high
     }
 }
 
@@ -283,6 +354,9 @@ mod tests {
     /// The gain at `hertz`, in dB: a sine through the strip, measured after it settles.
     fn gain_db(want: Targets, hertz: f32) -> f32 {
         let mut strip = Strip::new(RATE, 1);
+        // The isolator itself, not the bypass in front of it.
+        strip.always_engaged = true;
+        strip.wet = 1.0;
         // Already where it is going, so the measurement is of the filter, not the glide.
         strip.now = want;
         strip.filter_at = want.filter;
@@ -436,6 +510,70 @@ mod tests {
             strip.now.low < 0.01,
             "still at {} after 100 ms",
             strip.now.low
+        );
+    }
+
+    /// **Untouched, the strip is not there at all**: the output is the input, to the bit, and
+    /// nothing is computed for it. What `wet` buys.
+    #[test]
+    fn untouched_the_strip_passes_audio_through_to_the_bit() {
+        let mut strip = Strip::new(RATE, 2);
+        let input: Vec<f32> = (0..9_600).map(|n| (n as f32 * 0.013).sin() * 0.7).collect();
+        let mut out = input.clone();
+        strip.process(&mut out, Targets::FLAT);
+        assert_eq!(out, input, "an untouched strip changed the audio");
+        // The instrument: the same strip touched does change it.
+        strip.process(
+            &mut out,
+            Targets {
+                low: 0.5,
+                ..Targets::FLAT
+            },
+        );
+        assert_ne!(
+            out, input,
+            "a touched strip changed nothing, so the bypass proves nothing"
+        );
+    }
+
+    /// **Engaging crossfades in, and back to flat crossfades out to the bit** — #409. The
+    /// isolator's phase differs from dry, so stepping between them would click: one frame in,
+    /// it is barely heard; once everything has glided back, the output is the input again.
+    #[test]
+    fn engaging_and_releasing_the_isolator_glide() {
+        let mut strip = Strip::new(RATE, 1);
+        let mut one = [0.3f32];
+        strip.process(
+            &mut one,
+            Targets {
+                low: 0.0,
+                ..Targets::FLAT
+            },
+        );
+        assert!(
+            strip.wet > 0.0 && strip.wet < 0.01,
+            "engaged in a step: {}",
+            strip.wet
+        );
+        let mut held = vec![0.1f32; 4_800];
+        strip.process(
+            &mut held,
+            Targets {
+                low: 0.0,
+                ..Targets::FLAT
+            },
+        );
+        assert!(strip.wet > 0.99, "not engaged after 100 ms: {}", strip.wet);
+
+        let mut release = vec![0.1f32; 9_600];
+        strip.process(&mut release, Targets::FLAT);
+        assert_eq!(strip.wet, 0.0, "never faded back out");
+        let input: Vec<f32> = (0..480).map(|n| (n as f32 * 0.02).sin()).collect();
+        let mut after = input.clone();
+        strip.process(&mut after, Targets::FLAT);
+        assert_eq!(
+            after, input,
+            "released, but not back to passing audio through"
         );
     }
 

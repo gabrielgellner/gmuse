@@ -208,6 +208,11 @@ counting the track's own time, so a seek or a resume still lands where you mean.
 cannot reach within ±16%, or with no tempo known, plays as cut too rather than at the edge of the range. `:tempo off`
 puts them all back, and moving the speed by hand with `:speed` ends the target, because the last thing you said wins.
 
+The channel strip works like a DJ mixer's. `:eq low kill` takes the bass out entirely and `:eq low 0` brings it back;
+`:eq mid -6` and `:eq high +3` set a band in dB (−60 to +6), and `:eq flat` resets all three. `:sweep -40` closes a
+low-pass filter, `:sweep +25` opens a high-pass, and `:sweep 0` takes it away. Every change glides over about ten
+milliseconds, so a kill does not click, and the strip costs nothing while nothing on it is touched.
+
 **Whether holding works depends on your terminal.** Reporting a key _release_ needs the kitty keyboard protocol — kitty,
 WezTerm, Ghostty and foot have it; macOS Terminal.app does not. Where it is missing the same key latches instead: press
 to start the preview, press again to snap back. The status line says which you got, `[preview]` or `[preview latched]`,

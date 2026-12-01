@@ -66,6 +66,10 @@ pub enum Instruction {
     Speed(f64),
     /// **Bring every track to this tempo, in BPM**, or `None` to play them as cut — #407.
     Tempo(Option<f64>),
+    /// **A band of the strip to a linear gain**, 0.0 a kill; `None` is every band — #409.
+    Eq(Option<crate::audio::Band>, f32),
+    /// **The strip's filter knob**, −1 low-pass, 0 none, +1 high-pass — #409.
+    Filter(f32),
     /// Skip forward, which the engine answers from the queue it owns.
     Next,
     /// **And backward, which is the pool's previous.** Not the inverse of `Next`:

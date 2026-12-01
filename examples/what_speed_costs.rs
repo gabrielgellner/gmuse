@@ -11,7 +11,8 @@
 //!     /usr/bin/time -l target/release/examples/what_speed_costs <file> 1.04 30
 //!
 //! At 1.0 a file at the device's rate needs no resampler and one at another rate uses the
-//! FFT; at any other speed both use the varispeed sinc. The difference is its cost.
+//! FFT; at any other speed both use the varispeed sinc. The difference is its cost. A fourth
+//! argument, `eq`, engages the channel strip's isolator (#409), which costs nothing untouched.
 use std::time::{Duration, Instant};
 
 use gmuse::audio::{PlayerConfig, PlayerEvent, PlayerHandle, TrackSource, null};
@@ -23,6 +24,8 @@ fn main() {
         .next()
         .map_or(1.0, |s| s.parse().expect("a speed like 1.04"));
     let seconds: u64 = args.next().map_or(30, |s| s.parse().expect("seconds"));
+    // `eq`: with the channel strip's isolator engaged (#409), which is what a mix pays.
+    let engaged = args.next().as_deref() == Some("eq");
 
     let player = PlayerHandle::headless(
         PlayerConfig {
@@ -36,6 +39,9 @@ fn main() {
     )
     .expect("a player with no device");
     player.set_speed(speed);
+    if engaged {
+        player.set_band(Some(gmuse::audio::Band::Low), 0.5);
+    }
     player.load(TrackSource {
         path: file.clone().into(),
         gain: 1.0,

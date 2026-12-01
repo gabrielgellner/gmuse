@@ -263,6 +263,12 @@ pub trait Transport {
     /// Required, so no transport can accept it and do nothing.
     fn set_speed(&self, speed: f64);
 
+    /// **A band of the channel strip to a linear gain**, `None` for every band — #409.
+    fn set_band(&self, band: Option<crate::audio::Band>, gain: f32);
+
+    /// **The channel strip's filter knob**, −1 low-pass, 0 none, +1 high-pass — #409.
+    fn set_filter(&self, knob: f32);
+
     /// **Hand a tempo target to whoever owns the queue** — #407, and the same answer `skip`
     /// gives: `true` means it was dealt with. An attached engine computes each track's
     /// speed itself; a player in this process says `false`, and the view does it. Not sent
@@ -343,6 +349,12 @@ impl Transport for crate::audio::PlayerHandle {
     }
     fn set_speed(&self, speed: f64) {
         crate::audio::PlayerHandle::set_speed(self, speed);
+    }
+    fn set_band(&self, band: Option<crate::audio::Band>, gain: f32) {
+        crate::audio::PlayerHandle::set_band(self, band, gain);
+    }
+    fn set_filter(&self, knob: f32) {
+        crate::audio::PlayerHandle::set_filter(self, knob);
     }
     fn volume(&self) -> f32 {
         crate::audio::PlayerHandle::volume(self)
@@ -436,6 +448,15 @@ mod tests {
         }
         fn set_speed(&self, speed: f64) {
             self.note(format!("speed {speed:.2}"));
+        }
+        fn set_band(&self, band: Option<crate::audio::Band>, gain: f32) {
+            self.note(format!(
+                "band {} {gain:.2}",
+                band.map_or("all", |b| b.label())
+            ));
+        }
+        fn set_filter(&self, knob: f32) {
+            self.note(format!("filter {knob:+.2}"));
         }
         fn volume(&self) -> f32 {
             *self.volume.lock().expect("volume")

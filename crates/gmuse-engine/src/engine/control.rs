@@ -953,6 +953,16 @@ fn apply(
             player.set_speed(to);
             true
         }
+        // **The strip** — #409. Not a transport discontinuity: the position does not move, so
+        // §7.8 has nothing to publish. Acted on all the same, on the render step's next buffer.
+        Instruction::Eq(band, gain) => {
+            player.set_band(band, gain);
+            false
+        }
+        Instruction::Filter(knob) => {
+            player.set_filter(knob);
+            false
+        }
         // **Every track to this tempo, starting with the one sounding** — #407. Off puts the
         // record back as cut. Later tracks get theirs in `source_of`.
         Instruction::Tempo(target) => {

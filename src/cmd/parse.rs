@@ -8,8 +8,9 @@ use std::path::PathBuf;
 
 use super::keys;
 use super::{
-    AddTarget, Command, Context, Fold, Motion, PaneTarget, Place, PlaylistSpec, Quality, QueueSpec,
-    RateSpec, RateWhat, Scope, SearchDir, SeekSpec, SettingKey, SettingValue, ViewId, VolSpec,
+    AddTarget, Command, Context, EqLevel, Fold, Motion, PaneTarget, Place, PlaylistSpec, Quality,
+    QueueSpec, RateSpec, RateWhat, Scope, SearchDir, SeekSpec, SettingKey, SettingValue, ViewId,
+    VolSpec,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -53,6 +54,7 @@ pub const VERBS: &[&str] = &[
     "clear-queue",
     "collect",
     "down",
+    "eq",
     "file",
     "edit",
     "export",
@@ -60,6 +62,7 @@ pub const VERBS: &[&str] = &[
     "only",
     "other-pane",
     "split",
+    "sweep",
     "vsplit",
     "filter",
     "fold",
@@ -246,6 +249,8 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "seek" => Command::Seek(seek_spec(rest)?),
         "speed" => Command::Speed(speed_spec(rest)?),
         "tempo" => Command::Tempo(tempo_spec(rest)?),
+        "eq" => eq_spec(rest)?,
+        "sweep" => Command::Sweep(sweep_spec(rest)?),
         "vol" => Command::Vol(vol_spec(rest)?),
 
         // Shelf.
@@ -639,6 +644,59 @@ fn unquote(s: &str) -> String {
 /// `speed +4`, `speed -2.5`, `speed 0`, with or without a `%` — a percentage away from
 /// the record as cut (#405). Refused outside ±16, the pitch fader's range, rather than
 /// clamped silently: a typo of `speed 40` should say so, not play at +16.
+/// `eq low kill`, `eq mid -6`, `eq high +3`, `eq flat`, `eq all kill` — #409. A level in dB
+/// from −60 to +6, the strip's range; past it is refused by name rather than clamped.
+fn eq_spec(rest: &str) -> Result<Command, ParseError> {
+    let mut words = rest.split_whitespace();
+    let (band, level) = match (words.next(), words.next(), words.next()) {
+        (Some("flat"), None, None) => return Ok(Command::Eq(None, EqLevel::Db(0.0))),
+        (Some(band), Some(level), None) => (band, level),
+        _ => {
+            return Err(ParseError::Bad(
+                rest.trim().into(),
+                "eq <low|mid|high|all> <kill|dB>, or eq flat",
+            ));
+        }
+    };
+    let band = match band {
+        "all" => None,
+        b => Some(
+            crate::audio::Band::parse(b)
+                .ok_or_else(|| ParseError::Bad(b.into(), "band: low, mid, high or all"))?,
+        ),
+    };
+    let level = match level {
+        "kill" => EqLevel::Kill,
+        text => {
+            let db: f32 = text
+                .trim_end_matches("db")
+                .trim_end_matches("dB")
+                .parse()
+                .map_err(|_| ParseError::Bad(text.into(), "a level in dB, or kill"))?;
+            if !(-60.0..=6.0).contains(&db) {
+                return Err(ParseError::Bad(text.into(), "a level from -60 to +6 dB"));
+            }
+            EqLevel::Db(db)
+        }
+    };
+    Ok(Command::Eq(band, level))
+}
+
+/// `sweep -40`, `sweep +25`, `sweep 0`: a percentage of the filter knob — #409.
+fn sweep_spec(rest: &str) -> Result<f32, ParseError> {
+    let text = rest.trim().trim_end_matches('%').trim();
+    let pct: f32 = match text {
+        "off" => 0.0,
+        t => t.parse().map_err(|_| {
+            ParseError::Bad(rest.trim().into(), "sweep, a percentage like -40 or +25")
+        })?,
+    };
+    if !(-100.0..=100.0).contains(&pct) {
+        return Err(ParseError::Bad(rest.trim().into(), "sweep within ±100"));
+    }
+    Ok(pct)
+}
+
 /// `tempo 128`, `tempo 127.5`, `tempo off` — #407. Read by the tag's parser, so a target
 /// is a tempo by the same rule a track's is.
 fn tempo_spec(rest: &str) -> Result<Option<f64>, ParseError> {
@@ -1024,6 +1082,13 @@ pub fn format(cmd: &Command) -> String {
         Command::CuePreview => "cue-preview".into(),
         Command::Next => "next".into(),
         Command::Prev => "prev".into(),
+        Command::Eq(None, EqLevel::Db(_)) => "eq flat".into(),
+        Command::Eq(None, EqLevel::Kill) => "eq all kill".into(),
+        Command::Eq(Some(b), EqLevel::Kill) => format!("eq {} kill", b.label()),
+        Command::Eq(Some(b), EqLevel::Db(db)) if *db > 0.0 => format!("eq {} +{db}", b.label()),
+        Command::Eq(Some(b), EqLevel::Db(db)) => format!("eq {} {db}", b.label()),
+        Command::Sweep(p) if *p > 0.0 => format!("sweep +{p}"),
+        Command::Sweep(p) => format!("sweep {p}"),
         Command::Tempo(Some(t)) => format!("tempo {t}"),
         Command::Tempo(None) => "tempo off".into(),
         Command::Speed(p) if *p > 0.0 => format!("speed +{p}"),
@@ -1207,6 +1272,47 @@ mod tests {
             );
         }
         for bad in ["tempo 0", "tempo fast", "tempo", "tempo 128.001"] {
+            assert!(super::command(bad).is_err(), "{bad} was accepted");
+        }
+    }
+
+    /// **`eq` and `sweep` parse, refuse what is out of range, and write themselves back** —
+    /// #409.
+    #[test]
+    fn eq_and_sweep_parse_and_round_trip() {
+        use crate::audio::Band;
+        use crate::cmd::{Command, EqLevel};
+        for (line, want) in [
+            ("eq low kill", Command::Eq(Some(Band::Low), EqLevel::Kill)),
+            ("eq mid -6", Command::Eq(Some(Band::Mid), EqLevel::Db(-6.0))),
+            (
+                "eq high +3",
+                Command::Eq(Some(Band::High), EqLevel::Db(3.0)),
+            ),
+            ("eq bass 0", Command::Eq(Some(Band::Low), EqLevel::Db(0.0))),
+            ("eq flat", Command::Eq(None, EqLevel::Db(0.0))),
+            ("eq all kill", Command::Eq(None, EqLevel::Kill)),
+            ("sweep -40", Command::Sweep(-40.0)),
+            ("sweep +25%", Command::Sweep(25.0)),
+            ("sweep off", Command::Sweep(0.0)),
+        ] {
+            let got = super::command(line).expect(line);
+            assert_eq!(got, want, "{line}");
+            assert_eq!(
+                super::command(&super::format(&got)).expect("round trip"),
+                got,
+                "{line}"
+            );
+        }
+        for bad in [
+            "eq low",
+            "eq sub -6",
+            "eq low +12",
+            "eq low loud",
+            "sweep 150",
+            "sweep wide",
+            "eq",
+        ] {
             assert!(super::command(bad).is_err(), "{bad} was accepted");
         }
     }
@@ -1676,6 +1782,8 @@ mod tests {
                 "seek" => "seek +10".to_string(),
                 "speed" => "speed +4".to_string(),
                 "tempo" => "tempo 128".to_string(),
+                "eq" => "eq low kill".to_string(),
+                "sweep" => "sweep -40".to_string(),
                 "vol" | "volume" => "vol 50".to_string(),
                 "set" => "set shuffle=true".to_string(),
                 "toggle" => "toggle shuffle".to_string(),
