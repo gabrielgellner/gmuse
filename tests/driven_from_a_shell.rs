@@ -3424,9 +3424,27 @@ fn the_meters_reach_a_subscriber_and_stop_when_it_unsubscribes() {
     }
     asking.store(false, std::sync::atomic::Ordering::Relaxed);
     let asked = asker.join().expect("asker");
+    // **More wakes than the meters' own thirty a second** is all the instrument needs: a
+    // loaded machine answers fewer requests, and any rate past the floor tests the floor.
     assert!(
-        asked > 100,
+        asked as f64 > window.as_secs_f64() * 60.0,
         "only {asked} requests: the loop was not kept awake"
+    );
+
+    // **And on its own, they keep coming.** The rate itself is `control::tick`'s unit test:
+    // counted here, a loaded machine cannot tell a thirtieth from a twentieth.
+    let quiet = std::time::Instant::now();
+    let mut alone = 0usize;
+    while quiet.elapsed() < window {
+        if let Ok(event) = listener.next_event(Duration::from_millis(50))
+            && event.topic == gmuse_proto::Topic::Meters
+        {
+            alone += 1;
+        }
+    }
+    assert!(
+        alone >= 5,
+        "{alone} meters events in {window:?} with nobody else asking"
     );
     assert!(events > 1, "{events} meters events in {window:?}");
     assert!(

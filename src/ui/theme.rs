@@ -154,6 +154,43 @@ impl Role {
     ];
 }
 
+/// **A colour as red, green and blue** — #426, for what must be mixed or drawn in pixels: a
+/// meter's blend and its dimmed trail, a waveform's image. An exact colour is itself. A named
+/// one is the terminal's to decide, so it is taken as Catppuccin Frappé's — the palette the
+/// default theme is written for (see [`Theme::default`]) — which on any other palette is a
+/// near guess rather than the true colour.
+pub fn rgb_of(color: Option<Color>) -> [u8; 3] {
+    match color {
+        Some(Color::Rgb(r, g, b)) => [r, g, b],
+        Some(Color::Blue | Color::LightBlue) => [0x8c, 0xaa, 0xee],
+        Some(Color::Green | Color::LightGreen) => [0xa6, 0xd1, 0x89],
+        Some(Color::Yellow | Color::LightYellow) => [0xe5, 0xc8, 0x90],
+        Some(Color::Red) => [0xe7, 0x82, 0x84],
+        // Peach: the ANSI sixteen's nearest, and what the meter's hot end is.
+        Some(Color::LightRed) => [0xef, 0x9f, 0x76],
+        Some(Color::Magenta | Color::LightMagenta) => [0xf4, 0xb8, 0xe4],
+        Some(Color::Cyan | Color::LightCyan) => [0x81, 0xc8, 0xbe],
+        Some(Color::Gray) => [0xb5, 0xbf, 0xe2],
+        Some(Color::DarkGray) => [0x62, 0x68, 0x80],
+        Some(Color::Black) => [0x30, 0x34, 0x46],
+        _ => [0xc6, 0xd0, 0xf5],
+    }
+}
+
+/// **What is behind everything**, for mixing toward: Frappé's base, the terminal's background
+/// in the palette the defaults are written for.
+pub const BASE: [u8; 3] = [0x30, 0x34, 0x46];
+
+/// A colour `share` of the way from `from` to `to`.
+pub fn mix(from: [u8; 3], to: [u8; 3], share: f32) -> Color {
+    let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * share) as u8;
+    Color::Rgb(
+        channel(from[0], to[0]),
+        channel(from[1], to[1]),
+        channel(from[2], to[2]),
+    )
+}
+
 /// One style, as written in the config.
 ///
 /// `fg`/`bg` may name a palette entry or a colour directly, so a small tweak
