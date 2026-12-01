@@ -357,6 +357,16 @@ pub enum Shelf {
         /// `open` picked.
         #[arg(long, value_name = "EXPR")]
         filter: Option<String>,
+        /// **Only what a view holds, the way `:view` composes one** — #447.
+        ///
+        /// `in="Dance"` is a collection, `saved="dance"` a saved view, and
+        /// they stack as they do in the browser: `in="Dance" -in="General"`.
+        /// Collections are how the library is navigated, and a filter field
+        /// cannot name one. A collection that does not exist is an error
+        /// rather than an empty list. Pairs with `--filter`, which narrows
+        /// what the view holds.
+        #[arg(long, value_name = "STACK")]
+        view: Option<String>,
     },
     /// **Catalogue this audio — the declaration a scan no longer makes** (#62).
     ///

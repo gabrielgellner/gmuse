@@ -875,6 +875,47 @@ fn attach_notes(stack: &mut Stack, source: &str, notes: &[(usize, Vec<String>)])
     }
 }
 
+/// **The recordings a `:view` stack holds**, for a caller with no view open — `shelf query
+/// --view` and a tool's `query(view=…)` (#447). The same parser and the same resolution as
+/// the browser's `:view`, so `in="Dance"` is the Dance collection wherever it is written.
+///
+/// **A name that resolves to nothing is an error, not an empty list** (#119). A saved view
+/// already says so; a collection did not, and `in="Dnace"` would have handed a tool an
+/// empty work list that reads exactly like a finished one. So each collection the stack
+/// names directly must exist. One named inside a saved view is still resolved quietly.
+pub fn recordings_in(
+    source: &str,
+    catalogue: &crate::projection::catalogue::Catalogue,
+    librarian: &crate::model::seam::Librarian,
+    heard: &crate::projection::heard::Heard,
+    now_ms: i64,
+) -> Result<std::collections::HashSet<Id<Recording>>, String> {
+    let stack = Stack::parse(source).map_err(|e| e.to_string())?;
+    for term in stack.terms() {
+        // **Declared, or holding something**: an entry names its collection by id, and a
+        // collection can hold entries before anything declares it.
+        let known = |id: Id<Collection>| {
+            catalogue.collections.contains_key(&id)
+                || !Listing::entries_of(librarian, id).is_empty()
+        };
+        if let What::Collection(name) = &term.what
+            && !known(Id::<Collection>::of_name(name))
+        {
+            return Err(format!("no collection {name:?}"));
+        }
+    }
+    let env = crate::query::filter::Env {
+        listened: Some(heard),
+        named: Some(librarian),
+        now: now_ms / 1000,
+    };
+    let resolved = stack.resolve(librarian, heard, env);
+    if let Some(problem) = resolved.problems.first() {
+        return Err(problem.to_string());
+    }
+    Ok(resolved.rows.iter().collect())
+}
+
 /// One term as it would be typed — the round trip a saved view rests on.
 pub fn written(what: &What) -> String {
     name_of(what)
@@ -1169,6 +1210,45 @@ mod tests {
 
     fn count(s: &Stack, l: &Librarian) -> usize {
         s.resolve(l, &NoDefinitions, env()).rows.len()
+    }
+
+    /// **A work list by collection** — #447, `shelf query --view`. `in="Dance"` must be the
+    /// two recordings put in it, by the ids they were put in with rather than by resolving
+    /// a view a second way; `all -in="Dance"` the other two; and a collection or saved view
+    /// that does not exist an error, never the empty list it would otherwise read as.
+    #[test]
+    fn a_work_list_is_what_a_view_holds() {
+        let mut i = Instance::new(Id::<Device>::derived(b"laptop"));
+        i.ingest(
+            100,
+            &[
+                scanned("Techno One", "Bodzin", "Techno", 1),
+                scanned("Techno Two", "Bodzin", "Techno", 2),
+                scanned("A Folk Song", "Ferrell", "Folk", 3),
+            ],
+        );
+        let all: std::collections::HashSet<_> = i.catalogue().recordings.keys().copied().collect();
+        assert_eq!(all.len(), 3, "the fixture");
+        let put: std::collections::HashSet<_> = all.iter().copied().take(2).collect();
+        let mut key: Option<OrdKey> = None;
+        for r in &put {
+            let k = OrdKey::between(key.as_ref(), None);
+            i.add_to_collection(200, Id::<Collection>::of_name("Dance"), *r, k.clone());
+            key = Some(k);
+        }
+        let catalogue = i.catalogue();
+        let librarian = Librarian::from_catalogue(&catalogue);
+        let heard = crate::projection::heard::Heard::of(&catalogue);
+        let within = |source: &str| recordings_in(source, &catalogue, &librarian, &heard, 0);
+
+        assert_eq!(within(r#"in="Dance""#).unwrap(), put);
+        let rest: std::collections::HashSet<_> = all.difference(&put).copied().collect();
+        assert_eq!(within(r#"all -in="Dance""#).unwrap(), rest);
+        assert_eq!(
+            within(r#"in="Dnace""#),
+            Err(r#"no collection "Dnace""#.to_string())
+        );
+        assert!(within(r#"saved="gone""#).is_err(), "a missing saved view");
     }
 
     /// An empty stack is the whole library, which is what "no catalog and no
