@@ -15,6 +15,7 @@ pub mod deck;
 mod decode;
 pub mod device;
 pub mod mix;
+pub mod mixing;
 pub mod null;
 pub mod record;
 pub mod resample;
@@ -80,7 +81,8 @@ impl OnDeviceGone {
 ///
 /// A setting over one bus graph, not three mixers: the program bus, which the recorder hears,
 /// is the same in all three, and only what the device is handed differs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Routing {
     /// **Program and cue on one stereo out**, blended by the cue mix — a laptop. The default,
     /// because it is the one that works with nothing plugged in; the room hears the cue too.
@@ -1425,6 +1427,37 @@ impl PlayerHandle {
         Routing::from_u8(self.shared.routing.load(Ordering::Relaxed))
     }
 
+    /// **Every knob, as the engine has it** — #419. The tempo target is the control
+    /// thread's and this side never sees it, so it reads `None` here.
+    pub fn mixing(&self) -> mixing::Mixing {
+        let shared = &self.shared;
+        let band = |slot: &AtomicU32| f32::from_bits(slot.load(Ordering::Relaxed));
+        let secs = |d: Option<Duration>| d.map(|d| d.as_secs_f64());
+        mixing::Mixing {
+            speed: self.speed(),
+            tempo: None,
+            eq: mixing::Eq {
+                low: band(&shared.eq_low),
+                mid: band(&shared.eq_mid),
+                high: band(&shared.eq_high),
+            },
+            filter: band(&shared.filter),
+            pfl: self.pfl(),
+            cue_mix: self.cue_mix(),
+            routing: self.routing(),
+            outputs: self.outputs(),
+            recording: self.recording(),
+            decks: deck::DeckId::ALL.map(|d| mixing::Deck {
+                playing: self.deck_playing(d),
+                at: secs(self.deck_position(d)),
+                length: secs(self.deck_duration(d)),
+                rate: self.deck_rate(d),
+                fader: self.deck_fader(d),
+                pfl: self.deck_pfl(d),
+            }),
+        }
+    }
+
     /// What a departed output does to playback from now on — #318.
     pub fn set_on_device_gone(&self, to: OnDeviceGone) {
         self.shared
@@ -1749,6 +1782,56 @@ pub(crate) mod tests {
     /// flips what it is, a relative fader and seek move from where they are, a rate past the
     /// pitch fader stops at its end. Each is read back through the deck's own readout, and
     /// the starting point is read before the op rather than assumed.
+    /// **Every knob reads back as what it was set to** — #419. One of each, each to a value
+    /// the snapshot did not already hold — read before, not assumed — and the mid band and
+    /// deck b alone, so a reading taken from the wrong band or the wrong deck shows.
+    #[test]
+    fn the_mixing_reads_back_every_knob() {
+        use deck::DeckId;
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let before = player.mixing();
+        let want = (0.0, 0.5, 0.8, Routing::Split, 1.04, 0.3);
+        assert_ne!(before.eq.mid, want.0);
+        assert_ne!(before.filter, want.1);
+        assert_ne!(before.cue_mix, want.2);
+        assert_ne!(before.routing, want.3);
+        assert_ne!(before.decks[0].rate, want.4);
+        assert_ne!(before.decks[1].fader, want.5);
+        assert!(!before.pfl && !before.decks[1].pfl);
+
+        player.set_band(Some(Band::Mid), want.0);
+        player.set_filter(want.1);
+        player.set_cue_mix(want.2);
+        player.set_routing(want.3);
+        player.set_deck_rate(DeckId::A, want.4);
+        player.set_deck_fader(DeckId::B, want.5);
+        player.set_pfl(true);
+        player.set_deck_pfl(DeckId::B, true);
+
+        let after = player.mixing();
+        assert_eq!(
+            (after.eq.low, after.eq.mid, after.eq.high),
+            (before.eq.low, want.0, before.eq.high)
+        );
+        assert_eq!(after.filter, want.1);
+        assert_eq!(after.cue_mix, want.2);
+        assert_eq!(after.routing, want.3);
+        assert_eq!(
+            (after.decks[0].rate, after.decks[1].rate),
+            (want.4, before.decks[1].rate)
+        );
+        assert_eq!(
+            (after.decks[0].fader, after.decks[1].fader),
+            (before.decks[0].fader, want.5)
+        );
+        assert!(after.pfl);
+        assert_eq!((after.decks[0].pfl, after.decks[1].pfl), (false, true));
+        assert_eq!(
+            after.decks[0].at, None,
+            "nothing is loaded, so there is no playhead"
+        );
+    }
+
     #[test]
     fn a_deck_does_what_each_op_says() {
         use crate::instruction::{DeckOp, Fader, Switch};

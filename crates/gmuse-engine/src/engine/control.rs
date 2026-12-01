@@ -33,6 +33,7 @@ use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use gmuse_proto::{Event, Topic};
 
 use super::librarian::{Librarian, Wanted};
+use crate::audio::mixing::Mixing;
 use crate::audio::{PlayerConfig, PlayerEvent, PlayerHandle, Shared, State, null};
 use crate::instruction::{Fader, Instruction, ScopeTo};
 use gmuse_ids::entity::Recording;
@@ -152,6 +153,10 @@ pub struct Sounded {
     /// has to be seeded with it, and `params` only says when it *changes* — so without
     /// this a fresh view showed 100% until somebody touched the volume.
     pub fader: f32,
+    /// **Every other knob** — #419. On the snapshot for the fader's reason: `params` says
+    /// when the mixing changes, and a view that attaches between two changes has to be
+    /// seeded. Not on the `playback` event, which is discontinuities in what sounds.
+    pub mixing: Mixing,
 }
 
 /// What the handshake needs to report, published by this thread.
@@ -491,6 +496,9 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
     // **The fader position last put on `params`** — #366. `None` so the first tick says
     // where it starts, and a rebuilt stream says it again.
     let mut faded: Option<f32> = None;
+    // **The mixing last put on `params`, and when** — #419. `when` is what a reader
+    // extrapolates a deck's playhead from, so it is what decides whether one has strayed.
+    let mut mixed: Option<(Mixing, std::time::Instant)> = None;
 
     while !stop.load(Ordering::Acquire) {
         // **A timeout, not a blocking receive.** §5.1: this thread must wake on
@@ -548,13 +556,15 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
             // could disagree with the stream is worse than no snapshot, because a
             // client cannot tell which one is stale.
             Ok(Ask::Playing { reply }) => {
-                let _ = reply.send(sounded(
+                let mut now = sounded(
                     player,
                     &shared,
                     held.playing.as_deref(),
                     held.sounding.as_ref().map(|(cue, _)| cue.token),
                     lost,
-                ));
+                );
+                now.mixing = mixing_of(player, held.tempo);
+                let _ = reply.send(now);
                 false
             }
             // **The programme moved, so the window did too** — #257.
@@ -805,6 +815,19 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 engine.publish(&params_event(fader));
             }
             faded = Some(fader);
+        }
+
+        // **And every other knob** — #419, the same shape: read on the tick, published
+        // when it is news. A deck's playhead moving as predicted is not.
+        let mixing = mixing_of(player, held.tempo);
+        if mixed
+            .as_ref()
+            .is_none_or(|(said, when)| Mixing::worth_saying(said, when.elapsed(), &mixing))
+        {
+            if let Some(engine) = engine.get().and_then(|weak| weak.upgrade()) {
+                engine.publish(&mixer_event(&mixing));
+            }
+            mixed = Some((mixing, std::time::Instant::now()));
         }
 
         // **After the event, so every client knows before the stream changes.**
@@ -1260,7 +1283,27 @@ fn sounded(
         // fourth run state invented for the case.
         rate: if lost { 0.0 } else { segment.speed },
         fader: player.volume(),
+        // The tempo target is the control thread's, so the one caller that has it sets it.
+        mixing: player.mixing(),
     }
+}
+
+/// **The mixing, with the tempo target only this thread holds** — #419.
+fn mixing_of(player: &PlayerHandle, tempo: Option<f64>) -> Mixing {
+    Mixing {
+        tempo,
+        ..player.mixing()
+    }
+}
+
+/// **The mixing, on `params`** — #419. Keyed apart from the fader, so a held volume key
+/// coalescing (§7.10) never swallows a mixing change or the other way round.
+fn mixer_event(mixing: &Mixing) -> Event {
+    Event::keyed(
+        Topic::Params,
+        "mixer",
+        serde_json::json!({ "mixer": mixing }),
+    )
 }
 
 /// **The fader position, on `params`** — #366.

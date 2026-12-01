@@ -3925,6 +3925,8 @@ fn run_engine(
                 // **The fader, so an attaching view is seeded with it** — #366. It
                 // changes on `params`, not here; this is the snapshot of it.
                 "fader": now.fader,
+                // **Every other knob** — #419, seeded here for the fader's reason.
+                "mixer": now.mixing,
             });
 
             // **Rendered only when asked, and a bad template is reported once.**

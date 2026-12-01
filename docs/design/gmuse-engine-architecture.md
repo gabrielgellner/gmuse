@@ -741,6 +741,14 @@ control thread reads it each tick and publishes `{"fader": 0.95}`, keyed so a he
 says when it _changes_. The snapshot is where a view that attaches learns where it starts. Until this, an attached
 view's fader was the constant 1.0: the label said 100% throughout, and a `vol -5%` added to it sent `vol 95` every time.
 
+**And `mixer`, every other knob** (#419): speed, the tempo target, the three bands, the filter, pre-listen, the cue mix,
+the routing and how many outputs it has, whether the program is recording, and per deck whether it plays, where, how
+long, at what rate, its fader and its pre-listen. The same shape both ways — `{"mixer": {…}}` on `params`, keyed apart
+from the fader, and `"mixer"` on the snapshot — built by one function, `PlayerHandle::mixing`, under the rule below. **A
+deck's playhead is not a stream**: it goes out as a moment, and the control thread publishes again only when a knob
+moves or a deck lands more than a quarter-second from where a reader extrapolating at its rate would put it — a seek, a
+cue, a load, the end of the track.
+
 An optional `format` renders the current track engine-side, through the same template language the config and the `:`
 line use. That is not a convenience: this library's `now_playing` puts the title **last**, so a bar that truncated a
 pre-rendered line would throw away the field it was looking at. A caller that wants fields ignores `format`.

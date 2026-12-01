@@ -68,6 +68,9 @@ struct Heard {
     /// Not a transport fact, so no `playback` event touches it; it was the constant 1.0
     /// until the engine had a producer for it, which is why the label said 100%.
     fader: f32,
+    /// **Every other knob, and when it arrived** — #419, from `params` and the snapshot.
+    /// `None` until the engine has said, which an engine too old to say never will.
+    mixing: Option<(crate::audio::mixing::Mixing, Instant)>,
 }
 
 impl Default for Heard {
@@ -80,6 +83,7 @@ impl Default for Heard {
             rate: 1.0,
             at: Instant::now(),
             fader: 1.0,
+            mixing: None,
         }
     }
 }
@@ -180,6 +184,9 @@ fn absorb(held: &mut Heard, body: &serde_json::Value) {
 fn absorb_params(held: &mut Heard, body: &serde_json::Value) {
     if let Some(fader) = body["fader"].as_f64() {
         held.fader = fader as f32;
+    }
+    if let Ok(mixing) = serde_json::from_value(body["mixer"].clone()) {
+        held.mixing = Some((mixing, Instant::now()));
     }
 }
 
@@ -540,6 +547,14 @@ impl Transport for Remote {
         self.heard.lock().expect("heard").fader
     }
 
+    /// **The last mixing the engine said, moved on to now** — #419.
+    fn mixing(&self) -> Option<crate::audio::mixing::Mixing> {
+        let held = self.heard.lock().expect("heard");
+        held.mixing
+            .as_ref()
+            .map(|(mixing, at)| mixing.advanced(at.elapsed()))
+    }
+
     fn set_volume(&self, position: f32) {
         self.line(&format!("vol {}", (position * 100.0).round() as i32));
     }
@@ -690,6 +705,7 @@ mod tests {
             // A second ago, so any extrapolation is visible.
             at: Instant::now() - Duration::from_secs(1),
             fader: 1.0,
+            mixing: None,
         };
 
         let running = Remote::extrapolated(&held(1.0));

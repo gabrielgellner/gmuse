@@ -1,0 +1,259 @@
+//! **What every knob the engine holds is set to** — #419, `ui-direction.md` step 1.
+//!
+//! The engine could be told the speed, the EQ, the filter, pre-listen, the routing, the
+//! cue mix and both decks' state, and could tell nobody what any of them was: the only
+//! parameter on the wire was the fader (#366). A view that draws a mixer needs every one
+//! of them, and needs them from the engine rather than from what it last sent, for #366's
+//! reason — the engine owns the value, and another client may have moved it.
+//!
+//! **One snapshot rather than a key per knob.** It is small, it changes when a person
+//! touches something, and a view redraws the whole mixer anyway; a reader holding one
+//! struct cannot see half of a change.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use super::Routing;
+
+/// Every knob, as the engine has it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mixing {
+    /// The player's speed, 1.0 as recorded.
+    pub speed: f64,
+    /// The tempo every track is brought to, in BPM, or `None` for the pitch fader (#407).
+    /// The control thread's to say: the audio side only ever sees the speed it gives.
+    pub tempo: Option<f64>,
+    /// The strip's three bands, linear: 0.0 killed, 1.0 flat, 2.0 is +6 dB (#409).
+    pub eq: Eq,
+    /// −1 low-pass, 0 none, +1 high-pass.
+    pub filter: f32,
+    /// Whether the player is on the cue bus.
+    pub pfl: bool,
+    /// 0.0 all program to 1.0 all cue, in the headphones.
+    pub cue_mix: f32,
+    pub routing: Routing,
+    /// How many outputs the device has, which says whether the routing is in effect.
+    pub outputs: usize,
+    /// Whether the program bus is being recorded.
+    pub recording: bool,
+    /// Deck a, then deck b.
+    pub decks: [Deck; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Eq {
+    pub low: f32,
+    pub mid: f32,
+    pub high: f32,
+}
+
+/// One deck, as the engine has it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Deck {
+    pub playing: bool,
+    /// **Seconds into the track, when this was read** — `None` with nothing loaded.
+    ///
+    /// A moment, not a stream: §7.8 forbids a steady position feed, so a reader
+    /// extrapolates by `rate` while `playing`, as it does the player's position.
+    pub at: Option<f64>,
+    /// The track's length in seconds — `None` with nothing loaded.
+    pub length: Option<f64>,
+    /// 1.0 as recorded; a second of wall time moves the playhead `rate` seconds.
+    pub rate: f64,
+    /// The channel fader's position, where 1.0 is unity.
+    pub fader: f32,
+    pub pfl: bool,
+}
+
+/// **How far a deck may stray from where it should be** before that is news.
+///
+/// Larger than a tick's jitter (the control thread wakes every 50 ms and a callback's
+/// buffer is ~10 ms), smaller than any seek a person makes on purpose.
+const STRAY: f64 = 0.25;
+
+impl Mixing {
+    /// **Whether `now` is news to a reader who was told `said`, `after` ago.**
+    ///
+    /// Any knob that differs is. A deck's position is not news for moving as `said`
+    /// predicts — that is the steady stream §7.8 forbids — only for landing somewhere
+    /// else: a seek, a cue, a load, the end of the track.
+    pub fn worth_saying(said: &Mixing, after: Duration, now: &Mixing) -> bool {
+        let knobs = |m: &Mixing| Mixing {
+            decks: m.decks.map(|d| Deck { at: None, ..d }),
+            ..m.clone()
+        };
+        if knobs(said) != knobs(now) {
+            return true;
+        }
+        said.decks.iter().zip(&now.decks).any(|(was, is)| {
+            let expected = was.at.map(|at| {
+                at + if was.playing {
+                    after.as_secs_f64() * was.rate
+                } else {
+                    0.0
+                }
+            });
+            match (expected, is.at) {
+                (Some(e), Some(a)) => (e - a).abs() > STRAY,
+                (None, None) => false,
+                _ => true,
+            }
+        })
+    }
+}
+
+impl Mixing {
+    /// **As it will be `by` later, if nobody touches anything** — each playing deck moved on
+    /// at its rate and stopped at its end. What a reader holding the last snapshot shows.
+    pub fn advanced(&self, by: Duration) -> Mixing {
+        let mut on = self.clone();
+        for deck in on.decks.iter_mut().filter(|d| d.playing) {
+            if let (Some(at), Some(length)) = (deck.at, deck.length) {
+                deck.at = Some((at + by.as_secs_f64() * deck.rate).min(length));
+            }
+        }
+        on
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idle() -> Mixing {
+        let deck = Deck {
+            playing: false,
+            at: None,
+            length: None,
+            rate: 1.0,
+            fader: 1.0,
+            pfl: false,
+        };
+        Mixing {
+            speed: 1.0,
+            tempo: None,
+            eq: Eq {
+                low: 1.0,
+                mid: 1.0,
+                high: 1.0,
+            },
+            filter: 0.0,
+            pfl: false,
+            cue_mix: 0.5,
+            routing: Routing::Combined,
+            outputs: 2,
+            recording: false,
+            decks: [deck; 2],
+        }
+    }
+
+    fn playing_at(at: f64, rate: f64) -> Mixing {
+        let mut m = idle();
+        m.decks[0] = Deck {
+            playing: true,
+            at: Some(at),
+            length: Some(300.0),
+            rate,
+            ..m.decks[0]
+        };
+        m
+    }
+
+    #[test]
+    fn a_knob_moved_is_news_and_nothing_moved_is_not() {
+        let said = idle();
+        assert!(!Mixing::worth_saying(&said, Duration::from_secs(5), &said));
+
+        let mut moved = idle();
+        moved.eq.mid = 0.0;
+        assert!(Mixing::worth_saying(&said, Duration::ZERO, &moved));
+        let mut moved = idle();
+        moved.decks[1].pfl = true;
+        assert!(Mixing::worth_saying(&said, Duration::ZERO, &moved));
+        let mut moved = idle();
+        moved.tempo = Some(124.0);
+        assert!(Mixing::worth_saying(&said, Duration::ZERO, &moved));
+    }
+
+    #[test]
+    fn a_deck_playing_where_it_should_be_is_not_news() {
+        // Ten seconds at 1.04 is 10.4 seconds of track: exactly where the reader expects.
+        let said = playing_at(30.0, 1.04);
+        assert!(!Mixing::worth_saying(
+            &said,
+            Duration::from_secs(10),
+            &playing_at(40.4, 1.04)
+        ));
+        // **Read at 1.0 it would be 0.4 s out**, so the prediction really is by the rate
+        // and the line above is not passing because the tolerance swallows everything.
+        assert!(Mixing::worth_saying(
+            &playing_at(30.0, 1.0),
+            Duration::from_secs(10),
+            &playing_at(40.4, 1.0)
+        ));
+    }
+
+    #[test]
+    fn a_seek_a_load_and_a_paused_deck_moving_are_news() {
+        let said = playing_at(30.0, 1.0);
+        // A seek back while playing.
+        assert!(Mixing::worth_saying(
+            &said,
+            Duration::from_secs(1),
+            &playing_at(5.0, 1.0)
+        ));
+        // A load: nothing there, then something.
+        assert!(Mixing::worth_saying(&idle(), Duration::ZERO, &said));
+
+        // A paused deck should be exactly where it was.
+        let mut paused = playing_at(30.0, 1.0);
+        paused.decks[0].playing = false;
+        let mut nudged = paused.clone();
+        nudged.decks[0].at = Some(31.0);
+        assert!(!Mixing::worth_saying(
+            &paused,
+            Duration::from_secs(9),
+            &paused
+        ));
+        assert!(Mixing::worth_saying(
+            &paused,
+            Duration::from_secs(9),
+            &nudged
+        ));
+    }
+
+    #[test]
+    fn a_playing_deck_moves_on_at_its_rate_and_stops_at_its_end() {
+        let mut m = playing_at(30.0, 1.04);
+        m.decks[1] = Deck {
+            playing: false,
+            at: Some(7.0),
+            length: Some(60.0),
+            ..m.decks[1]
+        };
+        let on = m.advanced(Duration::from_secs(10));
+        assert!(
+            (on.decks[0].at.unwrap() - 40.4).abs() < 1e-9,
+            "{:?}",
+            on.decks[0].at
+        );
+        assert_eq!(on.decks[1].at, Some(7.0), "a paused deck stays where it is");
+        let past = m.advanced(Duration::from_secs(600));
+        assert_eq!(
+            past.decks[0].at,
+            Some(300.0),
+            "and nothing plays past its end"
+        );
+    }
+
+    #[test]
+    fn it_reads_as_the_words_on_the_wire() {
+        let body = serde_json::to_value(playing_at(12.5, 1.0)).expect("serialises");
+        assert_eq!(body["routing"], "combined");
+        assert_eq!(body["decks"][0]["at"], 12.5);
+        assert_eq!(body["decks"][1]["at"], serde_json::Value::Null);
+        let back: Mixing = serde_json::from_value(body).expect("reads back");
+        assert_eq!(back, playing_at(12.5, 1.0));
+    }
+}
