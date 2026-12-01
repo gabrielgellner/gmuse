@@ -7936,10 +7936,13 @@ pub fn draw(frame: &mut Frame, ui: &Ui, ctx: &Context<'_>) {
         _ => 0,
     };
 
-    let [tabs, body, menu, status] = Layout::vertical([
+    // **Two rows at the bottom** — #425: what is playing and the mode, then what was just
+    // said or the line being typed.
+    let [tabs, body, menu, status, message] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(menu_height),
+        Constraint::Length(1),
         Constraint::Length(1),
     ])
     .areas(frame.area());
@@ -7975,17 +7978,18 @@ pub fn draw(frame: &mut Frame, ui: &Ui, ctx: &Context<'_>) {
     }
 
     frame.render_widget(statusline::tabs(&ui.theme, ui.view()), tabs);
+    frame.render_widget(statusline::status(ui, ctx), status);
     match &ui.prompt {
         Some(prompt) => {
-            frame.render_widget(statusline::prompt_line(&ui.theme, prompt), status);
+            frame.render_widget(statusline::prompt_line(&ui.theme, prompt), message);
             // Park the cursor after the typed text, so the line looks like the
             // input it is.
             frame.set_cursor_position((
-                status.x + 1 + prompt.buffer.chars().count() as u16,
-                status.y,
+                message.x + 1 + prompt.buffer.chars().count() as u16,
+                message.y,
             ));
         }
-        None => frame.render_widget(statusline::status(ui, ctx), status),
+        None => frame.render_widget(statusline::message(ui), message),
     }
 
     // A rule-owned list says whose rule it is, so "why can I not delete this
@@ -9900,9 +9904,12 @@ fn empty_hint(theme: &theme::Theme, title: &str) -> Vec<Line<'static>> {
     ]
 }
 
+/// **Every pane and popup, one window style** — #425, vimtracker's rounded border. The
+/// transport panel keeps its double line, which is what makes it read as a mode.
 fn pane_block<'a>(theme: &theme::Theme, title: &'a str, focused: bool) -> Block<'a> {
     Block::default()
         .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
         .title(format!(" {title} "))
         .border_style(theme.get(if focused {
             theme::Role::BorderFocused
@@ -10050,6 +10057,60 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// **A screen region pinned as text and style** — #425, vimtracker's widget pins.
+    ///
+    /// `render` reads characters, and most of what the visual pass changes is not a
+    /// character: a badge is a colour behind a word, a dim value is the same digits. So
+    /// each row is followed by a row of letters, one per cell, naming its style — `.` for
+    /// the terminal's own, and `a`, `b`, … in order of first appearance — and a legend
+    /// after. Trailing default cells are trimmed from both rows alike.
+    pub(super) fn pin(
+        ui: &Ui,
+        ctx: &Context<'_>,
+        w: u16,
+        h: u16,
+        rows: std::ops::Range<u16>,
+        columns: u16,
+    ) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| draw(f, ui, ctx)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let mut seen: Vec<ratatui::style::Style> = Vec::new();
+        let mut out = String::new();
+        for y in rows {
+            let (mut text, mut marks) = (String::new(), String::new());
+            for x in 0..columns.min(w) {
+                let cell = &buf[(x, y)];
+                text.push_str(cell.symbol());
+                let style = cell.style();
+                let bare = ratatui::style::Style {
+                    underline_color: None,
+                    ..style
+                };
+                let reset = |c: Option<ratatui::style::Color>| {
+                    matches!(c, None | Some(ratatui::style::Color::Reset))
+                };
+                if reset(bare.fg) && reset(bare.bg) && bare.add_modifier.is_empty() {
+                    marks.push('.');
+                } else {
+                    let at = seen.iter().position(|s| *s == bare).unwrap_or_else(|| {
+                        seen.push(bare);
+                        seen.len() - 1
+                    });
+                    marks.push((b'a' + at as u8) as char);
+                }
+            }
+            out.push_str(text.trim_end());
+            out.push('\n');
+            out.push_str(marks.trim_end_matches('.'));
+            out.push('\n');
+        }
+        for (at, style) in seen.iter().enumerate() {
+            out.push_str(&format!("{} {style:?}\n", (b'a' + at as u8) as char));
+        }
+        out
     }
 
     /// Which screen row the selection highlight landed on.
@@ -12197,9 +12258,9 @@ mod tests {
         let store = big_fixture(200);
         let ctx = ctx_of(&store);
 
-        // A terminal loses the tab strip and the status line, then the pane
-        // loses two border rows, then vim's page keeps two rows of overlap.
-        let page_of = |rows: u16| rows as usize - 2 - 2 - 2;
+        // A terminal loses the tab strip and the two status rows (#425), then the
+        // pane loses two border rows, then vim's page keeps two rows of overlap.
+        let page_of = |rows: u16| rows as usize - 3 - 2 - 2;
 
         for rows in [24u16, 44] {
             let expect = page_of(rows);
@@ -12226,7 +12287,8 @@ mod tests {
         let _ = render(&ui, &ctx, 100, 24);
 
         press(&mut ui, &ctx, "^d");
-        assert_eq!(ui.sorted, 10, "half of a 20-row pane");
+        // 24 rows less the tabs, two status rows and two borders is a 19-row pane.
+        assert_eq!(ui.sorted, 9, "half of a 19-row pane");
         press(&mut ui, &ctx, "^u");
         assert_eq!(ui.sorted, 0, "and back");
     }
@@ -12276,7 +12338,7 @@ mod tests {
 
         assert_eq!(ui.guide_scroll, 0);
         press(&mut ui, &ctx, "^d");
-        assert_eq!(ui.guide_scroll, 10, "the guide body did not scroll");
+        assert_eq!(ui.guide_scroll, 9, "the guide body did not scroll");
         press(&mut ui, &ctx, "^u");
         assert_eq!(ui.guide_scroll, 0);
     }
@@ -13859,8 +13921,10 @@ mod tests {
         );
     }
 
+    /// **The line takes the second row, and the status stays** — #425. It replaced the
+    /// status line, so typing a command hid what was playing for as long as you typed.
     #[test]
-    fn the_prompt_replaces_the_status_line_while_open() {
+    fn the_prompt_takes_the_message_row_and_the_status_stays() {
         let store = fixture();
         let ctx = ctx_of(&store);
         let mut ui = ui_of(&store, true);
@@ -13869,8 +13933,12 @@ mod tests {
             handle_key(KeyEvent::from(KeyCode::Char(c)), &mut ui, &ctx);
         }
         let out = render(&ui, &ctx, 100, 10);
-        assert!(out.contains(":vol 50%"), "{out}");
-        assert!(!out.contains("7 tracks"), "status should be hidden:\n{out}");
+        let last = out.lines().last().unwrap_or_default();
+        assert!(
+            last.starts_with(":vol 50%"),
+            "the line is not the last row:\n{out}"
+        );
+        assert!(out.contains("7 tracks"), "the status went:\n{out}");
     }
     // ---- catalogs --------------------------------------------------------
 
@@ -14891,6 +14959,54 @@ mod tests {
                 crate::cmd::param::DeckKnob::Fader
             ))
         );
+    }
+
+    /// **The mode is a badge, and a notice is on the second row** — #425. Pinned with its
+    /// styles, because the badge is a colour behind the word and that is not a character.
+    #[test]
+    fn the_status_is_a_badge_and_a_notice_has_a_row_of_its_own() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        ui.notify("a notice");
+        assert_eq!(
+            pin(&ui, &ctx, 60, 10, 8..10, 40),
+            " NORMAL  7 tracks  4 artists  4 albums\n\
+             aaaaaaaa\n\
+             a notice\n\
+             bbbbbbbb\n\
+             a Style::new().blue().bg(Color::Reset).bold().reversed()\n\
+             b Style::new().yellow().bg(Color::Reset)\n"
+        );
+        // Transport mode's badge, in the mode's colour; the notice has not moved.
+        press(&mut ui, &ctx, "i");
+        assert_eq!(
+            pin(&ui, &ctx, 60, 10, 8..9, 11),
+            " TRANSPORT\n\
+             aaaaaaaaaaa\n\
+             a Style::new().magenta().bg(Color::Reset).bold().reversed()\n"
+        );
+    }
+
+    /// **One window style: rounded** — #425. The transport panel's double line is the one
+    /// exception, and it is what makes that panel read as a mode.
+    #[test]
+    fn every_pane_and_popup_has_rounded_corners() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        for keys in [
+            "<leader> 1",
+            "<leader> 3",
+            "<leader> 5",
+            "<leader> 7",
+            "<leader> <leader>",
+        ] {
+            press(&mut ui, &ctx, keys);
+            let out = render(&ui, &ctx, 110, 30);
+            assert!(out.contains('╭'), "no rounded corner after {keys}:\n{out}");
+            assert!(!out.contains('┌'), "a square corner after {keys}:\n{out}");
+        }
     }
 
     /// **`2gt` and `:view 2` are one thing** — #280, and the assertion that was
@@ -21820,8 +21936,9 @@ mod tests {
         for (w, h) in [(84u16, 8u16), (40, 20)] {
             let out = render(&ui, &ctx, w, h);
             assert!(!out.contains("╔"), "the panel drew at {w}x{h}:\n{out}");
+            // The badge, which is the status line's now (#425).
             assert!(
-                out.contains("-- TRANSPORT --"),
+                out.contains(" TRANSPORT "),
                 "the indicator was lost at {w}x{h}:\n{out}"
             );
         }
@@ -22728,19 +22845,20 @@ mod tests {
         let top = render(&ui, &ctx, 90, 14);
         assert_eq!(tree_cursor_row(&ui), 0, "zt should go to the top:\n{top}");
 
-        // A 14-row terminal is one tab line, one status line and a 12-row
-        // body, whose borders leave ten rows of list.
+        // A 14-row terminal is one tab line, two status rows and an 11-row
+        // body, whose borders leave nine rows of list.
         press(&mut ui, &ctx, "z b");
         let bottom = render(&ui, &ctx, 90, 14);
         assert_eq!(
             tree_cursor_row(&ui),
-            9,
+            8,
             "zb should go to the last visible row:\n{bottom}"
         );
 
         press(&mut ui, &ctx, "z z");
         let _ = render(&ui, &ctx, 90, 14);
-        assert_eq!(tree_cursor_row(&ui), 5, "zz should go to the middle");
+        // The middle of nine rows is the fifth, row 4.
+        assert_eq!(tree_cursor_row(&ui), 4, "zz should go to the middle");
     }
 
     /// `zt` near the end of a list has nothing below it to show. vim scrolls

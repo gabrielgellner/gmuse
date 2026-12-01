@@ -70,3 +70,6 @@ completion_selected = { fg = "sapphire", bg = "surface1", mods = ["bold"] }
 # A track the record has and the library holds no file for — the palette has a
 # name for exactly this weight of text, so it is stated rather than dimmed.
 absent              = { fg = "overlay1" }
+# The mode badge, reversed: the colour goes behind and base comes to the front.
+badge_normal        = { fg = "blue", mods = ["reversed", "bold"] }
+badge_transport     = { fg = "mauve", mods = ["reversed", "bold"] }
