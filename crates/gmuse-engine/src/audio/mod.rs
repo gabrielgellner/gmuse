@@ -17,6 +17,7 @@ pub mod null;
 pub mod resample;
 mod ring;
 pub mod route;
+pub mod strip;
 
 use std::path::PathBuf;
 use std::sync::Arc;
