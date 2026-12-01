@@ -516,7 +516,7 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
         // its own, because a `Finished` from the decoder and a stream
         // generation change are both discontinuities nobody sent it a command
         // about.
-        let mut moved = match asks.recv_timeout(Duration::from_millis(50)) {
+        let mut moved = match asks.recv_timeout(tick(metered)) {
             Ok(Ask::Do(instruction)) => {
                 // Somebody is driving, so a resume still waiting for its track is over.
                 held.resuming = None;
@@ -1345,6 +1345,18 @@ fn mixer_event(mixing: &Mixing) -> Event {
     )
 }
 
+/// **How long the loop waits for a request before it wakes on its own** — #426: a thirtieth of
+/// a second while there is sound to meter, a twentieth otherwise. At the twentieth, a view
+/// drawing thirty frames a second redrew one in three from the window before, and a meter
+/// judders at exactly that; idle, nothing is metered and the twentieth is enough.
+fn tick(metering: bool) -> Duration {
+    if metering {
+        Duration::from_millis(33)
+    } else {
+        Duration::from_millis(50)
+    }
+}
+
 /// **The fader position, on `params`** — #366.
 ///
 /// Its own function so the shape a view reads is written down once, and a test can
@@ -1395,6 +1407,15 @@ fn playback_event(
 
 #[cfg(test)]
 mod tests {
+
+    /// **Meters at thirty a second, idle at twenty** — #426. Its own test because a rate is
+    /// what a loaded machine measures worst: a shell test counting events could not tell a
+    /// thirtieth from a twentieth at a load of sixty.
+    #[test]
+    fn the_loop_wakes_thirty_times_a_second_while_it_meters() {
+        assert!(tick(true) <= Duration::from_millis(34), "{:?}", tick(true));
+        assert_eq!(tick(false), Duration::from_millis(50));
+    }
     /// **A splice is counted when it joins, not when it is handed over** — #257.
     ///
     /// `set_next` gives the decoder a track to join onto the end of the current one, which can

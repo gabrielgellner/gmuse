@@ -173,45 +173,48 @@ impl Meterboard {
 /// Partial blocks, from one eighth of a cell up to a whole one.
 const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-/// **The colour of a level**: green to −18 dB, yellow at −6, hot at 0, over beyond. Blended
-/// between stops when the theme gives both as exact colours, stepped when it names them — a
-/// named colour is the terminal's to decide and cannot be mixed.
-pub fn level_style(theme: &Theme, db: f32) -> Style {
-    let stops = [
-        (-18.0, theme.get(Role::MeterLow)),
-        (-6.0, theme.get(Role::MeterMid)),
-        (0.0, theme.get(Role::MeterHigh)),
-    ];
+/// **The colour of a level**: green to −18 dB, blending to yellow at −6 and the hot colour at
+/// 0, and over beyond — vimtracker's stops. Blended in red, green and blue, with a named colour
+/// taken as the Frappé one the default theme means by it ([`super::theme::rgb_of`]): a meter
+/// that stepped between three named colours drew three bands where vimtracker draws a fade.
+pub fn level_color(theme: &Theme, db: f32) -> Color {
+    let rgb = |role| super::theme::rgb_of(theme.get(role).fg);
     if db > 0.0 {
-        return theme.get(Role::MeterOver);
+        return Color::Rgb(
+            rgb(Role::MeterOver)[0],
+            rgb(Role::MeterOver)[1],
+            rgb(Role::MeterOver)[2],
+        );
     }
+    let stops = [
+        (-18.0, rgb(Role::MeterLow)),
+        (-6.0, rgb(Role::MeterMid)),
+        (0.0, rgb(Role::MeterHigh)),
+    ];
     if db <= stops[0].0 {
-        return stops[0].1;
+        let [r, g, b] = stops[0].1;
+        return Color::Rgb(r, g, b);
     }
     for pair in stops.windows(2) {
         let ((low_db, low), (high_db, high)) = (pair[0], pair[1]);
         if db <= high_db {
-            let share = (db - low_db) / (high_db - low_db);
-            return match (low.fg, high.fg) {
-                (Some(Color::Rgb(r0, g0, b0)), Some(Color::Rgb(r1, g1, b1))) => {
-                    let mix =
-                        |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * share) as u8;
-                    low.fg(Color::Rgb(mix(r0, r1), mix(g0, g1), mix(b0, b1)))
-                }
-                _ if share < 0.5 => low,
-                _ => high,
-            };
+            return super::theme::mix(low, high, (db - low_db) / (high_db - low_db));
         }
     }
-    stops[2].1
+    let [r, g, b] = stops[2].1;
+    Color::Rgb(r, g, b)
 }
 
-/// The trail's version of a colour: the same, set back.
-fn dimmed(style: Style) -> Style {
-    style.add_modifier(Modifier::DIM)
+/// The trail's version of a colour: pushed back toward the background, as vimtracker's is.
+fn dimmed(color: Color) -> Color {
+    super::theme::mix(super::theme::rgb_of(Some(color)), super::theme::BASE, 0.55)
 }
 
 /// **One row of one side's bar**, counting rows up from the bottom, `width` cells wide.
+///
+/// The cell the average ends in is filled behind with the trail's colour when the peak runs on
+/// past it, so the solid part and the trail above it meet with no gap — the cell's own glyph
+/// can only draw the part from the bottom, and the background is the rest of it.
 pub fn level_cell(
     theme: &Theme,
     row: usize,
@@ -223,18 +226,24 @@ pub fn level_cell(
     let start = row * 8;
     let solid = eighths(side.average()).saturating_sub(start).min(8);
     let light = eighths(side.peak.now).saturating_sub(start).min(8);
-    let bright = level_style(theme, db_at((row as f32 + 0.5) / rows as f32));
+    let bright = level_color(theme, db_at((row as f32 + 0.5) / rows as f32));
     let held = eighths(side.peak.top);
+    let style = Style::new();
     let (symbol, style) = if solid == 8 {
-        ('█', bright)
+        ('█', style.fg(bright))
     } else if light == 0 {
         // Only the held top shows above the bar.
         let marked = side.peak.top > FLOOR_DB && held.saturating_sub(1) / 8 == row;
-        (if marked { '▔' } else { ' ' }, bright)
+        (if marked { '▔' } else { ' ' }, style.fg(bright))
     } else if solid > 0 {
-        (EIGHTHS[solid], bright)
+        let behind = if light == 8 {
+            style.bg(dimmed(bright))
+        } else {
+            style
+        };
+        (EIGHTHS[solid], behind.fg(bright))
     } else {
-        (EIGHTHS[light], dimmed(bright))
+        (EIGHTHS[light], style.fg(dimmed(bright)))
     };
     Span::styled(symbol.to_string().repeat(width), style)
 }
@@ -281,7 +290,10 @@ pub fn draw_main(frame: &mut Frame, area: Rect, theme: &Theme, board: &Meterboar
             "     main",
             theme.get(Role::StatusText).add_modifier(Modifier::BOLD),
         ),
-        Line::styled(format!("     {readout:>5}"), level_style(theme, top)),
+        Line::styled(
+            format!("     {readout:>5}"),
+            Style::new().fg(level_color(theme, top)),
+        ),
     ];
     // The cue is one bar, the louder of its sides: it is what the headphones are fed, and a
     // pair would be the program's twice over in the common case.
@@ -430,46 +442,44 @@ mod tests {
             .collect();
         let text: Vec<&str> = rows.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, ["▔▔", "▄▄", "▁▁", "██"]);
-        // The trail is dim and the average is not.
-        assert!(
-            rows[1].style.add_modifier.contains(Modifier::DIM),
-            "{:?}",
-            rows[1].style
+        let at = |row: f32| level_color(&theme, db_at((row + 0.5) / 4.0));
+        // The trail is the row's colour set back; the average is the row's own.
+        assert_eq!(rows[1].style.fg, Some(dimmed(at(2.0))));
+        assert_eq!(rows[3].style.fg, Some(at(0.0)));
+        // **No gap**: where the average ends inside a cell and the peak runs past it, the rest
+        // of the cell is the trail's colour.
+        assert_eq!(rows[2].style.fg, Some(at(1.0)));
+        assert_eq!(
+            rows[2].style.bg,
+            Some(dimmed(at(1.0))),
+            "the average's top cell has a gap"
         );
-        assert!(
-            !rows[3].style.add_modifier.contains(Modifier::DIM),
-            "{:?}",
-            rows[3].style
-        );
-        // The colour is the row's height, not the level's: the bottom row is low, and the top
-        // row of four is centred above 0 dB, so its held mark is over — as vimtracker's is.
-        assert_eq!(rows[3].style.fg, theme.get(Role::MeterLow).fg);
-        assert_eq!(rows[0].style.fg, theme.get(Role::MeterOver).fg);
+        assert_ne!(dimmed(at(1.0)), at(1.0));
     }
 
+    /// **A named palette blends as an exact one does**, through Frappé's colours.
     #[test]
-    fn a_named_palette_steps_and_an_exact_one_blends() {
-        let named = Theme::default();
-        assert_eq!(level_style(&named, -30.0), named.get(Role::MeterLow));
-        assert_eq!(level_style(&named, -3.0), named.get(Role::MeterHigh));
-        assert_eq!(level_style(&named, 2.0), named.get(Role::MeterOver));
-
-        let mut exact = Theme::default();
-        let styles: std::collections::HashMap<String, crate::ui::theme::StyleSpec> =
-            [("meter_low", "#000000"), ("meter_mid", "#646464")]
-                .into_iter()
-                .map(|(k, v)| {
-                    (
-                        k.to_string(),
-                        crate::ui::theme::StyleSpec {
-                            fg: Some(v.into()),
-                            ..Default::default()
-                        },
-                    )
-                })
-                .collect();
-        assert!(exact.apply(&Default::default(), &styles).is_empty());
-        // Halfway from −18 to −6 is halfway from black to grey 100.
-        assert_eq!(level_style(&exact, -12.0).fg, Some(Color::Rgb(50, 50, 50)));
+    fn the_colour_fades_from_green_through_yellow() {
+        let theme = Theme::default();
+        let rgb = |db: f32| match level_color(&theme, db) {
+            Color::Rgb(r, g, b) => [r, g, b],
+            other => panic!("{other:?} is not a colour to blend"),
+        };
+        let low = super::super::theme::rgb_of(theme.get(Role::MeterLow).fg);
+        let mid = super::super::theme::rgb_of(theme.get(Role::MeterMid).fg);
+        assert_eq!(rgb(-30.0), low);
+        assert_eq!(rgb(-6.0), mid);
+        // Halfway between the stops is neither stop: a fade, not a step.
+        let between = rgb(-12.0);
+        assert_ne!(between, low);
+        assert_ne!(between, mid);
+        // And each channel lies between the two stops'.
+        for c in 0..3 {
+            let (lo, hi) = (low[c].min(mid[c]), low[c].max(mid[c]));
+            assert!(
+                (lo..=hi).contains(&between[c]),
+                "{between:?} is not between {low:?} and {mid:?}"
+            );
+        }
     }
 }
