@@ -232,6 +232,10 @@ hears it too. `split` puts the mix in your left ear and the cue in your right, b
 out. `separate` sends the mix to outputs 1–2 and the cue to 3–4 of a four-output interface, and plays as `combined` on a
 device with fewer.
 
+**A setting named with no value is a question.** `:set routing` opens a picker on `combined`, `split` and `separate`,
+with the one in force marked and the cursor on it — `j`, `k` and `enter` choose. `:set shuffle` offers `on` and `off`
+the same way, and a number such as `:set cue_mix` opens the line on what it is now, ready to edit.
+
 `:record` records the mix, and `:record stop` ends it. A recording is the mix and only the mix: the cue is never in it,
 and neither is anything with its fader down, so you can cue over a laptop's speakers and still record clean. It is a
 32-bit float WAV at the device's rate, in `~/Music/gmuse` (or `--recordings`, `GMUSE_RECORDINGS`), named for the moment

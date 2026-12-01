@@ -27,7 +27,26 @@ pub(super) fn candidates(
         Source::Groups => groups(ui),
         Source::Views => views(ui),
         Source::Crates => file_in(ui, needle),
+        Source::Values(knob) => values(ui, ctx, knob),
     }
+}
+
+/// **What a knob can be, opened on what it is** — #422. Each row is the knob's own command
+/// for that value, so picking `split` is `:set routing=split`.
+fn values(ui: &Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) -> Vec<Candidate> {
+    use crate::cmd::param::Reading;
+    let now = super::reading::now(ui, ctx, knob);
+    knob.choices()
+        .into_iter()
+        .map(|(label, cmd)| {
+            let here = match &now {
+                Some(Reading::Choice(word)) => *word == label,
+                Some(Reading::Switch(on)) => (label == "on") == *on,
+                _ => false,
+            };
+            Candidate::runs(label, cmd).current(here)
+        })
+        .collect()
 }
 
 fn tracks(ui: &Ui, ctx: &Context<'_>, predicate: Option<&str>) -> Vec<Candidate> {

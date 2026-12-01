@@ -290,6 +290,15 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
 
         // State.
         "set" => {
+            // **`set routing` with no value picks one** — #422. A key alone was "missing
+            // key=value"; it is the question "what can this be?", and a picker answers it.
+            if !rest.contains('=')
+                && let Some(key) = SettingKey::parse(rest.trim())
+            {
+                return Ok(Command::Find(crate::ui::picker::Source::Values(
+                    crate::cmd::param::Knob::Setting(key),
+                )));
+            }
             let (k, v) = rest.split_once('=').ok_or(ParseError::Missing {
                 cmd: "set",
                 what: "key=value",
@@ -1309,6 +1318,12 @@ pub fn format(cmd: &Command) -> String {
             crate::ui::picker::Source::Among(_) => "find".into(),
             // Opened by `:file` with no name, which is the line that writes it back.
             crate::ui::picker::Source::Crates => "file".into(),
+            // `set routing` is the line that opens it. A mixer knob has no such line yet, so
+            // it writes its name — not a `:find` anybody types, like `Among`.
+            crate::ui::picker::Source::Values(crate::cmd::param::Knob::Setting(key)) => {
+                format!("set {}", key.name())
+            }
+            crate::ui::picker::Source::Values(knob) => knob.param().name,
         },
         Command::Freeze(name) => format!("freeze {name}"),
         // Round-trips through `command`, which is what `:bind` shown in the
@@ -1792,7 +1807,14 @@ mod tests {
         assert!(command("set on_device_gone=true").is_err());
         assert!(command("set shuffle=maybe").is_err());
         assert!(command("set nosuchthing=1").is_err());
-        assert!(command("set shuffle").is_err());
+        // A key alone is a question, not an error: it opens a picker on its values (#422).
+        assert_eq!(
+            command("set shuffle").unwrap(),
+            Command::Find(crate::ui::picker::Source::Values(
+                crate::cmd::param::Knob::Setting(SettingKey::Shuffle)
+            ))
+        );
+        assert!(command("set nosuchthing").is_err());
     }
 
     #[test]
