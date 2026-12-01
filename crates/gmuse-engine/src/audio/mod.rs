@@ -13,6 +13,7 @@
 
 mod decode;
 pub mod device;
+pub mod mix;
 pub mod null;
 pub mod resample;
 mod ring;
@@ -67,6 +68,54 @@ impl OnDeviceGone {
 
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|v| v.label() == s)
+    }
+}
+
+/// **How the program and cue buses reach the outputs** — #412, `decks.md` §2.
+///
+/// A setting over one bus graph, not three mixers: the program bus, which the recorder hears,
+/// is the same in all three, and only what the device is handed differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Routing {
+    /// **Program and cue on one stereo out**, blended by the cue mix — a laptop. The default,
+    /// because it is the one that works with nothing plugged in; the room hears the cue too.
+    #[default]
+    Combined,
+    /// **Left the program in mono, right the cue in mono** — headphones on one stereo out.
+    Split,
+    /// **Program on outputs 1–2, cue on 3–4** — a four-output interface, live.
+    Separate,
+}
+
+impl Routing {
+    pub const ALL: [Routing; 3] = [Routing::Combined, Routing::Split, Routing::Separate];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Routing::Combined => "combined",
+            Routing::Split => "split",
+            Routing::Separate => "separate",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.label() == s)
+    }
+
+    /// How many outputs the device needs for this routing.
+    pub fn outputs(self) -> usize {
+        match self {
+            Routing::Separate => 4,
+            Routing::Combined | Routing::Split => 2,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Routing::Split,
+            2 => Routing::Separate,
+            _ => Routing::Combined,
+        }
     }
 }
 
@@ -506,6 +555,17 @@ pub struct Shared {
     /// Fader position, as `f32` bits. The value the user set, and the one the
     /// UI shows; the gain above is a function of it.
     pub position: AtomicU32,
+    /// **Pre-fader listen on the player's channel** — #412: the channel, after its strip and
+    /// before its fader, also goes to the cue bus.
+    pub pfl: AtomicBool,
+    /// **The cue mix**, 0.0 all program to 1.0 all cue, as `f32` bits; at 0.5 both are at
+    /// full level. Only combined routing has one output to blend onto.
+    pub cue_mix: AtomicU32,
+    /// A [`Routing`], as `u8`.
+    pub routing: AtomicU8,
+    /// **How many outputs the device has**, written by the renderer that opens it, so a view
+    /// can say when a routing needs more than there are.
+    pub device_channels: AtomicU32,
     /// Bumped by the decoder to ask the callback to discard buffered audio.
     pub flush_seq: AtomicU64,
     /// Echoed back by the callback once it has discarded and repositioned.
@@ -692,6 +752,10 @@ impl Shared {
             eq_high: AtomicU32::new(1.0f32.to_bits()),
             filter: AtomicU32::new(0.0f32.to_bits()),
             position: AtomicU32::new(1.0f32.to_bits()),
+            pfl: AtomicBool::new(false),
+            cue_mix: AtomicU32::new(0.5f32.to_bits()),
+            routing: AtomicU8::new(Routing::Combined as u8),
+            device_channels: AtomicU32::new(BUS_CHANNELS as u32),
             flush_seq: AtomicU64::new(0),
             flush_ack: AtomicU64::new(0),
             flush_position: AtomicU64::new(0),
@@ -1076,6 +1140,43 @@ impl PlayerHandle {
             .store(gain_for(position).to_bits(), Ordering::Relaxed);
     }
 
+    /// **Pre-fader listen on the player's channel**, on or off — #412.
+    pub fn set_pfl(&self, on: bool) {
+        self.shared.pfl.store(on, Ordering::Relaxed);
+    }
+
+    pub fn pfl(&self) -> bool {
+        self.shared.pfl.load(Ordering::Relaxed)
+    }
+
+    /// **The cue mix**, 0.0 all program to 1.0 all cue — #412.
+    pub fn set_cue_mix(&self, mix: f32) {
+        self.shared
+            .cue_mix
+            .store(mix.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn cue_mix(&self) -> f32 {
+        f32::from_bits(self.shared.cue_mix.load(Ordering::Relaxed))
+    }
+
+    /// **How the buses reach the outputs** — #412. Kept even when this device has too few
+    /// outputs for it, which then plays combined: a routing is a choice about the setup, and
+    /// a four-output interface plugged in later should find it made. [`Self::outputs`] says
+    /// whether it is in effect now.
+    pub fn set_routing(&self, to: Routing) {
+        self.shared.routing.store(to as u8, Ordering::Relaxed);
+    }
+
+    /// **How many outputs this device has**, as the renderer that opened it found.
+    pub fn outputs(&self) -> usize {
+        self.shared.device_channels.load(Ordering::Relaxed) as usize
+    }
+
+    pub fn routing(&self) -> Routing {
+        Routing::from_u8(self.shared.routing.load(Ordering::Relaxed))
+    }
+
     /// What a departed output does to playback from now on — #318.
     pub fn set_on_device_gone(&self, to: OnDeviceGone) {
         self.shared
@@ -1403,6 +1504,20 @@ pub(crate) mod tests {
             "nothing was rendered, so the position never moved"
         );
         assert_eq!(player.state(), State::Playing);
+    }
+
+    /// **The headless player says it has two outputs** — #412, which is what tells a view
+    /// that separate routing is not in effect on it.
+    #[test]
+    fn the_player_knows_how_many_outputs_it_has() {
+        let player = racing();
+        assert_eq!(player.outputs(), 2);
+        player.set_routing(Routing::Separate);
+        assert_eq!(
+            player.routing(),
+            Routing::Separate,
+            "a routing is kept on any device"
+        );
     }
 
     /// A headless player at full speed, for the varispeed tests.

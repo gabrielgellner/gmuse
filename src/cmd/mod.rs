@@ -246,6 +246,10 @@ pub enum SettingKey {
     OnDeviceGone,
     /// How far into a track `prev` restarts it rather than going back — #391.
     PrevRestartsAfter,
+    /// How the program and cue buses reach the outputs — #412.
+    Routing,
+    /// Combined routing's blend of program and cue, a percentage toward the cue — #412.
+    CueMix,
 }
 
 /// Which loudness tag to follow, per ReplayGain 2.0.
@@ -318,6 +322,8 @@ impl SettingKey {
             SettingKey::OnDeviceGone => None,
             // **The playhead's**, which the engine holds — #391.
             SettingKey::PrevRestartsAfter => None,
+            // **The mixer's**, which the engine's render step runs — #412.
+            SettingKey::Routing | SettingKey::CueMix => None,
 
             // **A view's own**, and meaningless to a process with no screen.
             SettingKey::AlbumHeaders => Some("album headers are a view's layout"),
@@ -355,6 +361,8 @@ impl SettingKey {
             SettingKey::WhichKeyDelay => "which_key_delay",
             SettingKey::OnDeviceGone => "on_device_gone",
             SettingKey::PrevRestartsAfter => "prev_restarts_after",
+            SettingKey::Routing => "routing",
+            SettingKey::CueMix => "cue_mix",
         }
     }
 
@@ -373,6 +381,8 @@ impl SettingKey {
             "which_key_delay" => SettingKey::WhichKeyDelay,
             "on_device_gone" => SettingKey::OnDeviceGone,
             "prev_restarts_after" => SettingKey::PrevRestartsAfter,
+            "routing" => SettingKey::Routing,
+            "cue_mix" => SettingKey::CueMix,
             _ => return None,
         })
     }
@@ -391,6 +401,8 @@ impl SettingKey {
         SettingKey::WhichKeyDelay,
         SettingKey::OnDeviceGone,
         SettingKey::PrevRestartsAfter,
+        SettingKey::Routing,
+        SettingKey::CueMix,
     ];
 }
 
@@ -440,6 +452,9 @@ pub enum SettingValue {
     /// enumerate — see `complete::setting_values`.
     Millis(u16),
     OnDeviceGone(crate::audio::OnDeviceGone),
+    Routing(crate::audio::Routing),
+    /// A whole percentage, 0 to 100 — #412's cue mix.
+    Percent(u8),
 }
 
 impl std::fmt::Display for SettingValue {
@@ -451,6 +466,8 @@ impl std::fmt::Display for SettingValue {
             SettingValue::ReplayGain(m) => write!(f, "{}", m.label()),
             SettingValue::Millis(ms) => write!(f, "{ms}"),
             SettingValue::OnDeviceGone(v) => write!(f, "{}", v.label()),
+            SettingValue::Routing(v) => write!(f, "{}", v.label()),
+            SettingValue::Percent(p) => write!(f, "{p}"),
         }
     }
 }
@@ -870,6 +887,9 @@ pub enum Command {
     /// sweeps a low-pass down, positive a high-pass up, `0` is none. Not `filter`, which is
     /// the library's.
     Sweep(f32),
+    /// **`pfl`: pre-fader listen on the player's channel** — #412. `pfl on`, `pfl off`, and
+    /// bare `pfl` flips it. Not `cue`, which is the cue point (D-14).
+    Pfl(Option<bool>),
     Vol(VolSpec),
     // library
     Add {

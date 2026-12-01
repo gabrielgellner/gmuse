@@ -963,6 +963,23 @@ fn apply(
             player.set_filter(knob);
             false
         }
+        // **The mixer** — #412. Nothing the queue or the playhead cares about.
+        Instruction::Pfl(to) => {
+            player.set_pfl(match to {
+                crate::instruction::Switch::On => true,
+                crate::instruction::Switch::Off => false,
+                crate::instruction::Switch::Flip => !player.pfl(),
+            });
+            false
+        }
+        Instruction::Routing(to) => {
+            player.set_routing(to);
+            false
+        }
+        Instruction::CueMix(mix) => {
+            player.set_cue_mix(mix);
+            false
+        }
         // **Every track to this tempo, starting with the one sounding** — #407. Off puts the
         // record back as cut. Later tracks get theirs in `source_of`.
         Instruction::Tempo(target) => {

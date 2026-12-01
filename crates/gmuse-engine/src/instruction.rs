@@ -70,6 +70,12 @@ pub enum Instruction {
     Eq(Option<crate::audio::Band>, f32),
     /// **The strip's filter knob**, −1 low-pass, 0 none, +1 high-pass — #409.
     Filter(f32),
+    /// **Pre-fader listen on the player's channel** — #412: it also goes to the cue bus.
+    Pfl(Switch),
+    /// **How the program and cue buses reach the outputs** — #412. A setting.
+    Routing(crate::audio::Routing),
+    /// **The cue mix**, 0.0 all program to 1.0 all cue — #412. A setting.
+    CueMix(f32),
     /// Skip forward, which the engine answers from the queue it owns.
     Next,
     /// **And backward, which is the pool's previous.** Not the inverse of `Next`:

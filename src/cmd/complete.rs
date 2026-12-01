@@ -153,6 +153,8 @@ fn candidates_for(head: &str, _word: &str, world: &World) -> Vec<String> {
                         | SettingKey::WhichKeyDelay
                         | SettingKey::OnDeviceGone
                         | SettingKey::PrevRestartsAfter
+                        | SettingKey::Routing
+                        | SettingKey::CueMix
                 )
             })
             .map(|k| k.name().to_string())
@@ -222,7 +224,11 @@ fn setting_values(key: SettingKey, world: &World) -> Vec<String> {
             .iter()
             .map(|v| v.label().to_string())
             .collect(),
-        SettingKey::WhichKeyDelay | SettingKey::PrevRestartsAfter => world
+        SettingKey::Routing => crate::audio::Routing::ALL
+            .iter()
+            .map(|v| v.label().to_string())
+            .collect(),
+        SettingKey::WhichKeyDelay | SettingKey::PrevRestartsAfter | SettingKey::CueMix => world
             .numbers
             .iter()
             .find(|(k, _)| *k == key)
