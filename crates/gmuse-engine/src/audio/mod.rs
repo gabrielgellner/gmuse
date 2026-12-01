@@ -11,6 +11,7 @@
 //!                   evt
 //! ```
 
+pub mod deck;
 mod decode;
 pub mod device;
 pub mod mix;
@@ -390,6 +391,11 @@ pub enum PlayerEvent {
     DeviceGone { left: String, paused: bool },
     /// **What the recorder did** — #412: started, stopped with how much, or failed.
     Recorder(record::Recorder),
+    /// **What a deck's loader did** — #416: the track is on the deck, or it could not be.
+    Deck {
+        deck: deck::DeckId,
+        news: deck::DeckNews,
+    },
 }
 
 /// Decibels spanned by the fader, from silence to unity.
@@ -580,6 +586,8 @@ pub struct Shared {
     /// **How many outputs the device has**, written by the renderer that opens it, so a view
     /// can say when a routing needs more than there are.
     pub device_channels: AtomicU32,
+    /// **Each deck's knobs and readouts** — #416.
+    pub decks: [deck::DeckShared; deck::DECKS],
     /// Bumped by the decoder to ask the callback to discard buffered audio.
     pub flush_seq: AtomicU64,
     /// Echoed back by the callback once it has discarded and repositioned.
@@ -773,6 +781,7 @@ impl Shared {
             record_heard: AtomicBool::new(false),
             record_dropped: AtomicU64::new(0),
             device_channels: AtomicU32::new(BUS_CHANNELS as u32),
+            decks: [deck::DeckShared::new(), deck::DeckShared::new()],
             flush_seq: AtomicU64::new(0),
             flush_ack: AtomicU64::new(0),
             flush_position: AtomicU64::new(0),
@@ -834,7 +843,16 @@ pub struct PlayerHandle {
     record: Option<Sender<record::RecordCmd>>,
     recorder: Option<std::thread::JoinHandle<()>>,
     recordings: Option<std::path::PathBuf>,
+    /// **The decks' loader** — #416. `None` once dropped, which is what ends it.
+    deck_loads: Option<Sender<deck::LoadCmd>>,
+    loader: Option<std::thread::JoinHandle<()>>,
 }
+
+/// **A load refused**, because the deck is playing and the load was not forced — #416,
+/// `decks.md` §7: a mistyped load mid-mix cannot be taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("deck {} is playing; load it with force to replace what is playing", .0.label())]
+pub struct DeckPlaying(pub deck::DeckId);
 
 impl PlayerHandle {
     /// Open the default output device and start the decoder thread.
@@ -859,11 +877,13 @@ impl PlayerHandle {
             .store(gain_for(position).to_bits(), Ordering::Relaxed);
 
         let (tap, taken) = record::ring(device_rate);
+        let (handoff, decks) = deck::rings();
         let stream = device::build_stream(
             &device,
             config,
             consumer,
             record::Tap::new(tap),
+            decks,
             Arc::clone(&shared),
         )?;
         cpal::traits::StreamTrait::play(&stream)?;
@@ -876,6 +896,7 @@ impl PlayerHandle {
 
         let (record, recorder) =
             Self::recorder(taken, Arc::clone(&shared), device_rate, evt_tx.clone());
+        let (deck_loads, loader) = Self::loader(handoff, Arc::clone(&shared), evt_tx.clone());
         let dec_shared = Arc::clone(&shared);
         let decoder = std::thread::Builder::new()
             .name("gmuse-decode".into())
@@ -903,6 +924,8 @@ impl PlayerHandle {
             record: Some(record),
             recorder: Some(recorder),
             recordings: cfg.recordings,
+            deck_loads: Some(deck_loads),
+            loader: Some(loader),
         })
     }
 
@@ -936,13 +959,16 @@ impl PlayerHandle {
             .store(gain_for(position).to_bits(), Ordering::Relaxed);
 
         let (tap, taken) = record::ring(RATE);
+        let (handoff, decks) = deck::rings();
         let rt = device::Rt::new(consumer, Arc::clone(&shared), CHANNELS, RATE)
-            .tapped(record::Tap::new(tap));
+            .tapped(record::Tap::new(tap))
+            .with_decks(decks);
         let sink = Sink::Null(null::Sink::start(rt, CHANNELS, RATE, PERIOD, pace));
 
         let (cmd_tx, cmd_rx) = bounded::<PlayerCmd>(64);
         let (evt_tx, evt_rx) = bounded::<PlayerEvent>(64);
         let (record, recorder) = Self::recorder(taken, Arc::clone(&shared), RATE, evt_tx.clone());
+        let (deck_loads, loader) = Self::loader(handoff, Arc::clone(&shared), evt_tx.clone());
         let dec_shared = Arc::clone(&shared);
         let decoder = std::thread::Builder::new()
             .name("gmuse-decode".into())
@@ -971,6 +997,8 @@ impl PlayerHandle {
             record: Some(record),
             recorder: Some(recorder),
             recordings: cfg.recordings,
+            deck_loads: Some(deck_loads),
+            loader: Some(loader),
         })
     }
 
@@ -987,6 +1015,125 @@ impl PlayerHandle {
             .spawn(move || record::run(rx, taken, shared, rate, events))
             .expect("failed to spawn recorder thread");
         (tx, writer)
+    }
+
+    /// The decks' loader thread — #416.
+    fn loader(
+        handoff: deck::Handoff,
+        shared: Arc<Shared>,
+        events: Sender<PlayerEvent>,
+    ) -> (Sender<deck::LoadCmd>, std::thread::JoinHandle<()>) {
+        let (tx, rx) = bounded::<deck::LoadCmd>(8);
+        let loader = std::thread::Builder::new()
+            .name("gmuse-deck-load".into())
+            .spawn(move || deck::run(rx, handoff, shared, events))
+            .expect("failed to spawn deck loader thread");
+        (tx, loader)
+    }
+
+    fn deck(&self, deck: deck::DeckId) -> &deck::DeckShared {
+        &self.shared.decks[deck.index()]
+    }
+
+    /// **Load a file onto a deck** — #416. Decoded whole on the loader thread; a
+    /// [`PlayerEvent::Deck`] says when it is on the deck, paused at its start. Refused while
+    /// the deck plays unless `force`.
+    pub fn load_deck(
+        &self,
+        deck: deck::DeckId,
+        path: PathBuf,
+        force: bool,
+    ) -> Result<(), DeckPlaying> {
+        if !force && self.deck_playing(deck) {
+            return Err(DeckPlaying(deck));
+        }
+        if let Some(tx) = &self.deck_loads {
+            let _ = tx.try_send(deck::LoadCmd::Load { deck, path });
+        }
+        Ok(())
+    }
+
+    /// Whether a deck holds a track.
+    pub fn deck_loaded(&self, deck: deck::DeckId) -> bool {
+        self.deck(deck).loaded.load(Ordering::Acquire) != 0
+    }
+
+    pub fn deck_playing(&self, deck: deck::DeckId) -> bool {
+        self.deck(deck).playing.load(Ordering::Relaxed)
+    }
+
+    /// Play or pause a deck. Playing a deck at its end does nothing until it is moved.
+    pub fn deck_play(&self, deck: deck::DeckId, play: bool) {
+        self.deck(deck).playing.store(play, Ordering::Relaxed);
+    }
+
+    /// **Cue, as the player's cue** (D-14): a running deck returns to its cue point and
+    /// pauses; a stopped one marks where it is as the cue point.
+    pub fn deck_cue(&self, deck: deck::DeckId) {
+        let d = self.deck(deck);
+        let state = if self.deck_playing(deck) {
+            State::Playing
+        } else {
+            State::Paused
+        };
+        match cued(state, self.deck_loaded(deck)) {
+            Cueing::ReturnAndPause => {
+                d.playing.store(false, Ordering::Relaxed);
+                d.seek(f64::from_bits(d.cue.load(Ordering::Relaxed)));
+            }
+            Cueing::MarkHere => d.cue.store(d.playhead().to_bits(), Ordering::Relaxed),
+            Cueing::Nothing => {}
+        }
+    }
+
+    /// Move a deck's playhead to a time into its track.
+    pub fn deck_seek(&self, deck: deck::DeckId, to: Duration) {
+        let d = self.deck(deck);
+        let rate = d.source_rate.load(Ordering::Relaxed);
+        d.seek(to.as_secs_f64() * f64::from(rate));
+    }
+
+    /// **A deck's rate**, 1.0 as cut, within the pitch fader's range. Continuous: the next
+    /// buffer reads at the new rate from where the playhead is, with no seek.
+    pub fn set_deck_rate(&self, deck: deck::DeckId, rate: f64) {
+        let rate = rate.clamp(*SPEED_RANGE.start(), *SPEED_RANGE.end());
+        self.deck(deck)
+            .rate
+            .store(rate.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn deck_rate(&self, deck: deck::DeckId) -> f64 {
+        self.deck(deck).rate()
+    }
+
+    /// A deck's channel fader, by position as the player's volume is.
+    pub fn set_deck_fader(&self, deck: deck::DeckId, position: f32) {
+        let position = position.clamp(0.0, MAX_POSITION);
+        let d = self.deck(deck);
+        d.position.store(position.to_bits(), Ordering::Relaxed);
+        d.fader
+            .store(gain_for(position).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn deck_fader(&self, deck: deck::DeckId) -> f32 {
+        f32::from_bits(self.deck(deck).position.load(Ordering::Relaxed))
+    }
+
+    pub fn set_deck_pfl(&self, deck: deck::DeckId, on: bool) {
+        self.deck(deck).pfl.store(on, Ordering::Relaxed);
+    }
+
+    pub fn deck_pfl(&self, deck: deck::DeckId) -> bool {
+        self.deck(deck).pfl.load(Ordering::Relaxed)
+    }
+
+    /// Where a deck's playhead is, and how long its track is; `None` with nothing loaded.
+    pub fn deck_position(&self, deck: deck::DeckId) -> Option<Duration> {
+        self.deck(deck).position()
+    }
+
+    pub fn deck_duration(&self, deck: deck::DeckId) -> Option<Duration> {
+        self.deck(deck).duration()
     }
 
     /// **Record the program bus**, into a new file in the recordings directory named for
@@ -1280,6 +1427,11 @@ impl Drop for PlayerHandle {
         if let Some(handle) = self.recorder.take() {
             let _ = handle.join();
         }
+        // The decks' buffers are the loader's to free, and it frees what it holds as it ends.
+        drop(self.deck_loads.take());
+        if let Some(handle) = self.loader.take() {
+            let _ = handle.join();
+        }
     }
 }
 /// **Cue means two things and the state picks** — #229, D-14.
@@ -1488,6 +1640,83 @@ pub(crate) mod tests {
             f.write_all(&v.to_le_bytes()).unwrap();
         }
         f.flush().unwrap();
+    }
+
+    /// **A deck says it is loaded when it has the track, and plays it** — #416. The news
+    /// comes from the loader once the render step holds the buffer; the length it gives is
+    /// checked against the frames written into the file, and the playhead must then move
+    /// once the deck plays. A second load while it plays is refused, and forced it is taken.
+    #[test]
+    fn a_deck_says_it_is_loaded_when_it_has_the_track() {
+        use deck::{DeckId, DeckNews};
+        let dir = std::env::temp_dir().join(format!("gmuse-deck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 2);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        assert!(!player.deck_loaded(DeckId::B));
+
+        let loaded = |player: &PlayerHandle| -> Duration {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the deck never said it loaded"
+                );
+                match player.events().recv_timeout(Duration::from_millis(100)) {
+                    Ok(PlayerEvent::Deck {
+                        deck: DeckId::B,
+                        news: DeckNews::Loaded { duration, .. },
+                    }) => {
+                        break duration;
+                    }
+                    Ok(PlayerEvent::Deck {
+                        news: DeckNews::Failed { why, .. },
+                        ..
+                    }) => panic!("{why}"),
+                    _ => {}
+                }
+            }
+        };
+        player.load_deck(DeckId::B, track.clone(), false).unwrap();
+        assert_eq!(loaded(&player), Duration::from_secs(2));
+        assert!(
+            player.deck_loaded(DeckId::B),
+            "said loaded with nothing on the deck"
+        );
+        assert_eq!(
+            player.deck_duration(DeckId::B),
+            Some(Duration::from_secs(2))
+        );
+        assert!(
+            !player.deck_loaded(DeckId::A),
+            "the load went to both decks"
+        );
+
+        player.deck_play(DeckId::B, true);
+        std::thread::sleep(Duration::from_millis(300));
+        let at = player.deck_position(DeckId::B).unwrap();
+        assert!(
+            at > Duration::from_millis(100),
+            "the deck did not play: {at:?}"
+        );
+
+        assert_eq!(
+            player.load_deck(DeckId::B, track.clone(), false),
+            Err(DeckPlaying(DeckId::B))
+        );
+        player.load_deck(DeckId::B, track.clone(), true).unwrap();
+        loaded(&player);
+        assert!(
+            !player.deck_playing(DeckId::B),
+            "a forced load arrives paused"
+        );
+        assert!(
+            player.deck_position(DeckId::B).unwrap() < at,
+            "a load starts at the top"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **Underruns are zero across a playback run** — the standing measurement

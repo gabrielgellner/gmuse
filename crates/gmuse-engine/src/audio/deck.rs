@@ -1,0 +1,739 @@
+//! **A deck: a whole track in memory, read at a fractional playhead** — #416,
+//! `docs/design/decks.md` §1, §6 and §7.
+//!
+//! The player streams: a decoder thread pushes frames through a ring and the render step
+//! drains it, so it can only go forward at the speed it was decoded for. A deck holds the
+//! whole recording, decoded once at its own rate, and the render step reads it wherever the
+//! playhead is. That is what makes its rate a knob rather than a seek: moving it changes how
+//! far the playhead steps per output frame, and nothing is flushed, so nothing clicks.
+//!
+//! **Three threads touch a deck, and only one of them frees memory.**
+//!
+//! ```text
+//!   handle ──LoadCmd──▶ loader: decode whole file ──Load──▶ render step: swap it in
+//!                       loader: drop it          ◀──Box── render step: the one it replaced
+//! ```
+//!
+//! The loader decodes and owns the allocation; the render step only moves a `Box` from one
+//! ring into its slot and the old one into the other ring (I2). The knobs are atomics in
+//! [`DeckShared`], read once per stretch of the bus.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::Duration;
+
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+
+use super::BUS_CHANNELS as BUS;
+use super::device::Fade;
+use super::{PlayerEvent, Shared};
+
+/// How many decks there are. Two is what a mix needs and what §1 names.
+pub const DECKS: usize = 2;
+
+/// Loads in flight to the render step at once. One per deck, and one spare, so a deck
+/// reloaded quickly is not held up by the other's.
+const LOAD_SLOTS: usize = DECKS + 1;
+
+/// Buffers coming back to be freed. More than can ever be owed, so the render step never
+/// holds one it cannot return: it takes a load only when this has room.
+const RETIRE_SLOTS: usize = 2 * LOAD_SLOTS;
+
+/// How often the loader looks for buffers to free and loads that arrived, when nobody is
+/// asking it for anything.
+const LOADER_TICK: Duration = Duration::from_millis(50);
+
+/// Which deck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeckId {
+    A,
+    B,
+}
+
+impl DeckId {
+    pub const ALL: [DeckId; DECKS] = [DeckId::A, DeckId::B];
+
+    pub fn index(self) -> usize {
+        match self {
+            DeckId::A => 0,
+            DeckId::B => 1,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DeckId::A => "a",
+            DeckId::B => "b",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "a" | "A" => Some(DeckId::A),
+            "b" | "B" => Some(DeckId::B),
+            _ => None,
+        }
+    }
+}
+
+/// **The whole recording, decoded once**: stereo-interleaved `f32` at the file's own rate.
+/// Nothing is resampled here; the playhead reads it at whatever rate the device runs.
+#[derive(Debug)]
+pub struct Buffer {
+    pub samples: Vec<f32>,
+    /// The file's sample rate.
+    pub rate: u32,
+    /// Which load this is, so the loader can tell when the render step has it.
+    pub id: u64,
+}
+
+impl Buffer {
+    pub fn frames(&self) -> usize {
+        self.samples.len() / BUS
+    }
+}
+
+/// A buffer on its way to a deck.
+#[derive(Debug)]
+pub struct Load {
+    deck: DeckId,
+    buffer: Box<Buffer>,
+}
+
+/// **A deck's knobs and readouts**, between the handle and the render step.
+///
+/// Every `f64` and `f32` is stored as its bits. The handle writes the knobs; the render step
+/// writes the readouts (`playhead`, `frames`, `source_rate`, `loaded`) and, at the end of the
+/// track, `playing`.
+#[derive(Debug)]
+pub struct DeckShared {
+    pub playing: AtomicBool,
+    /// The rate, 1.0 as cut. Moves the pitch with the speed, like a record.
+    pub rate: AtomicU64,
+    /// The channel fader, as a linear gain.
+    pub fader: AtomicU32,
+    /// The fader position the user set, which the gain above is a function of.
+    pub position: AtomicU32,
+    /// Pre-fader listen.
+    pub pfl: AtomicBool,
+    /// A seek: `seek_to` (source frames) is written first, then `seek_seq` is bumped.
+    pub seek_seq: AtomicU64,
+    pub seek_to: AtomicU64,
+    /// The cue point, in source frames. The handle's, but cleared by the render step when a
+    /// new track arrives, so a cue never outlives its track.
+    pub cue: AtomicU64,
+    /// Where the playhead is, in source frames.
+    pub playhead: AtomicU64,
+    /// The loaded track's length in frames and its rate; zero with nothing loaded.
+    pub frames: AtomicU64,
+    pub source_rate: AtomicU32,
+    /// The id of the buffer the render step holds; 0 for none.
+    pub loaded: AtomicU64,
+}
+
+impl DeckShared {
+    pub(super) fn new() -> Self {
+        DeckShared {
+            playing: AtomicBool::new(false),
+            rate: AtomicU64::new(1.0f64.to_bits()),
+            fader: AtomicU32::new(1.0f32.to_bits()),
+            position: AtomicU32::new(1.0f32.to_bits()),
+            pfl: AtomicBool::new(false),
+            seek_seq: AtomicU64::new(0),
+            seek_to: AtomicU64::new(0),
+            cue: AtomicU64::new(0.0f64.to_bits()),
+            playhead: AtomicU64::new(0.0f64.to_bits()),
+            frames: AtomicU64::new(0),
+            source_rate: AtomicU32::new(0),
+            loaded: AtomicU64::new(0),
+        }
+    }
+
+    pub fn playhead(&self) -> f64 {
+        f64::from_bits(self.playhead.load(Ordering::Relaxed))
+    }
+
+    pub fn rate(&self) -> f64 {
+        f64::from_bits(self.rate.load(Ordering::Relaxed))
+    }
+
+    /// Ask the render step to move the playhead, in source frames.
+    pub fn seek(&self, to: f64) {
+        self.seek_to.store(to.max(0.0).to_bits(), Ordering::Relaxed);
+        self.seek_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// Where the playhead is, as time into the track; `None` with nothing loaded.
+    pub fn position(&self) -> Option<Duration> {
+        let rate = self.source_rate.load(Ordering::Relaxed);
+        (rate > 0).then(|| Duration::from_secs_f64(self.playhead() / f64::from(rate)))
+    }
+
+    /// The loaded track's length; `None` with nothing loaded.
+    pub fn duration(&self) -> Option<Duration> {
+        let rate = self.source_rate.load(Ordering::Relaxed);
+        let frames = self.frames.load(Ordering::Relaxed);
+        (rate > 0).then(|| Duration::from_secs_f64(frames as f64 / f64::from(rate)))
+    }
+}
+
+/// What the loader said about a load.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeckNews {
+    /// The buffer is on the deck: said when the render step has it, not when it was asked
+    /// for (§7).
+    Loaded {
+        path: PathBuf,
+        duration: Duration,
+    },
+    Failed {
+        path: PathBuf,
+        why: String,
+    },
+}
+
+/// A request to the loader.
+#[derive(Debug)]
+pub enum LoadCmd {
+    Load { deck: DeckId, path: PathBuf },
+}
+
+/// The rings between the loader and the render step, made in a pair.
+pub(super) fn rings() -> (Handoff, Decks) {
+    let (loads, taken) = rtrb::RingBuffer::new(LOAD_SLOTS);
+    let (retire, retired) = rtrb::RingBuffer::new(RETIRE_SLOTS);
+    (
+        Handoff { loads, retired },
+        Decks {
+            decks: [Deck::new(), Deck::new()],
+            loads: taken,
+            retire,
+            scratch: Vec::new(),
+        },
+    )
+}
+
+/// The loader's ends of the two rings.
+pub(super) struct Handoff {
+    loads: rtrb::Producer<Load>,
+    retired: rtrb::Consumer<Box<Buffer>>,
+}
+
+/// **The loader thread**: decode a whole file, hand it to the render step, say when it
+/// arrived, and free what came back. Ends when the handle's sender is dropped.
+pub(super) fn run(
+    cmds: Receiver<LoadCmd>,
+    mut handoff: Handoff,
+    shared: Arc<Shared>,
+    events: Sender<PlayerEvent>,
+) {
+    let mut next_id = 1u64;
+    // Decoded and waiting for room in the ring, in the order they were asked for.
+    let mut waiting: VecDeque<(Load, PathBuf)> = VecDeque::new();
+    // Handed over, and not yet seen on the deck.
+    let mut handed: Vec<(DeckId, u64, PathBuf, Duration)> = Vec::new();
+    let say = |deck: DeckId, news: DeckNews| {
+        let _ = events.try_send(PlayerEvent::Deck { deck, news });
+    };
+    loop {
+        match cmds.recv_timeout(LOADER_TICK) {
+            Ok(LoadCmd::Load { deck, path }) => match super::decode::whole(&path) {
+                Ok((samples, rate)) => {
+                    let buffer = Box::new(Buffer {
+                        samples,
+                        rate,
+                        id: next_id,
+                    });
+                    next_id += 1;
+                    waiting.push_back((Load { deck, buffer }, path));
+                }
+                Err(e) => say(
+                    deck,
+                    DeckNews::Failed {
+                        path,
+                        why: e.to_string(),
+                    },
+                ),
+            },
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        while handoff.loads.slots() > 0
+            && let Some((load, path)) = waiting.pop_front()
+        {
+            let duration =
+                Duration::from_secs_f64(load.buffer.frames() as f64 / f64::from(load.buffer.rate));
+            handed.push((load.deck, load.buffer.id, path, duration));
+            // The ring had a slot, and only this thread pushes.
+            let _ = handoff.loads.push(load);
+        }
+        handed.retain(|(deck, id, path, duration)| {
+            let on = shared.decks[deck.index()].loaded.load(Ordering::Acquire);
+            if on == *id {
+                say(
+                    *deck,
+                    DeckNews::Loaded {
+                        path: path.clone(),
+                        duration: *duration,
+                    },
+                );
+            }
+            // A later load to the same deck replaced it before it was seen: nothing to say.
+            on < *id
+        });
+        while let Ok(old) = handoff.retired.pop() {
+            drop(old);
+        }
+    }
+}
+
+/// One deck as the render step holds it.
+#[derive(Debug)]
+struct Deck {
+    buffer: Option<Box<Buffer>>,
+    /// In source frames.
+    playhead: f64,
+    /// The transport's declick, as the player has.
+    fade: Option<Fade>,
+    /// The last seek serviced.
+    serviced: u64,
+}
+
+impl Deck {
+    fn new() -> Self {
+        Deck {
+            buffer: None,
+            playhead: 0.0,
+            fade: None,
+            serviced: 0,
+        }
+    }
+}
+
+/// **The decks, as the render step holds them**, with the render step's ends of the rings.
+#[derive(Debug)]
+pub struct Decks {
+    decks: [Deck; DECKS],
+    loads: rtrb::Consumer<Load>,
+    retire: rtrb::Producer<Box<Buffer>>,
+    /// Where a deck is rendered before the mixer takes it. Sized by [`Decks::sized`].
+    scratch: Vec<f32>,
+}
+
+impl Decks {
+    /// Allocate what the render step will use, beside the stream: a scratch as long as the
+    /// bus, and each deck's fade at the device's rate.
+    pub(super) fn sized(mut self, frames: usize, rate: u32) -> Self {
+        self.scratch = vec![0.0; frames * BUS];
+        for deck in &mut self.decks {
+            deck.fade = Some(Fade::new(rate));
+        }
+        self
+    }
+
+    /// **Take what the loader has finished**, once per callback. A load is taken only while
+    /// the retire ring has room for the buffer it replaces, so the old one always goes back
+    /// rather than being freed here; a load left waiting is taken next callback.
+    pub(super) fn take_loads(&mut self, shared: &[DeckShared; DECKS]) {
+        for _ in 0..LOAD_SLOTS {
+            if self.retire.slots() == 0 {
+                return;
+            }
+            let Ok(Load { deck, buffer }) = self.loads.pop() else {
+                return;
+            };
+            let to = &shared[deck.index()];
+            let slot = &mut self.decks[deck.index()];
+            // A new track arrives paused, at its start, with no cue.
+            to.playing.store(false, Ordering::Relaxed);
+            to.cue.store(0.0f64.to_bits(), Ordering::Relaxed);
+            to.frames.store(buffer.frames() as u64, Ordering::Relaxed);
+            to.source_rate.store(buffer.rate, Ordering::Relaxed);
+            to.playhead.store(0.0f64.to_bits(), Ordering::Relaxed);
+            // A seek asked for the track this replaces is not one for this track.
+            slot.serviced = to.seek_seq.load(Ordering::Acquire);
+            slot.playhead = 0.0;
+            if let Some(fade) = slot.fade.as_mut() {
+                fade.cut();
+            }
+            let id = buffer.id;
+            if let Some(old) = slot.buffer.replace(buffer) {
+                // Room was checked above; the push cannot fail.
+                let _ = self.retire.push(old);
+            }
+            to.loaded.store(id, Ordering::Release);
+        }
+    }
+
+    /// **Every deck onto the buses** for one stretch: each rendered at its playhead into the
+    /// scratch, then through the mixer's channel for it into `program` and `cue`. Returns
+    /// whether the cue bus holds anything, given whether it did before.
+    pub(super) fn mix(
+        &mut self,
+        shared: &[DeckShared; DECKS],
+        mixer: &mut super::mix::Mixer,
+        device_rate: u32,
+        program: &mut [f32],
+        cue: &mut [f32],
+        mut cued: bool,
+    ) -> bool {
+        let n = program.len();
+        let scratch = &mut self.scratch[..n];
+        for (i, deck) in self.decks.iter_mut().enumerate() {
+            let fader = f32::from_bits(shared[i].fader.load(Ordering::Relaxed));
+            let pfl = shared[i].pfl.load(Ordering::Relaxed);
+            match render(deck, &shared[i], device_rate, scratch) {
+                Sound::Silent => mixer.deck_at_rest(i, fader, pfl),
+                // Out of silence, the gains start where they are asked to be, so a fader
+                // pulled down as play is pressed is down from the first frame.
+                Sound::Starting => {
+                    mixer.deck_at_rest(i, fader, pfl);
+                    cued = mixer.deck(i, scratch, program, cue, cued, fader, pfl);
+                }
+                Sound::Sounding => cued = mixer.deck(i, scratch, program, cue, cued, fader, pfl),
+            }
+        }
+        cued
+    }
+}
+
+/// What a deck's stretch sounded like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sound {
+    /// Nothing loaded, or paused with its fade finished: the mixer can skip it.
+    Silent,
+    /// Coming out of silence in this stretch.
+    Starting,
+    Sounding,
+}
+
+/// **One deck's stretch, into `out`.**
+fn render(deck: &mut Deck, shared: &DeckShared, device_rate: u32, out: &mut [f32]) -> Sound {
+    let (Some(buffer), Some(fade)) = (deck.buffer.as_ref(), deck.fade.as_mut()) else {
+        return Sound::Silent;
+    };
+    let frames = buffer.frames() as f64;
+    let asked = shared.seek_seq.load(Ordering::Acquire);
+    if asked != deck.serviced {
+        deck.serviced = asked;
+        deck.playhead = f64::from_bits(shared.seek_to.load(Ordering::Relaxed)).clamp(0.0, frames);
+        // The audio either side of a seek is unrelated: fade in rather than splice.
+        fade.cut();
+    }
+    let target = if shared.playing.load(Ordering::Relaxed) {
+        1.0
+    } else {
+        0.0
+    };
+    if fade.is_silent(target) {
+        shared
+            .playhead
+            .store(deck.playhead.to_bits(), Ordering::Relaxed);
+        return Sound::Silent;
+    }
+    let starting = fade.is_silent(0.0);
+    // Source frames per output frame. Never backwards: a negative rate is reverse play,
+    // which is a scratch, and not this step.
+    let step = shared.rate().max(0.0) * f64::from(buffer.rate) / f64::from(device_rate.max(1));
+    let mut at = deck.playhead;
+    for frame in out.as_chunks_mut::<BUS>().0 {
+        *frame = hermite(&buffer.samples, at);
+        at = (at + step).min(frames);
+    }
+    if at >= frames {
+        // The end: stop where it is, and let the fade take the last of it out.
+        shared.playing.store(false, Ordering::Relaxed);
+    }
+    deck.playhead = at;
+    fade.apply(out, BUS, target, 1.0);
+    shared.playhead.store(at.to_bits(), Ordering::Relaxed);
+    if starting {
+        Sound::Starting
+    } else {
+        Sound::Sounding
+    }
+}
+
+/// **A stereo frame between samples**: four-point cubic Hermite (Catmull–Rom) at a
+/// fractional frame. Exact on a whole frame, so a deck at rate 1 on a device at the file's
+/// rate is the file. Outside the buffer is silence.
+///
+/// The interpolator §6 proposes for varispeed and, later, for scratching. It does not
+/// band-limit, so a file at twice the device's rate aliases what is above the device's
+/// Nyquist; whether that and its treble are good enough is the listening test §6 names.
+fn hermite(samples: &[f32], at: f64) -> [f32; BUS] {
+    let whole = at.floor();
+    let t = (at - whole) as f32;
+    let i = whole as i64;
+    let frame = |k: i64| -> [f32; BUS] {
+        if k < 0 {
+            return [0.0; BUS];
+        }
+        let k = k as usize * BUS;
+        match samples.get(k..k + BUS) {
+            Some(&[l, r]) => [l, r],
+            _ => [0.0; BUS],
+        }
+    };
+    let (y0, y1, y2, y3) = (frame(i - 1), frame(i), frame(i + 1), frame(i + 2));
+    let mut out = [0.0; BUS];
+    for c in 0..BUS {
+        let c1 = 0.5 * (y2[c] - y0[c]);
+        let c2 = y0[c] - 2.5 * y1[c] + 2.0 * y2[c] - 0.5 * y3[c];
+        let c3 = 0.5 * (y3[c] - y0[c]) + 1.5 * (y1[c] - y2[c]);
+        out[c] = ((c3 * t + c2) * t + c1) * t + y1[c];
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::device::{Rt, process};
+    use crate::audio::{Routing, Shared};
+
+    const DEVICE: u32 = 48_000;
+    const PERIOD: usize = 512;
+    const CLOCK: crate::audio::device::RenderClock = crate::audio::device::RenderClock {
+        callback_nanos: 0,
+        playback_nanos: 0,
+    };
+    /// Past the transport's 8 ms fade-in, at the device's rate.
+    const FADED_IN: usize = 400;
+
+    /// A tone at `hz`, both sides, at the file rate `rate`.
+    fn tone(hz: f64, rate: u32, frames: usize, id: u64) -> Box<Buffer> {
+        let samples = (0..frames)
+            .flat_map(|n| {
+                let s =
+                    (0.5 * (std::f64::consts::TAU * hz * n as f64 / f64::from(rate)).sin()) as f32;
+                [s, s]
+            })
+            .collect();
+        Box::new(Buffer { samples, rate, id })
+    }
+
+    /// A renderer with decks and nothing in the player's ring, on a device of `channels`.
+    fn renderer(channels: usize) -> (Rt, Handoff, Arc<Shared>) {
+        let (_producer, consumer) = crate::audio::ring::new(DEVICE, BUS);
+        let shared = Arc::new(Shared::new());
+        let (handoff, decks) = rings();
+        let rt = Rt::new(consumer, Arc::clone(&shared), channels, DEVICE).with_decks(decks);
+        (rt, handoff, shared)
+    }
+
+    fn put(handoff: &mut Handoff, deck: DeckId, buffer: Box<Buffer>) {
+        handoff.loads.push(Load { deck, buffer }).unwrap();
+    }
+
+    /// Render `periods` periods; every frame out, on a device of `channels`.
+    fn run(rt: &mut Rt, channels: usize, periods: usize) -> Vec<f32> {
+        let mut all = Vec::new();
+        let mut out = vec![0.0f32; PERIOD * channels];
+        for _ in 0..periods {
+            process(rt, &mut out, CLOCK);
+            all.extend_from_slice(&out);
+        }
+        all
+    }
+
+    /// **A deck plays its track at the device's rate, and at its own** — #416. A 1 kHz tone
+    /// recorded at 44.1 kHz, read on a 48 kHz device at rate 1 and at +8%: what comes out
+    /// must be the tone at 1 kHz × rate, sampled at 48 kHz — computed here from the formula,
+    /// not from the deck — and the playhead must have moved `rate × 44.1/48` per frame out.
+    #[test]
+    fn a_deck_plays_its_track_at_the_devices_rate_and_at_its_own() {
+        for rate in [1.0, 1.08] {
+            let (mut rt, mut handoff, shared) = renderer(2);
+            put(&mut handoff, DeckId::A, tone(1000.0, 44_100, 44_100, 1));
+            run(&mut rt, 2, 1);
+            let a = &shared.decks[0];
+            a.rate.store(f64::to_bits(rate), Ordering::Relaxed);
+            a.playing.store(true, Ordering::Relaxed);
+            let out = run(&mut rt, 2, 8);
+            let worst = out
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+                .skip(FADED_IN)
+                .map(|(k, [l, _])| {
+                    let t = k as f64 / f64::from(DEVICE);
+                    let want = 0.5 * (std::f64::consts::TAU * 1000.0 * rate * t).sin();
+                    (f64::from(*l) - want).abs()
+                })
+                .fold(0.0f64, f64::max);
+            assert!(worst < 2e-3, "at rate {rate} the tone is off by {worst}");
+            let moved = a.playhead();
+            let want = (8 * PERIOD) as f64 * rate * 44_100.0 / f64::from(DEVICE);
+            assert!(
+                (moved - want).abs() < 1e-6,
+                "at rate {rate} the playhead is at {moved}, not {want}"
+            );
+        }
+    }
+
+    /// **A rate change is not a seek** — the point of a deck (#416): the playhead carries on
+    /// from where it was, so the waveform does too. The step between two frames across the
+    /// change must be no larger than the tone's own steepest step at the new rate — the
+    /// bound worked out from the tone, `2π · f · rate / device × amplitude`.
+    #[test]
+    fn a_rate_change_carries_on_from_the_playhead() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, tone(1000.0, 44_100, 44_100, 1));
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        a.playing.store(true, Ordering::Relaxed);
+        let before = run(&mut rt, 2, 4);
+        let at = a.playhead();
+        a.rate.store(f64::to_bits(1.12), Ordering::Relaxed);
+        let after = run(&mut rt, 2, 4);
+        let steepest = 0.5 * std::f64::consts::TAU * 1000.0 * 1.12 / f64::from(DEVICE);
+        let last = f64::from(before[before.len() - 2]);
+        let first = f64::from(after[0]);
+        assert!(
+            (first - last).abs() <= steepest * 1.01,
+            "the change jumped the waveform by {}, more than the tone moves ({steepest})",
+            (first - last).abs()
+        );
+        // And the change took: from the same playhead, at the new step.
+        let want = at + (4 * PERIOD) as f64 * 1.12 * 44_100.0 / f64::from(DEVICE);
+        assert!((a.playhead() - want).abs() < 1e-6);
+    }
+
+    /// **A load is swapped in without the render step allocating or freeing** — I2. A deck
+    /// already holding a track gets a second one: the render step must not free the first,
+    /// which goes back to the loader. The instrument is the loader's end of the retire ring:
+    /// the first buffer must be in it, so the swap is known to have happened.
+    #[test]
+    fn a_load_is_swapped_in_without_the_render_step_allocating() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::B, tone(440.0, 48_000, 4800, 1));
+        run(&mut rt, 2, 1);
+        shared.decks[1].playing.store(true, Ordering::Relaxed);
+        run(&mut rt, 2, 2);
+        put(&mut handoff, DeckId::B, tone(440.0, 48_000, 4800, 2));
+        let mut out = vec![0.0f32; PERIOD * 2];
+        let (_, violations) = crate::rt_guard::forbidden(|| {
+            process(&mut rt, &mut out, CLOCK);
+        });
+        assert_eq!(
+            violations, 0,
+            "the render step allocated or freed taking a load"
+        );
+        let returned = handoff.retired.pop().map(|b| b.id);
+        assert_eq!(returned, Ok(1), "the replaced buffer did not come back");
+        assert_eq!(shared.decks[1].loaded.load(Ordering::Relaxed), 2);
+        assert!(
+            !shared.decks[1].playing.load(Ordering::Relaxed),
+            "a new track arrives paused"
+        );
+    }
+
+    /// **A deck with its fader down is cued and not in the program** — the rule the recorder
+    /// rests on (§2), for a deck. On a four-output device with separate routing, outputs 1–2
+    /// are the program and 3–4 the cue. The instrument is the same deck with its fader up:
+    /// the program must carry it then, so a silent program is not a silent deck.
+    #[test]
+    fn a_deck_with_its_fader_down_is_cued_and_not_in_the_program() {
+        let level = |fader: f32| -> (f32, f32) {
+            let (mut rt, mut handoff, shared) = renderer(4);
+            shared
+                .routing
+                .store(Routing::Separate as u8, Ordering::Relaxed);
+            put(&mut handoff, DeckId::A, tone(440.0, 48_000, 48_000, 1));
+            run(&mut rt, 4, 1);
+            let a = &shared.decks[0];
+            a.fader.store(fader.to_bits(), Ordering::Relaxed);
+            a.pfl.store(true, Ordering::Relaxed);
+            a.playing.store(true, Ordering::Relaxed);
+            let out = run(&mut rt, 4, 8);
+            let peak = |c: usize| {
+                out.as_chunks::<4>().0[FADED_IN..]
+                    .iter()
+                    .map(|f| f[c].abs())
+                    .fold(0.0, f32::max)
+            };
+            (peak(0), peak(2))
+        };
+        let (program, cue) = level(1.0);
+        assert!(program > 0.45, "with the fader up the program is {program}");
+        let (program, cue_down) = level(0.0);
+        assert_eq!(
+            program, 0.0,
+            "a deck with its fader down reached the program"
+        );
+        assert!(
+            (cue_down - cue).abs() < 1e-6 && cue > 0.45,
+            "the cue is pre-fader: {cue_down} with it down, {cue} with it up"
+        );
+    }
+
+    /// **Two decks cued are both on the cue** — the cue bus is a sum, not the last channel
+    /// written to it. The same tone in phase on both decks must cue at twice the level of
+    /// one deck cued alone, measured the same way in the same harness.
+    #[test]
+    fn two_decks_cued_are_both_on_the_cue() {
+        let cue_peak = |both: bool| -> f32 {
+            let (mut rt, mut handoff, shared) = renderer(4);
+            shared
+                .routing
+                .store(Routing::Separate as u8, Ordering::Relaxed);
+            put(&mut handoff, DeckId::A, tone(440.0, 48_000, 48_000, 1));
+            put(&mut handoff, DeckId::B, tone(440.0, 48_000, 48_000, 2));
+            run(&mut rt, 4, 1);
+            for (i, d) in shared.decks.iter().enumerate() {
+                d.pfl.store(i == 0 || both, Ordering::Relaxed);
+                d.playing.store(true, Ordering::Relaxed);
+            }
+            let out = run(&mut rt, 4, 8);
+            out.as_chunks::<4>().0[FADED_IN..]
+                .iter()
+                .map(|f| f[2].abs())
+                .fold(0.0, f32::max)
+        };
+        let one = cue_peak(false);
+        assert!(one > 0.45, "one deck cued is at {one}");
+        let two = cue_peak(true);
+        assert!(
+            (two - 2.0 * one).abs() < 1e-3,
+            "two decks cued at {two}, one at {one}"
+        );
+    }
+
+    /// **A deck stops at its end**, paused with the playhead on the last frame, and the
+    /// render step goes quiet rather than reading past the buffer.
+    #[test]
+    fn a_deck_stops_at_its_end() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, tone(440.0, 48_000, 1000, 1));
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        a.playing.store(true, Ordering::Relaxed);
+        let heard = run(&mut rt, 2, 1);
+        assert!(heard.iter().any(|s| s.abs() > 0.1), "the deck never played");
+        run(&mut rt, 2, 4);
+        assert!(
+            !a.playing.load(Ordering::Relaxed),
+            "the deck ran on past its end"
+        );
+        assert_eq!(a.playhead(), 1000.0);
+        let after = run(&mut rt, 2, 2);
+        assert!(
+            after.iter().all(|s| *s == 0.0),
+            "a deck at its end still sounds"
+        );
+    }
+
+    /// The interpolator is the file on a whole frame.
+    #[test]
+    fn on_a_whole_frame_the_interpolator_is_the_file() {
+        let samples = [0.1, -0.1, 0.7, -0.7, -0.3, 0.3, 0.2, -0.2];
+        assert_eq!(hermite(&samples, 2.0), [-0.3, 0.3]);
+        assert_eq!(hermite(&samples, 9.0), [0.0, 0.0]);
+        let between = hermite(&samples, 1.5);
+        assert!(between[0] > -0.3 && between[0] < 0.7);
+    }
+}

@@ -287,6 +287,9 @@ pub struct Rt {
     /// **The recorder's tap on the program bus** — #412. `None` for a renderer built without
     /// one, which the tests that are not about recording are.
     tap: Option<super::record::Tap>,
+    /// **The decks** — #416. `None` for a renderer built without them, which every test not
+    /// about decks is.
+    decks: Option<super::deck::Decks>,
     /// The last flush the render step has serviced. Not an atomic: only this
     /// step reads or writes it.
     serviced: u64,
@@ -332,6 +335,7 @@ impl Rt {
             cue: vec![0.0; BUS_FRAMES * BUS],
             mixer: super::mix::Mixer::new(rate),
             tap: None,
+            decks: None,
             fade: Fade::new(rate),
             strip: super::strip::Strip::new(rate, BUS),
             shared,
@@ -343,6 +347,12 @@ impl Rt {
     /// With the recorder's tap on its program bus — #412.
     pub(super) fn tapped(mut self, tap: super::record::Tap) -> Rt {
         self.tap = Some(tap);
+        self
+    }
+
+    /// With the decks, their scratch and fades sized for this stream — #416.
+    pub(super) fn with_decks(mut self, decks: super::deck::Decks) -> Rt {
+        self.decks = Some(decks.sized(BUS_FRAMES, self.rate));
         self
     }
 
@@ -409,12 +419,27 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
     // Taken and put back, so `render` can borrow the rest of `rt`. Neither move allocates.
     let mut bus = std::mem::take(&mut rt.bus);
     let mut cue = std::mem::take(&mut rt.cue);
+    // **What the loader finished**, swapped onto the decks once per callback (#416).
+    if let Some(decks) = rt.decks.as_mut() {
+        decks.take_loads(&rt.shared.decks);
+    }
     let mut done = 0;
     while done < frames {
         let n = (frames - done).min(BUS_FRAMES);
         let (channel, cued) = (&mut bus[..n * BUS], &mut cue[..n * BUS]);
         render(rt, channel, clock.later(done, rt.rate));
-        let listening = rt.mixer.channel(channel, cued, want);
+        let mut listening = rt.mixer.channel(channel, cued, want);
+        // The decks summed in beside the player, each through its own fader and listen.
+        if let Some(decks) = rt.decks.as_mut() {
+            listening = decks.mix(
+                &rt.shared.decks,
+                &mut rt.mixer,
+                rt.rate,
+                channel,
+                cued,
+                listening,
+            );
+        }
         // **The program bus, after the faders and before the routing**: the cue is never in it.
         if recording && let Some(tap) = rt.tap.as_mut() {
             tap.take(channel, &rt.shared);
@@ -538,6 +563,7 @@ pub(super) fn build_stream(
     config: StreamConfig,
     consumer: rtrb::Consumer<f32>,
     tap: super::record::Tap,
+    decks: super::deck::Decks,
     shared: Arc<Shared>,
 ) -> Result<cpal::Stream, AudioError> {
     let err_shared = Arc::clone(&shared);
@@ -547,7 +573,8 @@ pub(super) fn build_stream(
         config.channels as usize,
         config.sample_rate,
     )
-    .tapped(tap);
+    .tapped(tap)
+    .with_decks(decks);
 
     let stream = device.build_output_stream(
         config,

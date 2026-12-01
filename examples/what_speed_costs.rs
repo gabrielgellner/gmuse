@@ -16,6 +16,10 @@
 //! `pfl` puts the player's channel on the cue bus with its fader at half (#412), which is the
 //! mixer's busiest path: a cue copy, a fader pass and the combined blend; `rec` records the
 //! program bus into the system's temporary directory, writer thread and all.
+//!
+//! `deck` plays the file on deck A at the speed instead of on the player (#416), and `decks`
+//! on both; `held` and `held2` load them and leave them paused. A deck decodes its whole
+//! track when it loads, which `time` counts, so a deck's playback costs `deck` less `held`.
 use std::time::{Duration, Instant};
 
 use gmuse::audio::{PlayerConfig, PlayerEvent, PlayerHandle, TrackSource, null};
@@ -32,6 +36,14 @@ fn main() {
     let engaged = mode.as_deref() == Some("eq");
     let cueing = mode.as_deref() == Some("pfl");
     let recording = mode.as_deref() == Some("rec");
+    // On the decks rather than the player: how many, and whether they play.
+    let (decks, deck_plays) = match mode.as_deref() {
+        Some("deck") => (1, true),
+        Some("decks") => (2, true),
+        Some("held") => (1, false),
+        Some("held2") => (2, false),
+        _ => (0, false),
+    };
 
     let player = PlayerHandle::headless(
         PlayerConfig {
@@ -53,12 +65,36 @@ fn main() {
         player.set_pfl(true);
         player.set_volume(0.9);
     }
-    player.load(TrackSource {
-        path: file.clone().into(),
-        gain: 1.0,
-        speed: None,
-    });
-    player.play();
+    use gmuse::audio::deck::DeckId;
+    for deck in &DeckId::ALL[..decks] {
+        player
+            .load_deck(*deck, file.clone().into(), false)
+            .expect("an idle deck");
+        player.set_deck_rate(*deck, speed);
+    }
+    let mut waiting = decks;
+    while waiting > 0 {
+        match player.events().recv_timeout(Duration::from_secs(30)) {
+            Ok(PlayerEvent::Deck {
+                news: gmuse::audio::deck::DeckNews::Loaded { .. },
+                ..
+            }) => waiting -= 1,
+            Ok(PlayerEvent::Deck { news, .. }) => panic!("{news:?}"),
+            Ok(_) => {}
+            Err(_) => panic!("a deck never loaded"),
+        }
+    }
+    for deck in &DeckId::ALL[..decks] {
+        player.deck_play(*deck, deck_plays);
+    }
+    if decks == 0 {
+        player.load(TrackSource {
+            path: file.clone().into(),
+            gain: 1.0,
+            speed: None,
+        });
+        player.play();
+    }
     if recording {
         player.record();
     }
@@ -82,9 +118,10 @@ fn main() {
         }
     }
     println!(
-        "{file}: {seconds}s at {speed}x, device {} Hz, position {:.1}s, {} underrun(s)",
+        "{file}: {seconds}s at {speed}x, device {} Hz, position {:.1}s, deck a at {:?}, {} underrun(s)",
         player.device_rate(),
         player.position().as_secs_f64(),
+        player.deck_position(DeckId::A),
         player.underruns()
     );
 }

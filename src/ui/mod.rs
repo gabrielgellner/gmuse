@@ -2280,6 +2280,23 @@ fn drain_player_events(ui: &mut Ui, ctx: &Context<'_>) {
                 ui.audit.line("record", &said);
                 ui.notify(said);
             }
+            // **A deck's loader** — #416. Said as a line; nothing on screen shows a deck yet.
+            crate::audio::PlayerEvent::Deck { deck, news } => {
+                let said = match news {
+                    crate::audio::deck::DeckNews::Loaded { path, .. } => {
+                        format!("deck {} loaded {}", deck.label(), path.display())
+                    }
+                    crate::audio::deck::DeckNews::Failed { path, why } => {
+                        format!(
+                            "deck {} could not load {}: {why}",
+                            deck.label(),
+                            path.display()
+                        )
+                    }
+                };
+                ui.audit.line("deck", &said);
+                ui.notify(said);
+            }
             crate::audio::PlayerEvent::DeviceChanged => {
                 ui.audit.line("device", "output rerouted by the OS");
                 ui.notify("audio output changed");

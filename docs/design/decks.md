@@ -157,6 +157,22 @@ smoothed ratio is the fallback if it is not.
 
 Every step is bounded, allocation-free and lock-free (I2). The buffers are read, never resized; a load swaps a pointer.
 
+### What step 5a built (#416)
+
+- **A deck is `audio/deck.rs`**: the whole file decoded at its own rate, stereo like the bus, read with a four-point
+  cubic Hermite at the playhead and advanced by `rate × source/device` per output frame. On a whole frame it is the
+  file, so a deck at rate 1 on a device at the file's rate is bit-exact. It does not band-limit; whether its treble is
+  good enough is still the listening test above.
+- **The rate moves within the pitch fader's ±16%**, and moving it moves only the step: no seek, no flush, no click.
+- **The loader thread decodes and frees; the callback only swaps.** A deck says it is loaded when the callback holds the
+  buffer, not when it was asked; a new track arrives paused at its start with its cue point cleared.
+- **Each deck is a mixer channel** with a fader and pre-fader listen, summed into the program and cue buses after the
+  player. A paused deck's gains go straight to where they are asked, so a fader pulled down before play is down from the
+  first frame and nothing of the start reaches a recording.
+- **Cue is D-14's**, as the player's: running returns to the cue point and pauses, stopped marks it.
+- A deck plays to its end and stops there. A second load into a playing deck is refused unless forced (§7).
+- **Not yet**: the verbs (`deck.load`, `:deck`, step 5b), the strip on a deck, a crossfader, a master gain, the grid.
+
 ## 7. Loading a deck
 
 `deck.load { deck, recording }` names a **recording** (I17); the librarian resolves which file on this device, as it

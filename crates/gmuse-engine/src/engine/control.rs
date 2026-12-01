@@ -667,6 +667,29 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                         ));
                     }
                 }
+                // **What a deck's loader did** — #416, on `engine` as the recorder's news is:
+                // a deck is not what the player is playing, so `playback` does not carry it.
+                PlayerEvent::Deck { deck, news } => {
+                    if let Some(engine) = engine.get().and_then(|weak| weak.upgrade()) {
+                        let said = match news {
+                            crate::audio::deck::DeckNews::Loaded { path, duration } => {
+                                serde_json::json!({
+                                    "deck": deck.label(),
+                                    "loaded": path,
+                                    "duration": duration.as_secs_f64(),
+                                })
+                            }
+                            crate::audio::deck::DeckNews::Failed { path, why } => {
+                                serde_json::json!({
+                                    "deck": deck.label(),
+                                    "failed": path,
+                                    "why": why,
+                                })
+                            }
+                        };
+                        engine.publish(&Event::new(Topic::Engine, said));
+                    }
+                }
                 PlayerEvent::DeviceGone { left, paused } => {
                     moved |= paused;
                     if let Some(engine) = engine.get().and_then(|weak| weak.upgrade()) {
