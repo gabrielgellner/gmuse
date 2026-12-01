@@ -138,7 +138,7 @@ published nor listed in `NOT_IN_ANY_BOOK` with a reason, so nothing goes unpubli
 0** — a book with a hole in it would otherwise publish itself.
 
 **Two books**, published at `/model/` and `/interaction/` with a landing page between them. The interaction book also
-publishes `docs/guides/` — the seven files the binary `include_str!`s as view 7, so the guide on the web and the guide
+publishes `docs/guides/` — the eight files the binary `include_str!`s as view 7, so the guide on the web and the guide
 at `7` cannot disagree.
 
 `NOT_IN_ANY_BOOK` lists what is in neither and why; the build fails if a document is neither published nor listed.

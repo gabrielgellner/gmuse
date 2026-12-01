@@ -11180,6 +11180,40 @@ mod tests {
         assert_eq!(noted.asked()[1..], ["deck a Play", "load"]);
     }
 
+    /// **`<leader>a` and `<leader>b` are the decks by name** — #439. Each key reaches the
+    /// deck its prefix names and does what it says: the instrument is the transport the
+    /// commands land on, and every one is told apart by deck and by verb.
+    #[test]
+    fn the_deck_keys_reach_the_deck_they_name() {
+        let store = fixture();
+        let noted = Noted::default();
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        let id = ui.selected_track(&ctx).expect("a selected track");
+        let files: &dyn Listing = ctx.library;
+        let locator = files.playable(id).expect("a held row").locator;
+
+        press(&mut ui, &ctx, "<leader> a l");
+        press(&mut ui, &ctx, "<leader> b L");
+        press(&mut ui, &ctx, "<leader> a x");
+        press(&mut ui, &ctx, "<leader> b c");
+        press(&mut ui, &ctx, "<leader> b h");
+        assert_eq!(
+            noted.asked(),
+            [
+                format!("load deck a {locator} force=false"),
+                format!("load deck b {locator} force=true"),
+                "deck a Toggle".to_string(),
+                "deck b Cue".to_string(),
+                "deck b Pfl(None)".to_string(),
+            ]
+        );
+    }
+
     #[test]
     fn now_playing_replaces_the_library_summary() {
         let store = fixture();
@@ -21302,7 +21336,7 @@ mod tests {
         press(&mut ui, &ctx, "<leader>");
         waited(&mut ui);
         // Tall enough for every key the leader leads to, so none is behind "… more".
-        let drawn = render(&ui, &ctx, 100, 30);
+        let drawn = render(&ui, &ctx, 100, 36);
         assert!(!drawn.contains("more   ^d ^u"), "{drawn}");
         // The keys are padded to one column, so a row reads `c      back…`; squeezed to
         // two spaces it reads the way the expectations below are written.
@@ -21318,6 +21352,9 @@ mod tests {
         // **And the views, by number** — #420. `view 3` is the command; what the
         // panel names is the view, so a person learns the position, not the syntax.
         assert!(out.contains("1  the library"), "{out}");
+        // **And each deck, by its name** (#439): a prefix with that deck's verbs under it.
+        assert!(out.contains("a  +5 more"), "{out}");
+        assert!(out.contains("b  +5 more"), "{out}");
         assert!(out.contains("3  playlists"), "{out}");
     }
 

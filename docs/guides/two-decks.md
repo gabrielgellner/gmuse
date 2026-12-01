@@ -1,0 +1,89 @@
+# Two decks
+
+Beside the player are two **decks**, `a` and `b`. A deck holds one whole track in memory, so it can play it faster or
+slower without a jump, and it plays alongside the player rather than instead of it: loading a deck never touches what
+the player is doing. Everything is in one mix, and the mix is what you hear and what a recording gets.
+
+## Loading a track
+
+Put the cursor on a track in the library, then:
+
+    <leader>a l      load it onto deck a
+    <leader>b l      load it onto deck b
+    <leader>a L      load it onto deck a even while deck a plays
+    <leader>b L      the same, for deck b
+
+`<leader>a` is deck a and `<leader>b` deck b; press either and wait, and the keys under it are listed. The track arrives
+**paused at its start**, and the status line says when it is there — a deck reads its whole track into memory first,
+which for a long FLAC is a moment.
+
+**A deck that is playing will not take a load.** A slip of the finger mid-mix cannot cut off what the room is hearing;
+the capital `L` is the one that does it anyway. The same from the line is `:deck a load` and `:deck a load force`.
+
+## Playing and cueing
+
+    <leader>a x      play or pause deck a
+    <leader>a c      deck a back to its cue, or set the cue
+    <leader>b x      play or pause deck b
+    <leader>b c      deck b back to its cue, or set the cue
+
+`x` and `c` are the same letters the player's transport uses. **Cue does one of two things, and the deck decides
+which:** playing, it goes back to the cue point and waits; paused, it makes where it is the new cue point. So a track
+loads with its cue at the top, `c` while it plays is "back to the start and wait", and moving it to where the first beat
+is and pressing `c` there marks that.
+
+`:deck a play`, `:deck a pause`, `:deck a toggle`, `:deck a cue` and `:deck a seek 1:30` are the line's spellings.
+
+## Hearing a deck before the room does
+
+    <leader>a h      deck a in the headphones, or out
+    <leader>b h      deck b in the headphones, or out
+
+This is **pre-listen**: the deck is sent to the cue as well as the mix, taken before its fader, so a deck with its fader
+all the way down is in your headphones and not in the room. Where the cue goes is the routing, `:set routing` — it
+offers three:
+
+- **combined**, the default: the cue over the same output as the mix, blended by `:set cue_mix=…` — 0 is the mix only,
+  100 the cue only. This is cueing on a laptop, and the room hears it too.
+- **split**: the mix in your left ear and the cue in your right, both in mono — headphones on one stereo output.
+- **separate**: the mix on outputs 1–2 and the cue on 3–4 of a four-output interface. On a device with fewer it plays as
+  combined until there are four.
+
+The routing and the cue mix are in view 5 with the other settings.
+
+## Matching speed
+
+`<leader>4` is the mixer: the player and both decks side by side, each with its controls and a meter, and the mix's
+meter down the right. `l` and `h` move between strips and `j` down one; on a deck's **speed**:
+
+    =        a tenth of a percent faster
+    -        a tenth of a percent slower
+    +        a percent faster
+    _        a percent slower
+    x        back to as recorded
+
+Speed is vinyl's, up to sixteen percent either way: pitch goes with it, as a turntable's does, and it changes smoothly
+from where it is rather than jumping. `:deck b speed +1.5` sets it outright. Matching two tracks' beats is by ear for
+now; keeping them in time by their beat grids is the next thing the decks are getting.
+
+## Fading over
+
+Each deck's **fader** is in its strip, with the same keys — `=` and `-` move it five percent — or `:deck a fader 80`.
+There is no crossfader yet: bring one deck's fader up as the other's comes down.
+
+## Recording the mix
+
+    :record
+    :record stop
+
+A recording is the mix and only the mix. The cue is never in it, and neither is a deck with its fader down — so a laptop
+can cue over its own speakers and still record clean. It is a 32-bit WAV in `~/Music/gmuse`, named for the moment it
+started.
+
+## From a shell
+
+    gmuse ctl deck.load '{"deck":"a","recording":"…"}'
+    gmuse ctl deck a play
+    gmuse ctl deck b fader 70
+
+Anything the line can say, `gmuse ctl` can, so a deck can be driven from a script or a controller as well as the keys.
