@@ -852,6 +852,8 @@ pub struct PlayerHandle {
     /// **The decks' loader** — #416. `None` once dropped, which is what ends it.
     deck_loads: Option<Sender<deck::LoadCmd>>,
     loader: Option<std::thread::JoinHandle<()>>,
+    /// **Each deck's overview** — #426, kept by the loader for anyone to ask.
+    overviews: deck::Overviews,
 }
 
 /// **A load refused**, because the deck is playing and the load was not forced — #416,
@@ -902,7 +904,13 @@ impl PlayerHandle {
 
         let (record, recorder) =
             Self::recorder(taken, Arc::clone(&shared), device_rate, evt_tx.clone());
-        let (deck_loads, loader) = Self::loader(handoff, Arc::clone(&shared), evt_tx.clone());
+        let overviews = deck::Overviews::default();
+        let (deck_loads, loader) = Self::loader(
+            handoff,
+            Arc::clone(&shared),
+            evt_tx.clone(),
+            Arc::clone(&overviews),
+        );
         let dec_shared = Arc::clone(&shared);
         let decoder = std::thread::Builder::new()
             .name("gmuse-decode".into())
@@ -932,6 +940,7 @@ impl PlayerHandle {
             recordings: cfg.recordings,
             deck_loads: Some(deck_loads),
             loader: Some(loader),
+            overviews,
         })
     }
 
@@ -974,7 +983,13 @@ impl PlayerHandle {
         let (cmd_tx, cmd_rx) = bounded::<PlayerCmd>(64);
         let (evt_tx, evt_rx) = bounded::<PlayerEvent>(64);
         let (record, recorder) = Self::recorder(taken, Arc::clone(&shared), RATE, evt_tx.clone());
-        let (deck_loads, loader) = Self::loader(handoff, Arc::clone(&shared), evt_tx.clone());
+        let overviews = deck::Overviews::default();
+        let (deck_loads, loader) = Self::loader(
+            handoff,
+            Arc::clone(&shared),
+            evt_tx.clone(),
+            Arc::clone(&overviews),
+        );
         let dec_shared = Arc::clone(&shared);
         let decoder = std::thread::Builder::new()
             .name("gmuse-decode".into())
@@ -1005,6 +1020,7 @@ impl PlayerHandle {
             recordings: cfg.recordings,
             deck_loads: Some(deck_loads),
             loader: Some(loader),
+            overviews,
         })
     }
 
@@ -1028,11 +1044,12 @@ impl PlayerHandle {
         handoff: deck::Handoff,
         shared: Arc<Shared>,
         events: Sender<PlayerEvent>,
+        overviews: deck::Overviews,
     ) -> (Sender<deck::LoadCmd>, std::thread::JoinHandle<()>) {
         let (tx, rx) = bounded::<deck::LoadCmd>(8);
         let loader = std::thread::Builder::new()
             .name("gmuse-deck-load".into())
-            .spawn(move || deck::run(rx, handoff, shared, events))
+            .spawn(move || deck::run(rx, handoff, shared, events, overviews))
             .expect("failed to spawn deck loader thread");
         (tx, loader)
     }
@@ -1431,6 +1448,11 @@ impl PlayerHandle {
         Routing::from_u8(self.shared.routing.load(Ordering::Relaxed))
     }
 
+    /// **The overview of what is on a deck** — #426, or `None` with nothing loaded yet.
+    pub fn deck_overview(&self, deck: deck::DeckId) -> Option<deck::Overview> {
+        self.overviews.lock().ok()?[deck.index()].clone()
+    }
+
     /// **Every meter since the last read, and a fresh window** — #426. One reader: the
     /// control thread in an engine, the view in a player that is its own.
     pub fn take_meters(&self) -> meter::Meters {
@@ -1748,8 +1770,25 @@ pub(crate) mod tests {
                 }
             }
         };
+        assert_eq!(
+            player.deck_overview(DeckId::B),
+            None,
+            "an overview of nothing"
+        );
         player.load_deck(DeckId::B, track.clone(), false).unwrap();
         assert_eq!(loaded(&player), Duration::from_secs(2));
+        // **And its overview is kept for asking** (#426): on deck b, and only deck b.
+        let glance = player.deck_overview(DeckId::B).expect("no overview kept");
+        assert_eq!(glance.len(), deck::OVERVIEW_BINS);
+        assert!(
+            glance.iter().any(|b| *b > 0),
+            "an overview of a tone is silent"
+        );
+        assert_eq!(
+            player.deck_overview(DeckId::A),
+            None,
+            "deck a has deck b's overview"
+        );
         assert!(
             player.deck_loaded(DeckId::B),
             "said loaded with nothing on the deck"

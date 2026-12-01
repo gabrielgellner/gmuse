@@ -2552,11 +2552,37 @@ fn a_deck_loads_a_recording_and_refuses_to_replace_one_playing() {
         panic!("deck b never said {key}");
     };
 
+    // **Nothing to glance at before a load** (#426): `null`, not an empty list.
+    let asked = |deck: &str| {
+        client
+            .call("deck.overview", Some(serde_json::json!({ "deck": deck })))
+            .expect("deck.overview")["overview"]
+            .clone()
+    };
+    assert_eq!(asked("b"), serde_json::Value::Null);
+
     load(false).expect("an idle deck takes a load");
     let loaded = news("loaded");
     assert!(
         loaded["duration"].as_f64().is_some_and(|d| d > 0.0),
         "{loaded}"
+    );
+    // **The overview comes with the news, and to whoever asks after** — the same one, so a
+    // view that attached late draws what one that was there all along draws.
+    let said = loaded["overview"]
+        .as_array()
+        .expect("no overview in the news")
+        .clone();
+    assert_eq!(said.len(), 512, "{loaded}");
+    assert!(
+        said.iter().any(|b| b.as_u64() > Some(0)),
+        "a tone with a silent overview"
+    );
+    assert_eq!(asked("b").as_array(), Some(&said));
+    assert_eq!(
+        asked("a"),
+        serde_json::Value::Null,
+        "deck a has deck b's overview"
     );
 
     client

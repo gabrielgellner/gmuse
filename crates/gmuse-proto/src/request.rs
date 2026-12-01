@@ -373,6 +373,15 @@ pub enum Request {
         recording: String,
         force: bool,
     },
+    /// **A deck's overview: the whole track at a glance** — #426.
+    ///
+    /// Said on the `engine` topic when the track lands, as `"overview"` beside `"loaded"`;
+    /// asked for here by a view that attached after. 512 peaks, 0 to 255, or `null` with
+    /// nothing on the deck. Not audio-rate data (I12): one small list a load.
+    DeckOverview {
+        /// `a` or `b`.
+        deck: String,
+    },
     /// **Play, pause and toggle, as three distinct verbs** — #225,
     /// `transport-keymap-spec.md` D-6 to D-8.
     ///
@@ -598,6 +607,7 @@ pub mod method {
     pub const TIME_NOW: &str = "time.now";
     pub const PLAYER_LOAD: &str = "player.load";
     pub const DECK_LOAD: &str = "deck.load";
+    pub const DECK_OVERVIEW: &str = "deck.overview";
     pub const PLAYER_TRANSPORT: &str = "player.transport";
     pub const PLAYER_SEEK: &str = "player.seek";
     pub const PLAYBACK_GET: &str = "playback.get";
@@ -649,6 +659,7 @@ pub mod method {
         TIME_NOW,
         PLAYER_LOAD,
         DECK_LOAD,
+        DECK_OVERVIEW,
         PLAYBACK_GET,
         QUERY_PARSE,
         QUERY_RUN,
@@ -765,6 +776,14 @@ impl Request {
                     view: p.view,
                     playlist: p.playlist,
                 })
+            }
+            method::DECK_OVERVIEW => {
+                #[derive(Deserialize)]
+                struct P {
+                    deck: String,
+                }
+                let p: P = typed(method, params)?;
+                Ok(Self::DeckOverview { deck: p.deck })
             }
             method::DECK_LOAD => {
                 #[derive(Deserialize)]
@@ -1159,6 +1178,7 @@ impl Request {
             Self::TimeNow => method::TIME_NOW,
             Self::PlayerLoad { .. } => method::PLAYER_LOAD,
             Self::DeckLoad { .. } => method::DECK_LOAD,
+            Self::DeckOverview { .. } => method::DECK_OVERVIEW,
             Self::PlayerTransport { .. } => method::PLAYER_TRANSPORT,
             Self::PlayerSeek { .. } => method::PLAYER_SEEK,
             Self::PlaybackGet { .. } => method::PLAYBACK_GET,
@@ -1228,7 +1248,7 @@ mod tests {
                 "{name} is advertised but not handled"
             );
         }
-        assert_eq!(method::ALL.len(), 41, "a new method needs adding to ALL");
+        assert_eq!(method::ALL.len(), 42, "a new method needs adding to ALL");
     }
 
     /// Asking for nothing asks for everything, so a client does not have to

@@ -4557,6 +4557,31 @@ fn run_engine(
                 // programme asks for the player (`library.open` on this device), and this is the
                 // one place that holds the library; the control thread gets a path it can hand
                 // to the loader and never derives one.
+                Call::DeckOverview { deck } => {
+                    let Some(deck) = gmuse::audio::deck::DeckId::parse(&deck) else {
+                        return Err(RpcError::invalid_params(
+                            "deck",
+                            format!("{deck:?} is not a deck; a or b"),
+                        ));
+                    };
+                    let (tx, rx) = crossbeam_channel::bounded(1);
+                    if !self
+                        .control
+                        .ask(gmuse::engine::control::Ask::DeckOverview { deck, reply: tx })
+                    {
+                        return Err(RpcError::new(code::INTERNAL, "the player is not running"));
+                    }
+                    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                        Ok(overview) => Ok(serde_json::json!({
+                            "deck": deck.label(),
+                            "overview": overview.as_deref(),
+                        })),
+                        Err(_) => Err(RpcError::new(
+                            code::INTERNAL,
+                            "the control thread did not answer",
+                        )),
+                    }
+                }
                 Call::DeckLoad {
                     deck,
                     recording,
