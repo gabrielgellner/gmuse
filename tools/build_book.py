@@ -264,6 +264,14 @@ INTERACTION = [
                 split=True,
             ),
             Doc(
+                file="ui-direction.md",
+                title="Where the interface is going",
+                standing="**Proposal, not built** (#419–#426). vimtracker's shared parts — one "
+                "picker, parameters described once, `<leader>` and a digit for views — under "
+                "gmuse's one command language.",
+                split=True,
+            ),
+            Doc(
                 file="info-panel.md",
                 title="The info panel",
                 standing="**Proposal, not built.** The surface that shows what the library says "

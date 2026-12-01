@@ -6916,3 +6916,11 @@ Read these for the audio plumbing. None of them implement cmus's library model �
     20 to 30 from another build): one deck loaded and paused 0.96%, playing 1.03–1.06%; two paused 1.76–1.80%, playing
     1.96–2.10%. About 0.1% of a core per playing deck. The rest is the one-time decode of the whole file, about 0.25 s
     of CPU per five minutes of FLAC, which a deck pays when it loads rather than as it plays.
+- **2026-12-01** **The interface takes vimtracker's parts (`ui-direction.md`, #419–#426).** One binding table with
+  descriptions, one picker whose pick is a `cmd::Command`, a parameter described once and edited by the same keys
+  everywhere, views as pages, and vimtracker's look. Nothing in §6 moves: a picker row and a field edit are commands, so
+  the one command language gains surfaces rather than a second path.
+  - **`<leader>1`–`9` select a view**, which answers #278 without paying its price: bare digits stay counts, and the
+    leader buys the stable positions #278 says are the real case for digits.
+  - **The `Page` split is a migration, not a rewrite.** New views are written as pages; existing ones leave `ui/mod.rs`
+    when someone is in there anyway.
