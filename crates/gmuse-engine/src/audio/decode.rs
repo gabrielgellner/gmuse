@@ -60,6 +60,11 @@ struct Track {
     decoder: Box<dyn symphonia::core::codecs::audio::AudioDecoder>,
     track_id: u32,
     source_rate: u32,
+    /// The file's channels. Mono is the only other layout the bus takes, and it is spread
+    /// onto both sides as each packet is decoded ([`to_bus`]).
+    source_channels: usize,
+    /// **The bus's channels, not the file's** — #412: everything past the decoder, the
+    /// resampler included, sees stereo.
     channels: usize,
     /// Linear gain for this track's samples — loudness normalisation. Applied
     /// as frames are produced, so it travels with the audio rather than being
@@ -103,7 +108,7 @@ pub(super) fn run(
     producer: &mut rtrb::Producer<f32>,
     shared: Arc<Shared>,
     device_rate: u32,
-    device_channels: usize,
+    bus_channels: usize,
     quality: Quality,
     mut route: super::route::Route,
 ) {
@@ -207,7 +212,7 @@ pub(super) fn run(
                         &source.path,
                         &codecs,
                         device_rate,
-                        device_channels,
+                        bus_channels,
                         quality,
                         source.gain,
                         at,
@@ -218,7 +223,7 @@ pub(super) fn run(
                                 path: source.path,
                                 duration,
                                 source_rate: t.source_rate,
-                                channels: t.channels,
+                                channels: t.source_channels,
                                 resampling: t.resampler.is_some(),
                                 gain: t.gain,
                             });
@@ -437,7 +442,7 @@ pub(super) fn run(
         if !outbox.is_empty() {
             let written = push(producer, &outbox, &cmds);
             outbox.drain(..written);
-            t.pushed_frames += (written / device_channels) as u64;
+            t.pushed_frames += (written / bus_channels) as u64;
             if !outbox.is_empty() && cmds.is_empty() {
                 // The ring is full: wait for the callback to drain some. This
                 // is the only place the decoder waits on backpressure.
@@ -456,7 +461,7 @@ pub(super) fn run(
                         &source.path,
                         &codecs,
                         device_rate,
-                        device_channels,
+                        bus_channels,
                         quality,
                         source.gain,
                         source.speed.unwrap_or(speed),
@@ -485,7 +490,7 @@ pub(super) fn run(
                                     // takes the outgoing track's gain.
                                     scale(&mut tail, t.gain);
                                     let written = push(producer, &tail, &cmds);
-                                    t.pushed_frames += (written / device_channels) as u64;
+                                    t.pushed_frames += (written / bus_channels) as u64;
                                     if written < tail.len() {
                                         outbox.extend_from_slice(&tail[written..]);
                                     }
@@ -502,7 +507,7 @@ pub(super) fn run(
                                     path: source.path,
                                     duration: track_duration(&nt),
                                     source_rate: nt.source_rate,
-                                    channels: nt.channels,
+                                    channels: nt.source_channels,
                                     resampling: nt.resampler.is_some(),
                                     gain: nt.gain,
                                 },
@@ -542,7 +547,7 @@ pub(super) fn run(
             {
                 scale(&mut tail, t.gain);
                 let written = push(producer, &tail, &cmds);
-                t.pushed_frames += (written / device_channels) as u64;
+                t.pushed_frames += (written / bus_channels) as u64;
                 if written < tail.len() {
                     outbox.extend_from_slice(&tail[written..]);
                 }
@@ -570,7 +575,7 @@ pub(super) fn run(
         match decode_chunk(t) {
             Ok(Some(frames)) => {
                 let written = push(producer, &frames, &cmds);
-                t.pushed_frames += (written / device_channels) as u64;
+                t.pushed_frames += (written / bus_channels) as u64;
                 if written < frames.len() {
                     // Interrupted by a command: keep the rest for next time.
                     outbox.extend_from_slice(&frames[written..]);
@@ -802,6 +807,7 @@ fn decode_chunk(t: &mut Track) -> Result<Option<Vec<f32>>, DecodeError> {
             Ok(buf) => {
                 raw.resize(buf.samples_interleaved(), 0.0);
                 buf.copy_to_slice_interleaved(&mut raw[..]);
+                raw = to_bus(raw, t.source_channels);
                 break;
             }
             // Skip corrupt packets rather than abandoning the track.
@@ -876,6 +882,7 @@ fn seek_to_frame(t: &mut Track, target: u64, device_rate: u32) -> Result<u64, De
                     // whole function exists to avoid.
                     let mut raw = vec![0.0f32; buf.samples_interleaved()];
                     buf.copy_to_slice_interleaved(&mut raw[..]);
+                    let raw = to_bus(raw, t.source_channels);
                     let keep = &raw[(to_discard as usize * t.channels)..];
                     match t.resampler.as_mut() {
                         Some(r) => r.process(keep, &mut t.pending)?,
@@ -896,7 +903,7 @@ fn open(
     path: &Path,
     codecs: &CodecRegistry,
     device_rate: u32,
-    device_channels: usize,
+    bus_channels: usize,
     quality: Quality,
     gain: f32,
     // **Opened at the speed the player is at** — #405, so a track that follows a sped-up
@@ -947,7 +954,7 @@ fn open(
     // to zero and resetting hands back an untrimmed first packet. Measured on
     // Opus, whose 312-frame pre-skip survives as decoder ramp-up — inaudible
     // under the transport fade, but not under a gapless join, which has none.
-    let (source_rate, channels, first) = loop {
+    let (source_rate, source_channels, first) = loop {
         match format.next_packet() {
             Ok(Some(p)) if p.track_id != track_id => continue,
             Ok(Some(p)) => match decoder.decode(&p) {
@@ -955,7 +962,8 @@ fn open(
                     let spec = buf.spec();
                     let mut raw = vec![0.0f32; buf.samples_interleaved()];
                     buf.copy_to_slice_interleaved(&mut raw[..]);
-                    break (spec.rate(), spec.channels().count(), raw);
+                    let channels = spec.channels().count();
+                    break (spec.rate(), channels, to_bus(raw, channels));
                 }
                 Err(SymError::DecodeError(_)) => continue,
                 Err(e) => return Err(DecodeError::Symphonia(e.to_string())),
@@ -965,12 +973,15 @@ fn open(
         }
     };
 
-    if channels != device_channels {
+    // Mono is spread onto the stereo bus; anything wider would need a downmix, which is a
+    // decision about where the centre and the surrounds go and has not been made.
+    if !(1..=bus_channels).contains(&source_channels) {
         return Err(DecodeError::Format(format!(
-            "{channels}-channel audio, device is {device_channels}-channel \
-             (channel mapping is not implemented yet)"
+            "{source_channels}-channel audio, the bus is {bus_channels}-channel \
+             (a downmix is not implemented)"
         )));
     }
+    let channels = bus_channels;
 
     let resampler = Resampler::for_track(source_rate, device_rate, channels, quality, speed)?;
 
@@ -979,6 +990,7 @@ fn open(
         decoder,
         track_id,
         source_rate,
+        source_channels,
         channels,
         gain,
         speed,
@@ -990,6 +1002,20 @@ fn open(
         head: first,
         pending: Vec::new(),
     })
+}
+
+/// **A packet in the bus's layout** — #412. The ring carries stereo whatever the file or
+/// the device is, so a mono file is put on both sides here, once, before the resampler,
+/// and nothing after the decoder knows a file had one channel.
+///
+/// Both sides at the file's level, not 3 dB down: a mono record played through two speakers
+/// is the record, and a pan law belongs to a pan knob, which nothing has.
+fn to_bus(raw: Vec<f32>, from: usize) -> Vec<f32> {
+    if from == 1 {
+        raw.iter().flat_map(|&s| [s, s]).collect()
+    } else {
+        raw
+    }
 }
 
 fn track_duration(t: &Track) -> Option<Duration> {
@@ -1161,6 +1187,80 @@ mod tests {
         }
         out.truncate(n * channels);
         out
+    }
+
+    /// **A mono file plays on both sides** — #412. It used to be refused outright, because
+    /// the ring was the device's width. Expected values come from the generator, not the
+    /// decoder; the instrument is the stereo file of the same seed, decoded the same way,
+    /// coming out as the file it is, so a decoder that handed back nothing passes neither.
+    #[test]
+    fn a_mono_file_is_spread_onto_both_sides_of_the_bus() {
+        let dir = std::env::temp_dir().join("gmuse-mono-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let codecs = codec_registry();
+        const FRAMES: u32 = 20_000;
+
+        let stereo_path = dir.join("stereo.wav");
+        write_seeded_wav(&stereo_path, FRAMES, 2, 44_100, 7);
+        let mut stereo = open(
+            &stereo_path,
+            &codecs,
+            44_100,
+            2,
+            Quality::Balanced,
+            1.0,
+            1.0,
+        )
+        .unwrap();
+        let heard = take_frames(&mut stereo, FRAMES as usize, 2);
+        assert_eq!(
+            heard,
+            expected_pcm(FRAMES, 2, 7),
+            "the instrument: a stereo file is itself"
+        );
+
+        let mono_path = dir.join("mono.wav");
+        write_seeded_wav(&mono_path, FRAMES, 1, 44_100, 7);
+        let mut mono = open(&mono_path, &codecs, 44_100, 2, Quality::Balanced, 1.0, 1.0)
+            .expect("a mono file opens on the stereo bus");
+        let heard = take_frames(&mut mono, FRAMES as usize, 2);
+        let want: Vec<f32> = expected_pcm(FRAMES, 1, 7)
+            .iter()
+            .flat_map(|&s| [s, s])
+            .collect();
+        assert_eq!(heard.len(), want.len(), "a mono file came out short");
+        assert_eq!(heard, want, "a mono file is not the same on both sides");
+
+        // A seek into a mono file lands on the frame, in bus frames.
+        seek_to_frame(&mut mono, 12_345, 44_100).unwrap();
+        let after = take_frames(&mut mono, 100, 2);
+        assert_eq!(
+            after,
+            want[12_345 * 2..12_445 * 2],
+            "a seek in a mono file is off"
+        );
+    }
+
+    /// Wider than the bus is still refused, by name, rather than played wrong.
+    #[test]
+    fn a_file_wider_than_the_bus_is_refused() {
+        let dir = std::env::temp_dir().join("gmuse-wide-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("six.wav");
+        write_seeded_wav(&path, 4_000, 6, 44_100, 1);
+        let refused = open(
+            &path,
+            &codec_registry(),
+            44_100,
+            2,
+            Quality::Balanced,
+            1.0,
+            1.0,
+        );
+        assert!(
+            matches!(&refused, Err(DecodeError::Format(m)) if m.contains("6-channel")),
+            "a six-channel file was not refused by name"
+        );
     }
 
     /// The M2 acceptance criterion: after seeking to frame N, the very next
