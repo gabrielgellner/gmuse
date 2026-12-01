@@ -367,6 +367,22 @@ pub const DEFAULTS: &[&str] = &[
     "bind settings x reset",
     "bind settings K choose",
     "bind settings enter type",
+    // **The decks by name: `<leader>a` and `<leader>b`** — #439. The prefix is the deck, so
+    // which-key under it lists that deck's verbs, and `<leader>d` — which reads as delete to
+    // anyone who knows vim — is not spent on it. Load is behind the prefix as
+    // transport-keymap-spec D-19 asks, and is still refused onto a deck that plays: `L` is the
+    // one that replaces it. `x` and `c` are the transport row's own letters; `h` is the
+    // headphones. The focused deck of the spec's §2 is not this, and can sit on top of it.
+    "bind common \"<leader> a l\" deck a load",
+    "bind common \"<leader> a L\" deck a load force",
+    "bind common \"<leader> a x\" deck a toggle",
+    "bind common \"<leader> a c\" deck a cue",
+    "bind common \"<leader> a h\" deck a pfl",
+    "bind common \"<leader> b l\" deck b load",
+    "bind common \"<leader> b L\" deck b load force",
+    "bind common \"<leader> b x\" deck b toggle",
+    "bind common \"<leader> b c\" deck b cue",
+    "bind common \"<leader> b h\" deck b pfl",
     // **View 4's fields take view 5's keys** — #424, one set for every field. `h` and `l`
     // cross the strips, which are panes side by side.
     "bind mixer = step +",

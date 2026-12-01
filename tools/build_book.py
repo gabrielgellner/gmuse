@@ -203,6 +203,13 @@ INTERACTION = [
                 source="guides",
             ),
             Doc(
+                file="two-decks.md",
+                title="Two decks",
+                standing="**A guide.** Loading, cueing, matching speed and fading over with the "
+                "two decks beside the player, and recording the mix.",
+                source="guides",
+            ),
+            Doc(
                 file="format-strings.md",
                 title="Writing the lines",
                 standing="**A guide.** The format language, which the config, the `:` line and "

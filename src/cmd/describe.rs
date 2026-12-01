@@ -101,7 +101,24 @@ pub fn describe(cmd: &Command) -> String {
         Command::Pfl(Some(false)) => "pre-listen off".into(),
         Command::Record(true) => "record".into(),
         Command::Record(false) => "stop recording".into(),
-        Command::Deck(..) => format!("deck {}", args()),
+        // **Said as what it does to that deck** — #439, so which-key under `<leader>a` reads
+        // as deck a's verbs rather than as the line that runs them.
+        Command::Deck(deck, verb) => {
+            use super::DeckVerb;
+            let d = deck.label();
+            match verb {
+                DeckVerb::Load { force: false } => format!("load the selection onto deck {d}"),
+                DeckVerb::Load { force: true } => {
+                    format!("load onto deck {d}, even while it plays")
+                }
+                DeckVerb::Play => format!("play deck {d}"),
+                DeckVerb::Pause => format!("pause deck {d}"),
+                DeckVerb::Toggle => format!("play or pause deck {d}"),
+                DeckVerb::Cue => format!("deck {d} back to its cue, or set it"),
+                DeckVerb::Pfl(None) => format!("deck {d} in the headphones, or out"),
+                _ => format!("deck {}", args()),
+            }
+        }
         Command::Vol(_) => format!("volume {}", args()),
         Command::Add { target, .. } => match target {
             AddTarget::Library => "add to the library",
