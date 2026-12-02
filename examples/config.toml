@@ -27,7 +27,7 @@ continue = true
 smart_artist_sort = true    # sort "The Beatles" under B
 album_headers = true        # divide track lists by album
 relative_numbers = false    # vim-style distance gutter
-aaa_mode = "all"            # all | artist | album
+scope = "all"               # all | artist | album (or outer | inner)
 resample_quality = "balanced" # fast | balanced | high
 which_key_delay = 300       # ms before a prefix shows what can follow it; 0 is instant
 
