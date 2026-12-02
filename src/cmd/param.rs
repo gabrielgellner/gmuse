@@ -190,7 +190,7 @@ impl Knob {
                             "how the program and the cue reach the outputs",
                         ),
                         K::CueMix => (
-                            number(0.0, 100.0, 5.0, 25.0, "%"),
+                            number(0.0, 100.0, 1.0, 10.0, "%"),
                             Some(Reading::Number(50.0)),
                             "how much of the cue is in the headphones",
                         ),
@@ -199,7 +199,7 @@ impl Knob {
                 }
                 Knob::Volume => (
                     "volume".into(),
-                    number(0.0, 110.0, 5.0, 20.0, "%"),
+                    number(0.0, 110.0, 1.0, 10.0, "%"),
                     Some(Reading::Number(100.0)),
                     "the player's fader",
                 ),
@@ -223,7 +223,7 @@ impl Knob {
                 ),
                 Knob::Filter => (
                     "filter".into(),
-                    number(-100.0, 100.0, 5.0, 25.0, "%"),
+                    number(-100.0, 100.0, 1.0, 10.0, "%"),
                     Some(Reading::Number(0.0)),
                     "low-pass below zero, high-pass above",
                 ),
@@ -253,7 +253,7 @@ impl Knob {
                         ),
                         DeckKnob::Filter => (
                             "filter",
-                            number(-100.0, 100.0, 5.0, 25.0, "%"),
+                            number(-100.0, 100.0, 1.0, 10.0, "%"),
                             Some(Reading::Number(0.0)),
                             "low-pass below zero, high-pass above",
                         ),
@@ -265,7 +265,7 @@ impl Knob {
                         ),
                         DeckKnob::Fader => (
                             "fader",
-                            number(0.0, 100.0, 5.0, 20.0, "%"),
+                            number(0.0, 100.0, 1.0, 10.0, "%"),
                             Some(Reading::Number(100.0)),
                             "the deck's fader; the top is unity",
                         ),
@@ -459,12 +459,12 @@ pub mod taper {
     pub const BOOST_DB: f64 = 6.0;
     pub const CUT_DB: f64 = 26.0;
 
-    /// The knob: a twentieth of its travel a nudge, a quarter a jump, either way.
+    /// The knob: a hundredth of each half a nudge, a tenth a jump, either way (#462).
     pub const KIND: Kind = Kind::Number(Range {
         min: -100.0,
         max: 100.0,
-        nudge: 5.0,
-        jump: 25.0,
+        nudge: 1.0,
+        jump: 10.0,
         unit: "",
     });
 
@@ -567,7 +567,8 @@ mod tests {
         );
     }
 
-    /// **A nudge is a twentieth of the travel either way**, said in dB as the line takes it,
+    /// **A nudge is a hundredth of either half, a jump a tenth** (#462), said in dB as the line
+    /// takes it — up, 6 × 0.01; down, 26 × 0.01² and 26 × 0.1² —
     /// and the last one left is the kill — #458. The commands are compared with the line's
     /// own parse of what they should be, not built here.
     #[test]
@@ -576,14 +577,18 @@ mod tests {
         let line = |text: &str| parse::command(text).unwrap();
         assert_eq!(
             low.step(&Reading::Number(0.0), true, false, 1),
-            Some(line("deck a eq low 0.3"))
+            Some(line("deck a eq low 0.06"))
         );
         assert_eq!(
             low.step(&Reading::Number(0.0), false, false, 1),
-            Some(line("deck a eq low -0.065"))
+            Some(line("deck a eq low -0.003"))
         );
         assert_eq!(
-            low.step(&Reading::Number(-95.0), false, false, 1),
+            low.step(&Reading::Number(0.0), false, true, 1),
+            Some(line("deck a eq low -0.26"))
+        );
+        assert_eq!(
+            low.step(&Reading::Number(-99.0), false, false, 1),
             Some(line("deck a eq low kill"))
         );
         assert_eq!(low.reset(), Some(line("deck a eq low 0")));
@@ -688,7 +693,7 @@ mod tests {
             Knob::Setting(SettingKey::CueMix).step(&Reading::Number(50.0), false, false, 1),
             Some(Command::Set {
                 key: SettingKey::CueMix,
-                value: SettingValue::Percent(45),
+                value: SettingValue::Percent(49),
             })
         );
         // A deck's fader is the deck's, absolute, and never read as a step.
@@ -696,7 +701,7 @@ mod tests {
             Knob::Deck(DeckId::B, DeckKnob::Fader).step(&Reading::Number(100.0), false, false, 1),
             Some(Command::Deck(
                 DeckId::B,
-                DeckVerb::Fader(VolSpec::Absolute(0.95))
+                DeckVerb::Fader(VolSpec::Absolute(0.99))
             ))
         );
     }

@@ -275,6 +275,7 @@ impl Control {
                         restarted: None,
                         withdrawn: None,
                         tempo: None,
+                        paused_decks: Vec::new(),
                     };
 
                     loop {
@@ -462,6 +463,9 @@ struct Held {
     /// **The tempo every track is brought to**, in BPM, or `None` for the pitch fader —
     /// #407. Held here because the speed is decided per cue, in `source_of`.
     tempo: Option<f64>,
+    /// **The decks the transport paused in DJ mode** (#462), so play resumes those and only
+    /// those: a deck that was stopped before stays stopped.
+    paused_decks: Vec<crate::audio::deck::DeckId>,
 }
 
 /// Why the loop gave up the stream.
@@ -546,6 +550,21 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 }
                 false
             }
+            // **The player's transport, while mixing** (#462): the player is not what is
+            // playing, so play and pause are the mix's and the rest are refused, said.
+            Ok(Ask::Do(instruction))
+                if player.mode() == crate::audio::Mode::Dj && is_the_players(instruction) =>
+            {
+                if let Err(why) = mixing_transport(player, held, instruction)
+                    && let Some(engine) = engine.get().and_then(|weak| weak.upgrade())
+                {
+                    engine.publish(&Event::new(
+                        Topic::Engine,
+                        serde_json::json!({ "mode": "dj", "refused": why }),
+                    ));
+                }
+                false
+            }
             Ok(Ask::Do(instruction)) => {
                 // Somebody is driving, so a resume still waiting for its track is over.
                 held.resuming = None;
@@ -556,6 +575,15 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
             // doing nothing. It is loaded on the tick its answer arrives, so the `playback`
             // event follows the sound rather than the request — which is what §7.8 says an
             // event is for.
+            Ok(Ask::Load { .. }) if player.mode() == crate::audio::Mode::Dj => {
+                if let Some(engine) = engine.get().and_then(|weak| weak.upgrade()) {
+                    engine.publish(&Event::new(
+                        Topic::Engine,
+                        serde_json::json!({ "mode": "dj", "refused": IN_DJ_MODE }),
+                    ));
+                }
+                false
+            }
             Ok(Ask::Load {
                 recording,
                 within,
@@ -1076,6 +1104,68 @@ fn enter(player: &PlayerHandle, held: &Held, to: crate::audio::Mode) -> Result<(
     }
 }
 
+/// What the player's transport says while mixing.
+const IN_DJ_MODE: &str =
+    "mixing: the decks are <leader>a and <leader>b — :listen to go back to the player";
+
+/// **Whether an instruction is the player's transport** — #462.
+fn is_the_players(instruction: Instruction) -> bool {
+    matches!(
+        instruction,
+        Instruction::Toggle
+            | Instruction::Play
+            | Instruction::Pause
+            | Instruction::Cue
+            | Instruction::CuePreview
+            | Instruction::Seek(_)
+            | Instruction::Next
+            | Instruction::Prev
+    )
+}
+
+/// **The player's transport, while mixing** — #462, `decks.md` §1: the media keys and
+/// `<leader>x` pause what is sounding and bring back what they paused, so a key on the
+/// keyboard silences what you hear. The rest of the player's transport has nothing to act
+/// on, and says so rather than moving a player nobody is listening to.
+fn mixing_transport(
+    player: &PlayerHandle,
+    held: &mut Held,
+    instruction: Instruction,
+) -> Result<(), String> {
+    use crate::audio::deck::DeckId;
+    let playing: Vec<DeckId> = DeckId::ALL
+        .into_iter()
+        .filter(|d| player.deck_playing(*d) || player.deck_armed(*d))
+        .collect();
+    let pause = |held: &mut Held| {
+        for d in &playing {
+            player.deck_play(*d, false);
+        }
+        held.paused_decks = playing.clone();
+    };
+    let resume = |held: &mut Held| {
+        if held.paused_decks.is_empty() {
+            return Err("nothing to resume: <leader>a x plays deck a".to_string());
+        }
+        for d in std::mem::take(&mut held.paused_decks) {
+            player.deck_play(d, true);
+        }
+        Ok(())
+    };
+    match instruction {
+        Instruction::Toggle if !playing.is_empty() => {
+            pause(held);
+            Ok(())
+        }
+        Instruction::Toggle | Instruction::Play => resume(held),
+        Instruction::Pause => {
+            pause(held);
+            Ok(())
+        }
+        _ => Err(IN_DJ_MODE.to_string()),
+    }
+}
+
 /// **A track onto a deck** — #416. **Loading while listening starts a mix** (#453): what the
 /// player has goes to the other deck, without a gap, and the load to the one named, so the
 /// two never collide.
@@ -1541,6 +1631,7 @@ mod tests {
             restarted: None,
             withdrawn: None,
             tempo: None,
+            paused_decks: Vec::new(),
         };
 
         let first = a_cue(1);
@@ -1591,6 +1682,7 @@ mod tests {
             restarted: None,
             withdrawn: None,
             tempo: None,
+            paused_decks: Vec::new(),
         };
         held.loaded(a_cue(1));
         held.spliced(a_cue(2));
@@ -1670,6 +1762,7 @@ mod tests {
             restarted: None,
             withdrawn: None,
             tempo: None,
+            paused_decks: Vec::new(),
         };
         held.loaded(a_cue(7));
 
@@ -1726,6 +1819,7 @@ mod tests {
             restarted: None,
             withdrawn: None,
             tempo: None,
+            paused_decks: Vec::new(),
         };
         let stale = Duration::from_secs(90);
         assert_eq!(
@@ -1770,6 +1864,7 @@ mod tests {
             restarted: None,
             withdrawn: None,
             tempo: None,
+            paused_decks: Vec::new(),
         };
         assert!(
             held.splice_next().is_none(),
@@ -1860,6 +1955,7 @@ mod tests {
             restarted: None,
             withdrawn: None,
             tempo: None,
+            paused_decks: Vec::new(),
         };
         // Nothing on the player: only the mode.
         assert_eq!(enter(&player, &held, Mode::Dj), Ok(()));
@@ -1960,6 +2056,38 @@ mod tests {
             !player.deck_playing(DeckId::A),
             "the load onto a is playing"
         );
+
+        // **Mixing, the player's transport is the mix's** (#462): play/pause pauses what was
+        // sounding — deck b, and not deck a, which was stopped — and brings back only that;
+        // the rest of the player's transport is refused rather than moving a silent player.
+        assert!(is_the_players(Instruction::Toggle));
+        assert_eq!(
+            mixing_transport(&player, &mut held, Instruction::Toggle),
+            Ok(())
+        );
+        assert!(
+            !player.deck_playing(DeckId::B),
+            "the toggle left deck b playing"
+        );
+        assert_eq!(
+            player.state(),
+            State::Paused,
+            "the toggle reached the player"
+        );
+        assert_eq!(
+            mixing_transport(&player, &mut held, Instruction::Toggle),
+            Ok(())
+        );
+        assert!(
+            player.deck_playing(DeckId::B),
+            "the toggle did not bring deck b back"
+        );
+        assert!(
+            !player.deck_playing(DeckId::A),
+            "the toggle started a deck that was stopped"
+        );
+        assert!(mixing_transport(&player, &mut held, Instruction::Next).is_err());
+        assert!(!is_the_players(Instruction::Enter(Mode::Listen)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

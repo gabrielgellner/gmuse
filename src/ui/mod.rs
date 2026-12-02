@@ -4031,7 +4031,18 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 player.seek(crate::audio::SeekTo::Absolute(row.length.mul_f64(want)));
             }
         }
+        // **One key for play** (#462): with nothing on the player and not mixing, it plays what
+        // the cursor is on, which `<leader>p` used to; otherwise it is the toggle. Mixing, it
+        // goes to the engine, which pauses and resumes the decks.
         Command::Pause => {
+            let idle = ui.playback.current.is_none()
+                && ui.live == crate::audio::Mode::Listen
+                && ctx
+                    .player
+                    .is_none_or(|p| p.state() == crate::audio::State::Stopped);
+            if idle {
+                return execute(ui, ctx, Command::Play);
+            }
             if let Some(p) = ctx.player {
                 p.toggle();
             }
@@ -15417,8 +15428,8 @@ mod tests {
         let asked = noted.asked();
         assert_eq!(
             asked[before..],
-            ["deck b Fader(Absolute(0.35))".to_string()],
-            "`=` on deck b's fader at 30% is not 35%"
+            ["deck b Fader(Absolute(0.31))".to_string()],
+            "`=` on deck b's fader at 30% is not 31%"
         );
         // **`dd` takes it to nothing** (#460): a fader, to silence — not `x`'s unity.
         let before = noted.asked().len();
@@ -15458,7 +15469,7 @@ mod tests {
              b Style::new().yellow().bg(Color::Reset)\n"
         );
         // Transport mode's badge, in the mode's colour; the notice has not moved.
-        press(&mut ui, &ctx, "i");
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
         assert_eq!(
             pin(&ui, &ctx, 60, 10, 8..9, 11),
             " TRANSPORT\n\
@@ -17528,7 +17539,7 @@ mod tests {
         assert!(!ui.quit, "a single keystroke ended the session");
 
         // And in transport, whose keymap is closed and where `q` also was.
-        press(&mut ui, &ctx, "i");
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
         press(&mut ui, &ctx, "q");
         assert!(!ui.quit, "transport still quits on a keystroke");
         press(&mut ui, &ctx, "escape");
@@ -22277,7 +22288,7 @@ mod tests {
 
     /// `i` in, `escape` out, and the status line says which.    /// `i` in, `escape` out, and the status line says which.    /// `i` in, `escape` out, and the status line says which.
     #[test]
-    fn i_enters_transport_mode_and_escape_leaves() {
+    fn transport_mode_is_entered_by_name_and_escape_leaves() {
         let store = fixture();
         let ctx = ctx_of(&store);
         let mut ui = ui_of(&store, true);
@@ -22286,7 +22297,7 @@ mod tests {
         assert_eq!(ui.mode, crate::cmd::Mode::Normal);
         assert!(!render(&ui, &ctx, 100, 24).contains("TRANSPORT"));
 
-        press(&mut ui, &ctx, "i");
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
         assert_eq!(ui.mode, crate::cmd::Mode::Transport);
         assert!(
             render(&ui, &ctx, 100, 24).contains("-- TRANSPORT --"),
@@ -22327,7 +22338,7 @@ mod tests {
             "the status line:\n{after}"
         );
 
-        press(&mut ui, &ctx, "i");
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
         let panel = render(&ui, &ctx, 84, 20);
         let top = panel
             .lines()
@@ -22358,7 +22369,7 @@ mod tests {
             "the panel is up while browsing:\n{browsing}"
         );
 
-        press(&mut ui, &ctx, "i");
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
         let out = render(&ui, &ctx, 84, 20);
         assert!(
             out.contains("╔ -- TRANSPORT --"),
@@ -22393,7 +22404,7 @@ mod tests {
         let ctx = ctx_of(&store);
         let mut ui = ui_of(&store, true);
         ui.playback.current = ui.library.sorted().first().copied();
-        press(&mut ui, &ctx, "i");
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
         assert!(render(&ui, &ctx, 84, 20).contains("-- TRANSPORT -- "));
 
         press(&mut ui, &ctx, ":");
@@ -22413,7 +22424,7 @@ mod tests {
         let ctx = ctx_of(&store);
         let mut ui = ui_of(&store, true);
         ui.set_view(View::Tree);
-        press(&mut ui, &ctx, "i");
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
 
         for (w, h) in [(84u16, 8u16), (40, 20)] {
             let out = render(&ui, &ctx, w, h);
@@ -22454,7 +22465,7 @@ mod tests {
         let store = fixture();
         let ctx = ctx_of(&store);
         let mut ui = ui_of(&store, true);
-        press(&mut ui, &ctx, "i");
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
         ui.notify("something happened");
 
         let out = render(&ui, &ctx, 100, 24);
@@ -22475,7 +22486,7 @@ mod tests {
         press(&mut ui, &ctx, "j");
         assert_eq!(ui.sorted, 1, "j should navigate in normal mode");
 
-        press(&mut ui, &ctx, "i");
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
         press(&mut ui, &ctx, "j");
         assert_eq!(ui.sorted, 1, "j navigated in transport mode");
         press(&mut ui, &ctx, "g");
@@ -22906,7 +22917,7 @@ mod tests {
 
         press(&mut ui, &ctx, "<leader> -");
         press(&mut ui, &ctx, "<leader> +");
-        press(&mut ui, &ctx, "i");
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
         // **The instrument**: `i` really entered the mode, or the two presses below
         // would be resolved in the view's keymap and prove nothing about the mode's.
         assert_eq!(
@@ -23090,10 +23101,22 @@ mod tests {
         let ctx = ctx_of(&store);
         let mut ui = ui_of(&store, true);
 
-        press(&mut ui, &ctx, "<leader> p");
+        // **One key for play** (#462): with nothing loaded, `<leader>x` plays the cursor's row.
+        assert!(
+            ui.playback.current.is_none(),
+            "something was loaded already"
+        );
+        press(&mut ui, &ctx, "<leader> x");
         assert!(
             ui.playback.current.is_some(),
-            "<leader>p did not start anything"
+            "<leader>x with nothing loaded did not start anything"
+        );
+        // And `i` is no longer the way into transport mode: it types into a field.
+        press(&mut ui, &ctx, "i");
+        assert_eq!(
+            ui.mode,
+            crate::cmd::Mode::Normal,
+            "`i` entered transport mode"
         );
     }
 
@@ -23139,7 +23162,7 @@ mod tests {
         let store = fixture();
         let ctx = ctx_of(&store);
         let mut ui = ui_of(&store, true);
-        press(&mut ui, &ctx, "i");
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
         press(&mut ui, &ctx, "?");
 
         assert!(
@@ -23161,7 +23184,7 @@ mod tests {
         let store = fixture();
         let ctx = ctx_of(&store);
         let mut ui = ui_of(&store, true);
-        press(&mut ui, &ctx, "i");
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
 
         // No player in tests, so this asserts the command resolves and runs
         // rather than where the audio went — the seek itself is the player's.

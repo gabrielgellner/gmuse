@@ -237,8 +237,9 @@ pub const DEFAULTS: &[&str] = &[
     // on the *cursor*, which is the `a`/`e`/`E` family's job, and it is the only
     // key that starts an album or an artist — `Enter` on those opens them, and
     // only reaches for sound on a track, where there is nothing left to open.
-    // It lived on `<leader> x` until the row claimed that letter.
-    "bind common \"<leader> p\" play",
+    // It lived on `<leader> x` until the row claimed that letter, then on `<leader> p`; since
+    // #462 it is `<leader> x` again when nothing is loaded, so play is one key, and `x` and
+    // `enter` play the cursor's row.
     // **Preview is its own key, not a longer press of cue** — #228.
     //
     // Cue already means two things and the state picks between them; asking a
@@ -263,7 +264,8 @@ pub const DEFAULTS: &[&str] = &[
     // `i` enters, `escape` leaves — vim's arrangement, not inverted. Normal
     // is navigation because the common *interaction* is looking for something
     // to play, even though playback running is the common *state*.
-    "bind common i mode transport",
+    // `i` no longer enters it (#462): it types into a field, as vimtracker's does, and the
+    // mode is `:mode transport`.
     "bind transport escape mode normal",
     // The letters are the same alphabet as `<leader>x` and friends, bare. One
     // alphabet learned once; only the prefix changes with the mode.

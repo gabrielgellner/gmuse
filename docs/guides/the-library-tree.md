@@ -136,11 +136,11 @@ whatever depth you are at.
 `Enter` and `l` **confirm**. On an artist or album that means open or close; on a track there is nothing left to open,
 so it plays.
 
-`<leader>p` plays whatever is under the cursor from anywhere, including from inside a closed album, where it starts at
-the top.
+`<leader>x` with nothing loaded plays whatever is under the cursor, including a closed album, where it starts at the
+top; once something is playing it is play/pause, and `:play` plays the cursor's row from anywhere.
 
-So `Enter` acts on structure until structure runs out, and `<leader>p` always means sound. The leader is there because
-in this view your hands are looking for something, not driving the transport — reaching past it is the point.
+So `Enter` acts on structure until structure runs out, and `:play` always means sound. The leader is there because in
+this view your hands are looking for something, not driving the transport — reaching past it is the point.
 
 ## What the cursor covers
 
@@ -154,8 +154,8 @@ All three act on everything _under_ the row, not just the row:
     on an album    its tracks, in order
     on an artist   everything by them
 
-So gathering an album is one keypress on the album row — you do not have to open it first. `<leader>p` reaches the same
-way, which is why playing an album is one key on its row too.
+So gathering an album is one keypress on the album row — you do not have to open it first. `:play` reaches the same way,
+and so does `<leader>x` with nothing loaded.
 
 `e` appends and `E` goes to the front, the way `y` and `Y` differ. Appending is the ordinary case, and it is what cmus
 does: a queue is a list you are working through. But the queue is saved and restored, so it accumulates — append to a
