@@ -73,6 +73,7 @@ absent              = { fg = "overlay1" }
 # The mode badge, reversed: the colour goes behind and base comes to the front.
 badge_normal        = { fg = "blue", mods = ["reversed", "bold"] }
 badge_transport     = { fg = "mauve", mods = ["reversed", "bold"] }
+badge_dj            = { fg = "teal", mods = ["reversed", "bold"] }
 # A meter's colours, exact here so the bar blends from one to the next as it rises.
 meter_low           = { fg = "green" }
 meter_mid           = { fg = "yellow" }

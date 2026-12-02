@@ -99,6 +99,10 @@ pub fn describe(cmd: &Command) -> String {
         Command::Pfl(None) => "pre-listen on or off".into(),
         Command::Pfl(Some(true)) => "pre-listen on".into(),
         Command::Pfl(Some(false)) => "pre-listen off".into(),
+        Command::Enter(crate::audio::Mode::Dj) => {
+            "into DJ mode, taking what plays onto deck a".into()
+        }
+        Command::Enter(crate::audio::Mode::Listen) => "back to listening".into(),
         Command::Record(true) => "record".into(),
         Command::Record(false) => "stop recording".into(),
         // **Said as what it does to that deck** — #439, so which-key under `<leader>a` reads

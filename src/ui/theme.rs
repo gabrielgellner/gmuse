@@ -62,6 +62,8 @@ pub enum Role {
     /// The badge in transport mode — `Mode`'s colour, so the badge and the floating panel
     /// say the same thing.
     BadgeTransport,
+    /// **DJ mode's badge** — #453, beside the key mode's, so mixing is never a surprise.
+    BadgeDj,
     /// **A level meter's colours, from quiet to over** — #426: below −18 dB, −6 dB, full
     /// scale, and above it. A theme giving them as exact colours gets a blend between them.
     MeterLow,
@@ -109,6 +111,7 @@ impl Role {
             Role::Absent => "absent",
             Role::BadgeNormal => "badge_normal",
             Role::BadgeTransport => "badge_transport",
+            Role::BadgeDj => "badge_dj",
             Role::MeterLow => "meter_low",
             Role::MeterMid => "meter_mid",
             Role::MeterHigh => "meter_high",
@@ -150,6 +153,7 @@ impl Role {
         Role::Absent,
         Role::BadgeNormal,
         Role::BadgeTransport,
+        Role::BadgeDj,
         Role::MeterLow,
         Role::MeterMid,
         Role::MeterHigh,
@@ -349,6 +353,9 @@ impl Default for Theme {
                     .add_modifier(Modifier::REVERSED | Modifier::BOLD),
                 Role::BadgeTransport => Style::default()
                     .fg(Color::Magenta)
+                    .add_modifier(Modifier::REVERSED | Modifier::BOLD),
+                Role::BadgeDj => Style::default()
+                    .fg(Color::Cyan)
                     .add_modifier(Modifier::REVERSED | Modifier::BOLD),
                 // vimtracker's meter: green, yellow, peach, red — `LightRed` is the ANSI
                 // sixteen's nearest to peach, and a themed terminal decides what it is.

@@ -4,6 +4,22 @@ Beside the player are two **decks**, `a` and `b`. A deck holds one whole track i
 slower without a jump, and it plays alongside the player rather than instead of it: loading a deck never touches what
 the player is doing. Everything is in one mix, and the mix is what you hear and what a recording gets.
 
+## Listening, and mixing
+
+gmuse is mostly a player, and the decks are for when you want to mix. So there are two **modes**: **listen**, the player
+and its queue, which is how it starts; and **DJ**, the two decks. The status line says `DJ` while you are mixing, and in
+listen mode nothing about decks is on screen.
+
+    :dj          into DJ mode
+    :listen      back to listening
+
+**Going into DJ mode takes what is playing with it.** The track moves onto deck a at the same moment — same place, same
+speed, same level and EQ — and the player stops underneath it, with no gap you can hear. So a mix starts from whatever
+you were listening to. Back to listening is refused while a deck plays, for now: pause the decks first. Handing the
+playing deck back to the player and its queue is the next thing the modes get (#456).
+
+The mixer (`<leader>4`) follows the mode: the player's strip when listening, the two decks' when mixing.
+
 ## Loading a track
 
 Put the cursor on a track in the library, then:
@@ -12,6 +28,10 @@ Put the cursor on a track in the library, then:
     <leader>b l      load it onto deck b
     <leader>a L      load it onto deck a even while deck a plays
     <leader>b L      the same, for deck b
+
+**Loading a deck while listening starts a mix**: you go into DJ mode, the track you were listening to moves onto the
+_other_ deck without a gap, and the one you picked lands on the deck you named. So `<leader>b l` on a track is "mix from
+what is playing into this".
 
 `<leader>a` is deck a and `<leader>b` deck b; press either and wait, and the keys under it are listed. The track arrives
 **paused at its start**, and the status line says when it is there — a deck reads its whole track into memory first,

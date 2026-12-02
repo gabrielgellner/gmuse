@@ -58,6 +58,8 @@ pub struct Cue {
     pub album_peak: Option<f32>,
     /// The track's tempo, for a tempo target (#407).
     pub tempo: Option<f64>,
+    /// Where this copy's beats fall (#442), for a handover to a deck (#453).
+    pub grid: Option<gmuse_ids::encoding::Grid>,
 }
 
 /// How short the window may get before it is worth asking for more.
