@@ -26,20 +26,16 @@ use crate::audio::Mode;
 pub(super) enum Strip {
     Player,
     Deck(DeckId),
-    Master,
 }
 
 impl Strip {
     /// **The strips a mode makes live** — #453: listening is the player; mixing is the two
-    /// decks. The outputs are shared by both, last.
+    /// decks. The outputs — routing, cue mix, the recorder — are the settings' (#465): they
+    /// are set once, not played.
     fn of(mode: Mode) -> &'static [Strip] {
         match mode {
-            Mode::Listen => &[Strip::Player, Strip::Master],
-            Mode::Dj => &[
-                Strip::Deck(DeckId::A),
-                Strip::Deck(DeckId::B),
-                Strip::Master,
-            ],
+            Mode::Listen => &[Strip::Player],
+            Mode::Dj => &[Strip::Deck(DeckId::A), Strip::Deck(DeckId::B)],
         }
     }
 
@@ -47,7 +43,6 @@ impl Strip {
         match self {
             Strip::Player => "player".into(),
             Strip::Deck(d) => format!("deck {}", d.label()),
-            Strip::Master => "out".into(),
         }
     }
 
@@ -76,10 +71,6 @@ impl Strip {
                 Knob::Deck(d, DeckKnob::Speed),
                 Knob::Deck(d, DeckKnob::Pfl),
                 Knob::Deck(d, DeckKnob::Sync),
-            ],
-            Strip::Master => vec![
-                Knob::Setting(crate::cmd::SettingKey::Routing),
-                Knob::Setting(crate::cmd::SettingKey::CueMix),
             ],
         }
     }
@@ -200,15 +191,10 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
     if let Some(main) = main {
         super::meter::draw_main(frame, main, theme, board);
     }
-    let [strips, master] =
-        Layout::vertical([Constraint::Min(8), Constraint::Length(4)]).areas(area);
+    let strips = area;
     // **One column a live strip** (#453): the player alone, or the two decks.
     let mode = ui.live;
-    let live: Vec<Strip> = Strip::of(mode)
-        .iter()
-        .copied()
-        .filter(|s| *s != Strip::Master)
-        .collect();
+    let live: Vec<Strip> = Strip::of(mode).to_vec();
     let columns =
         Layout::horizontal(vec![Constraint::Ratio(1, live.len() as u32); live.len()]).split(strips);
     let selected = ui.mixer_sel;
@@ -221,7 +207,6 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
         .iter()
         .enumerate()
         .map(|(i, s)| (columns[i], *s))
-        .chain([(master, Strip::Master)])
         .collect();
     for (place, strip) in placed {
         // **What is on it, and where** — read-only, above the fields.
@@ -252,23 +237,43 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                     deck.at.zip(deck.length),
                 ))
             }
-            Strip::Master => None,
         };
-        // **A strip's own meter, down its right edge** — #426.
+        // **A strip's meter and its fader, down its inner edge** — #426, #465. Deck b's is
+        // on its left, so the two decks' meters meet in the middle, as a DJ mixer's do.
         let motion = match strip {
             Strip::Player => Some(&board.player),
             Strip::Deck(d) => Some(&board.decks[d.index()]),
-            Strip::Master => None,
         };
+        let mirrored = strip == Strip::Deck(DeckId::B);
+        // **The fader beside it, on the meter's scale** (#465), as vimtracker draws one:
+        // where the channel's level is set, against what it is doing.
+        let (fader_position, fader_knob) = match strip {
+            Strip::Player => (ctx.player.map_or(1.0, |p| p.volume()), Knob::Volume),
+            Strip::Deck(d) => (
+                mixing.decks[d.index()].fader,
+                Knob::Deck(d, DeckKnob::Fader),
+            ),
+        };
+        let fader = super::meter::Fader {
+            db: 20.0 * crate::audio::gain_for(fader_position).max(1e-9).log10(),
+            here: all
+                .get(selected)
+                .is_some_and(|(s, k)| *s == strip && *k == fader_knob),
+        };
+        let wide = super::meter::STRIP_WIDTH + super::meter::FADER_WIDTH;
         let (fields_width, meter_place) = match motion {
             Some(_) if place.width > 30 && place.height > 2 => {
                 let inside = Rect {
-                    x: place.x + place.width - 1 - super::meter::STRIP_WIDTH,
+                    x: if mirrored {
+                        place.x + 1
+                    } else {
+                        place.x + place.width - 1 - wide
+                    },
                     y: place.y + 1,
-                    width: super::meter::STRIP_WIDTH,
+                    width: wide,
                     height: place.height - 2,
                 };
-                (place.width - super::meter::STRIP_WIDTH, Some(inside))
+                (place.width - wide, Some(inside))
             }
             _ => (place.width, None),
         };
@@ -301,16 +306,6 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                 lines.extend(waveform_lines(ui, ctx, theme, d, &mixing, fields_width));
             }
             lines.push(Line::from(""));
-        }
-        if strip == Strip::Master {
-            lines.push(Line::from(vec![
-                Span::styled(format!("  {:<8}", "record"), text),
-                if mixing.recording {
-                    Span::styled("● recording the program", playing)
-                } else {
-                    Span::styled("off", dim)
-                },
-            ]));
         }
 
         let bar_width = meter_width;
@@ -353,22 +348,27 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
             lines.push(Line::from(spans));
         }
 
-        let title = match strip {
-            Strip::Master => format!(
-                "{} · {} output{}",
-                strip.title(),
-                mixing.outputs,
-                if mixing.outputs == 1 { "" } else { "s" }
-            ),
-            _ => strip.title(),
-        };
+        let title = strip.title();
         let mine = all.get(selected).is_some_and(|(s, _)| *s == strip);
-        frame.render_widget(
-            Paragraph::new(lines).block(pane_block(theme, &title, focused && mine)),
-            place,
-        );
+        let block = pane_block(theme, &title, focused && mine);
+        let inner = block.inner(place);
+        frame.render_widget(block, place);
+        // The fields beside the meter: to its right on a mirrored strip, to its left otherwise.
+        let content = match meter_place {
+            Some(at) if mirrored => Rect {
+                x: inner.x + at.width,
+                width: inner.width.saturating_sub(at.width),
+                ..inner
+            },
+            Some(at) => Rect {
+                width: inner.width.saturating_sub(at.width),
+                ..inner
+            },
+            None => inner,
+        };
+        frame.render_widget(Paragraph::new(lines), content);
         if let (Some(motion), Some(at)) = (motion, meter_place) {
-            super::meter::draw_strip(frame, at, theme, motion);
+            super::meter::draw_strip(frame, at, theme, motion, fader, mirrored);
         }
     }
 }
@@ -539,8 +539,8 @@ mod tests {
     }
 
     /// **`h` and `l` keep the row and stop at the ends**, over the strips the mode makes live
-    /// (#453): the player and the outputs when listening, the two decks and the outputs
-    /// when mixing.
+    /// (#453): the player alone when listening, the two decks when mixing — the outputs are
+    /// the settings' now (#465).
     #[test]
     fn h_and_l_keep_the_row_and_stop_at_the_ends() {
         for mode in [Mode::Listen, Mode::Dj] {
@@ -551,29 +551,26 @@ mod tests {
                     .unwrap_or_else(|| panic!("{strip:?} is not live in {mode:?}"))
                     + row
             };
-            let first = Strip::of(mode)[0];
+            let strips = Strip::of(mode);
+            let (first, last) = (strips[0], strips[strips.len() - 1]);
             assert_eq!(
                 across(mode, at(first, 1), false),
                 at(first, 1),
                 "past the left"
             );
             assert_eq!(
-                across(mode, at(Strip::Master, 0), true),
-                at(Strip::Master, 0),
+                across(mode, at(last, 1), true),
+                at(last, 1),
                 "past the right"
             );
-            // The outputs have two rows, so a deeper row lands on their last.
-            let last_live = Strip::of(mode)[Strip::of(mode).len() - 2];
-            assert_eq!(across(mode, at(last_live, 5), true), at(Strip::Master, 1));
         }
-        // Deck to deck, the same row — sync, the ninth.
+        // Deck to deck, the same row — sync, the ninth — and back.
         let all = fields(Mode::Dj);
         let at =
             |strip: Strip, row: usize| all.iter().position(|(s, _)| *s == strip).unwrap() + row;
-        assert_eq!(
-            across(Mode::Dj, at(Strip::Deck(DeckId::A), 8), true),
-            at(Strip::Deck(DeckId::B), 8)
-        );
+        let (a, b) = (Strip::Deck(DeckId::A), Strip::Deck(DeckId::B));
+        assert_eq!(across(Mode::Dj, at(a, 8), true), at(b, 8));
+        assert_eq!(across(Mode::Dj, at(b, 3), false), at(a, 3));
         // **And each mode is only its own**: no deck while listening, no player while mixing.
         assert!(
             !fields(Mode::Listen)

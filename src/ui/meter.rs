@@ -324,8 +324,51 @@ pub fn draw_main(frame: &mut Frame, area: Rect, theme: &Theme, board: &Meterboar
 /// How wide a strip's meter is: L and R, a cell each, with a gap.
 pub const STRIP_WIDTH: u16 = 4;
 
-/// **A strip's meter**: its left and right, the full height of `area`.
-pub fn draw_strip(frame: &mut Frame, area: Rect, theme: &Theme, motion: &Motion) {
+/// How wide its fader is: a cell, and a gap from the meter.
+pub const FADER_WIDTH: u16 = 2;
+
+/// **A channel's fader, as drawn beside its meter** — #465: where it is, in dB on the meter's
+/// own scale, so the level set and the level heard are read against one ruler; and whether
+/// it is the field under the cursor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fader {
+    pub db: f32,
+    pub here: bool,
+}
+
+/// **The fader's cell on one row**, counting up from the bottom: filled in eighths to its
+/// height, over a track the height of the meter, as vimtracker draws one.
+pub fn fader_cell(theme: &Theme, row: usize, rows: usize, fader: Fader) -> Span<'static> {
+    let filled = if fader.db <= FLOOR_DB {
+        0
+    } else {
+        (height_of(fader.db) * (rows * 8) as f32).round() as usize
+    };
+    let here = filled.saturating_sub(row * 8).min(8);
+    let role = if fader.here {
+        Role::SelectionFocused
+    } else {
+        Role::Fader
+    };
+    let track = theme.get(Role::FaderTrack);
+    let style = theme.get(role);
+    let style = match track.bg {
+        Some(bg) => style.bg(bg),
+        None => style,
+    };
+    Span::styled(EIGHTHS[here].to_string(), style)
+}
+
+/// **A strip's meter and its fader**: left and right, the full height of `area`, and the
+/// fader beside them — outside them, so a mirrored strip's meter is still the inner edge.
+pub fn draw_strip(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    motion: &Motion,
+    fader: Fader,
+    mirrored: bool,
+) {
     let rows = usize::from(area.height);
     if rows == 0 {
         return;
@@ -333,12 +376,24 @@ pub fn draw_strip(frame: &mut Frame, area: Rect, theme: &Theme, motion: &Motion)
     let lines: Vec<Line> = (0..rows)
         .rev()
         .map(|row| {
-            Line::from(vec![
-                Span::raw(" "),
+            let meter = [
                 level_cell(theme, row, rows, &motion.sides[0], 1),
                 Span::raw(" "),
                 level_cell(theme, row, rows, &motion.sides[1], 1),
-            ])
+            ];
+            let fader = fader_cell(theme, row, rows, fader);
+            let spans: Vec<Span> = if mirrored {
+                meter
+                    .into_iter()
+                    .chain([Span::raw(" "), fader, Span::raw(" ")])
+                    .collect()
+            } else {
+                [Span::raw(" "), fader, Span::raw(" ")]
+                    .into_iter()
+                    .chain(meter)
+                    .collect()
+            };
+            Line::from(spans)
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
@@ -355,6 +410,49 @@ mod tests {
             peak: [peak; 2],
             rms: [rms; 2],
         }
+    }
+
+    /// **A fader fills its track in eighths to its height on the meter's scale** — #465. At
+    /// 0 dB that is 0.873 of ten rows, 69.84 eighths, so 70: eight full rows, six eighths on
+    /// the ninth, nothing on the tenth. Down at the floor it is empty.
+    #[test]
+    fn a_fader_fills_to_its_height_on_the_meters_scale() {
+        let theme = Theme::default();
+        let cells = |db: f32| -> String {
+            (0..10)
+                .map(|row| {
+                    fader_cell(&theme, row, 10, Fader { db, here: false })
+                        .content
+                        .to_string()
+                })
+                .collect()
+        };
+        assert_eq!(
+            cells(0.0),
+            format!("{}{}{}", "█".repeat(8), EIGHTHS[6], " ")
+        );
+        assert_eq!(cells(FLOOR_DB), " ".repeat(10));
+        // Under the cursor it is the selection's colour, so the field is seen on the widget.
+        let theme = Theme::default();
+        let here = fader_cell(
+            &theme,
+            0,
+            10,
+            Fader {
+                db: 0.0,
+                here: true,
+            },
+        );
+        let not = fader_cell(
+            &theme,
+            0,
+            10,
+            Fader {
+                db: 0.0,
+                here: false,
+            },
+        );
+        assert_ne!(here.style.fg, not.style.fg);
     }
 
     #[test]

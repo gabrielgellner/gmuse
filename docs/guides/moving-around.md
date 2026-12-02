@@ -330,13 +330,16 @@ from ending a session — the one action here with nothing behind it to undo. `:
 
 ## The mixer
 
-View 4 shows the player and both decks side by side, with what is shared by all of them — the routing, the cue mix, the
-recorder — beneath. Each strip says whether it is playing and where, and lists its controls with a bar for every number:
-the fader, the speed, the tempo target, the three bands and the filter on the player, and on a deck its fader, its speed
-and its pre-listen. A bar that leans from a mark in the middle is a knob with zero in it — speed, a band, the filter —
-so `+2%` and `-2%` lean opposite ways.
+View 4 shows what is live: the player while listening, the two decks while mixing. The routing and the cue mix are set
+once rather than played, so they are in the settings (view 5), and a recording in progress says `[● rec]` in the status
+line. Each strip says whether it is playing and where, and lists its controls with a bar for every number: the fader,
+the speed, the tempo target, the three bands and the filter on the player, and on a deck its fader, its speed and its
+pre-listen. A bar that leans from a mark in the middle is a knob with zero in it — speed, a band, the filter — so `+2%`
+and `-2%` lean opposite ways.
 
-Each strip has a **meter** down its right edge, left and right, and the program has a taller one down the right of the
+Each strip has a **meter** down its inner edge, left and right, with its **fader** beside it on the same scale, as
+vimtracker draws one: where the level is set, read against what it is doing, and lit when the fader is the field under
+the cursor. The two decks mirror, so their meters meet in the middle. The program has a taller one down the right of the
 view, with the cue beside it as `C`. The solid part of a bar is how loud the sound seems — its average over the last
 third of a second — and the dimmer part above it is the peak, which falls back slowly; a `▔` marks the highest peak for
 a moment after it. A bar is green where it is quiet, yellow toward full scale and red at it, and the number at the top

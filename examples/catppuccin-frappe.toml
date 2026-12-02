@@ -80,3 +80,6 @@ meter_mid           = { fg = "yellow" }
 meter_high          = { fg = "peach" }
 meter_over          = { fg = "red" }
 waveform            = { fg = "blue" }
+# A channel's fader beside its meter, as vimtracker's: overlay on mantle.
+fader               = { fg = "overlay0" }
+fader_track         = { bg = "mantle" }
