@@ -361,11 +361,17 @@ stands out. The keys edit the setting under the cursor:
     x        back to the default
     dd       to nothing — its middle, or its lowest
     K        pick from its values — or, for a number, type one
-    enter    type a value, the line opened on what it is now
+    i        type a value into the field, where it is
+    enter    the same
 
 **Cmd with `hjkl` does what `=` `-` `+` `_` do**, as in vimtracker — `D-l` is Cmd-l: `D-l` and `D-h` a small step right
 and left, `D-k` and `D-j` a large one up and down, so the hand that moves the cursor can turn a value without leaving
 the home row. It needs a terminal that reports Cmd, which kitty and Ghostty do.
+
+**`i` types into the field itself**, as vimtracker's Insert does: the digits appear where the value was, with a `_`
+after them, `enter` sets it and `escape` leaves it as it was; `backspace` takes the last digit back, and any other key
+is ignored until you finish, so a stray letter is not a binding half-way through a number. A band is typed in dB, as
+`:eq` takes it. On a switch or a list there is nothing to type, and `i` picks instead.
 
 **`dd` takes a value to nothing**, and `x` back to its default — the two differ. Nothing is the middle of a value with
 zero in it (an EQ band, the trim, the filter, a speed), and the lowest of anything else: a fader down to silence, a

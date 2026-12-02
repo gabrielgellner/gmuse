@@ -371,6 +371,8 @@ pub const DEFAULTS: &[&str] = &[
     "bind settings \"d d\" nothing",
     "bind settings K choose",
     "bind settings enter type",
+    // **`i` types into the field, as vimtracker's Insert does** (#466).
+    "bind settings i type",
     // **The decks by name: `<leader>a` and `<leader>b`** — #439. The prefix is the deck, so
     // which-key under it lists that deck's verbs, and `<leader>d` — which reads as delete to
     // anyone who knows vim — is not spent on it. Load is behind the prefix as
@@ -403,6 +405,7 @@ pub const DEFAULTS: &[&str] = &[
     "bind mixer \"d d\" nothing",
     "bind mixer K choose",
     "bind mixer enter type",
+    "bind mixer i type",
     "bind mixer h pane-left",
     "bind mixer l pane-right",
 ];
