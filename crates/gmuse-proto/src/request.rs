@@ -381,6 +381,9 @@ pub enum Request {
     DeckOverview {
         /// `a` or `b`.
         deck: String,
+        /// **The detail instead** (#468): a peak each fiftieth of a second of the track,
+        /// for a view that scrolls it past a playhead. Asked once a load.
+        detail: bool,
     },
     /// **Play, pause and toggle, as three distinct verbs** — #225,
     /// `transport-keymap-spec.md` D-6 to D-8.
@@ -781,9 +784,14 @@ impl Request {
                 #[derive(Deserialize)]
                 struct P {
                     deck: String,
+                    #[serde(default)]
+                    detail: bool,
                 }
                 let p: P = typed(method, params)?;
-                Ok(Self::DeckOverview { deck: p.deck })
+                Ok(Self::DeckOverview {
+                    deck: p.deck,
+                    detail: p.detail,
+                })
             }
             method::DECK_LOAD => {
                 #[derive(Deserialize)]

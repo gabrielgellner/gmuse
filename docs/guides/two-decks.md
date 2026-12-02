@@ -135,6 +135,14 @@ pitch fader at half, as is or double. Some rules it keeps:
 Sync is also a field in each deck's strip in the mixer, and `:deck b sync`, `:deck b sync on` and `:deck b sync off` on
 the line.
 
+## Seeing two decks in time
+
+While mixing, the top of the mixer is **in time**: both decks' waveforms close up, scrolling past a fixed line in the
+middle — the `╋` — with each one's beats ticked from its grid, `│` for a beat and `┃` for a bar. Deck a is above the
+middle and deck b below it, so their two tick rows meet. Both are drawn in the room's time, not each track's, so a deck
+playing faster is drawn tighter, and **two decks in time have their ticks one above the other**: a slip is a gap between
+them that can be seen before it is heard. Three seconds either side of now; a track with no grid has no ticks.
+
 ## Moving through a track, and hot cues
 
 A deck's first field in the mixer is its **position** — the waveform's own row. On it, the keys that turn a value move

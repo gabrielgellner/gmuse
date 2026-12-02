@@ -1796,7 +1796,17 @@ impl PlayerHandle {
 
     /// **The overview of what is on a deck** — #426, or `None` with nothing loaded yet.
     pub fn deck_overview(&self, deck: deck::DeckId) -> Option<deck::Overview> {
-        self.overviews.lock().ok()?[deck.index()].clone()
+        self.overviews.lock().ok()?[deck.index()]
+            .as_ref()
+            .map(|(whole, _)| Arc::clone(whole))
+    }
+
+    /// **The detail of what is on a deck** — #468: a peak each fiftieth of a second, for the
+    /// view that scrolls it past a playhead.
+    pub fn deck_detail(&self, deck: deck::DeckId) -> Option<deck::Overview> {
+        self.overviews.lock().ok()?[deck.index()]
+            .as_ref()
+            .map(|(_, detail)| Arc::clone(detail))
     }
 
     /// **Every meter since the last read, and a fresh window** — #426. One reader: the
@@ -2169,6 +2179,14 @@ pub(crate) mod tests {
             player.deck_grid(DeckId::A),
             None,
             "deck a has deck b's grid"
+        );
+        // **And its detail** (#468): a peak each fiftieth of a second of its two seconds.
+        let detail = player.deck_detail(DeckId::B).expect("no detail kept");
+        assert_eq!(detail.len(), 2 * deck::DETAIL_PER_SECOND);
+        assert_eq!(
+            player.deck_detail(DeckId::A),
+            None,
+            "deck a has deck b's detail"
         );
         // **And its overview is kept for asking** (#426): on deck b, and only deck b.
         let glance = player.deck_overview(DeckId::B).expect("no overview kept");

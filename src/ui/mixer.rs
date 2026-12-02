@@ -194,7 +194,17 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
     if let Some(main) = main {
         super::meter::draw_main(frame, main, theme, board);
     }
-    let strips = area;
+    // **Mixing, the decks in time across the top** (#468), where there is room for it and
+    // for the strips beneath.
+    let strips = if ui.live == Mode::Dj && area.height >= super::align::HEIGHT + 16 {
+        let [top, rest] =
+            Layout::vertical([Constraint::Length(super::align::HEIGHT), Constraint::Min(1)])
+                .areas(area);
+        super::align::draw(frame, top, theme, ctx, &mixing);
+        rest
+    } else {
+        area
+    };
     // **One column a live strip** (#453): the player alone, or the two decks.
     let mode = ui.live;
     let live: Vec<Strip> = Strip::of(mode).to_vec();
@@ -281,7 +291,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
             _ => (place.width, None),
         };
         let inner = usize::from(fields_width.saturating_sub(2));
-        let meter_width = inner.saturating_sub(2 + 8 + 9 + 4).min(16);
+        let meter_width = inner.saturating_sub(2 + 9 + 9 + 4).min(16);
         if let Some((glyph, clock, loaded)) = head {
             lines.push(Line::from(vec![
                 Span::styled(
@@ -361,7 +371,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                 (None, _) => ("—".into(), ""),
             };
             let mut spans = vec![
-                Span::styled(format!("  {:<8}", label(*knob)), row),
+                Span::styled(format!("  {:<9}", label(*knob)), row),
                 Span::styled(
                     format!("{:<9}", format!("{value}{unit}")),
                     if here || !at_default { row } else { dim },

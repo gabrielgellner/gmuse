@@ -1,0 +1,224 @@
+//! **Decks in time, side by side** — #468: both decks' waveforms zoomed in, scrolling past a
+//! fixed playhead in the middle, with each one's beats and bars ticked from its grid, as
+//! Traktor draws them. Two decks in time show their ticks one above the other; a slip is a
+//! gap between them that can be seen before it is heard.
+//!
+//! **One time scale for both**, in seconds of the room's clock rather than of either track:
+//! a deck playing at +2% moves 1.02 s of its track a second, so its waveform is drawn that
+//! much tighter, and a beat on one deck and the same beat on the other sit in one column
+//! when they will be heard together.
+//!
+//! Text, from the detail overview the engine cuts at fifty peaks a second (#468): two rows of
+//! eighth blocks a deck, its ticks between them and the other deck's.
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+use crate::audio::deck::{DETAIL_PER_SECOND, DeckId, Grid};
+use crate::audio::mixing::Mixing;
+
+use super::{Context, pane_block, theme};
+
+/// How much of the room's time the view shows either side of the playhead, in seconds.
+pub const SPAN_SECONDS: f64 = 3.0;
+
+/// How tall the view is, its border included: two decks of two rows and a tick row each.
+pub const HEIGHT: u16 = 8;
+
+const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+/// **The track time a column stands for** — the start of it, in seconds — on a deck at
+/// `at` seconds playing at `rate`, `offset` columns from the playhead at `per_column` seconds
+/// of the room a column.
+fn time_at(at: f64, rate: f64, offset: i64, per_column: f64) -> f64 {
+    at + offset as f64 * per_column * rate
+}
+
+/// **A deck's peak over one column**, 0 to 255: the loudest detail bin the column covers.
+pub fn column_peak(detail: &[u8], from: f64, to: f64) -> u8 {
+    if to <= 0.0 {
+        return 0;
+    }
+    let bin = |t: f64| (t.max(0.0) * DETAIL_PER_SECOND as f64) as usize;
+    let (a, b) = (bin(from), bin(to).max(bin(from) + 1));
+    detail
+        .get(a.min(detail.len())..b.min(detail.len()))
+        .map_or(0, |bins| bins.iter().copied().max().unwrap_or(0))
+}
+
+/// **What a tick row has in a column**: a bar, a beat, or nothing — the first beat of `grid`
+/// at or after `from` and before `to`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tick {
+    None,
+    Beat,
+    Bar,
+}
+
+pub fn tick_in(grid: &Grid, from: f64, to: f64) -> Tick {
+    let n = grid.beats_at(from).ceil() as i64;
+    if grid.beat(n) >= to {
+        return Tick::None;
+    }
+    if (n - i64::from(grid.bar_phase)).rem_euclid(4) == 0 {
+        Tick::Bar
+    } else {
+        Tick::Beat
+    }
+}
+
+/// **The two rows of one deck's waveform** around its playhead, bottom-up in eighths.
+fn wave_rows(detail: &[u8], at: f64, rate: f64, columns: usize, per_column: f64) -> [String; 2] {
+    let centre = (columns / 2) as i64;
+    let mut rows = [String::new(), String::new()];
+    for c in 0..columns as i64 {
+        let from = time_at(at, rate, c - centre, per_column);
+        let to = time_at(at, rate, c - centre + 1, per_column);
+        let peak = column_peak(detail, from, to);
+        let eighths = (usize::from(peak) * 16 + 127) / 255;
+        rows[0].push(EIGHTHS[eighths.saturating_sub(8).min(8)]);
+        rows[1].push(EIGHTHS[eighths.min(8)]);
+    }
+    rows
+}
+
+/// **One deck's tick row**, with its playhead marked in the middle.
+fn tick_row(
+    grid: Option<&Grid>,
+    at: f64,
+    rate: f64,
+    columns: usize,
+    per_column: f64,
+    mark: char,
+) -> Vec<(char, Tick)> {
+    let centre = columns / 2;
+    (0..columns)
+        .map(|c| {
+            let offset = c as i64 - centre as i64;
+            let tick = grid.map_or(Tick::None, |g| {
+                tick_in(
+                    g,
+                    time_at(at, rate, offset, per_column),
+                    time_at(at, rate, offset + 1, per_column),
+                )
+            });
+            let glyph = match (c == centre, tick) {
+                (true, _) => mark,
+                (false, Tick::Bar) => '┃',
+                (false, Tick::Beat) => '│',
+                (false, Tick::None) => ' ',
+            };
+            (glyph, tick)
+        })
+        .collect()
+}
+
+/// **Draw the view** over `area`, from what the engine said and each deck's detail.
+pub fn draw(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &theme::Theme,
+    ctx: &Context<'_>,
+    mixing: &Mixing,
+) {
+    let block = pane_block(theme, "in time", false);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let columns = usize::from(inner.width);
+    if columns < 8 || inner.height < 6 {
+        return;
+    }
+    let per_column = 2.0 * SPAN_SECONDS / columns as f64;
+    let wave = theme.get(theme::Role::Waveform);
+    let dim = theme.get(theme::Role::StatusDim);
+    let text = theme.get(theme::Role::StatusText);
+    let here = theme.get(theme::Role::StatusPlaying);
+    let ticks_line = |row: Vec<(char, Tick)>| -> Line<'static> {
+        Line::from(
+            row.into_iter()
+                .enumerate()
+                .map(|(c, (glyph, tick))| {
+                    let style = if c == columns / 2 {
+                        here
+                    } else if tick == Tick::Bar {
+                        text
+                    } else {
+                        dim
+                    };
+                    Span::styled(glyph.to_string(), style)
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, deck) in DeckId::ALL.into_iter().enumerate() {
+        let d = &mixing.decks[i];
+        let detail = ctx.player.and_then(|p| p.deck_detail(deck));
+        let (Some(at), Some(detail)) = (d.at, detail) else {
+            let empty = Line::styled(format!(" {}: nothing loaded", deck.label()), dim);
+            let blank = Line::from("");
+            // Keep each deck's rows where they would be, so the other's do not move.
+            if i == 0 {
+                lines.extend([empty, blank.clone(), blank]);
+            } else {
+                lines.extend([blank.clone(), blank, empty]);
+            }
+            continue;
+        };
+        let rate = d.rate.max(0.01);
+        let [top, bottom] = wave_rows(&detail, at, rate, columns, per_column);
+        let row = tick_row(d.grid.as_ref(), at, rate, columns, per_column, '╋');
+        // **Deck a above its ticks, deck b below its own**, so the two tick rows meet in the
+        // middle and a slip between the decks is read across one line.
+        if i == 0 {
+            lines.push(Line::styled(top, wave));
+            lines.push(Line::styled(bottom, wave));
+            lines.push(ticks_line(row));
+        } else {
+            lines.push(ticks_line(row));
+            lines.push(Line::styled(top, wave));
+            lines.push(Line::styled(bottom, wave));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines).style(Style::new()), inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A column's peak is the loudest bin it covers**, the bins being fiftieths of a second;
+    /// before the track's start and past its end there is nothing.
+    #[test]
+    fn a_columns_peak_is_the_loudest_bin_it_covers() {
+        let detail = [10u8, 200, 30, 40];
+        assert_eq!(column_peak(&detail, 0.0, 0.04), 200, "the first two bins");
+        assert_eq!(column_peak(&detail, 0.04, 0.08), 40);
+        assert_eq!(column_peak(&detail, -0.1, -0.01), 0, "before the start");
+        assert_eq!(column_peak(&detail, 1.0, 1.1), 0, "past the end");
+    }
+
+    /// **A tick is the beat that falls in the column**, a bar where the grid's bar opens: a
+    /// 120 grid from 0 with its second beat a downbeat, so beats at 0.5 s and bars at 0.5,
+    /// 2.5 — checked against the column a beat falls in and the one either side of it.
+    #[test]
+    fn a_tick_is_the_beat_that_falls_in_the_column() {
+        let grid = Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 1,
+            analyser: 1,
+        };
+        assert_eq!(tick_in(&grid, 0.45, 0.55), Tick::Bar, "beat 1 opens a bar");
+        assert_eq!(tick_in(&grid, 0.95, 1.05), Tick::Beat, "beat 2");
+        assert_eq!(tick_in(&grid, 1.05, 1.45), Tick::None, "between beats");
+        assert_eq!(
+            tick_in(&grid, 2.45, 2.55),
+            Tick::Bar,
+            "beat 5 opens the next"
+        );
+    }
+}
