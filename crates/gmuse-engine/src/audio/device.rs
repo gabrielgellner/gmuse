@@ -443,6 +443,7 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
             }
         }
     }
+    hand_back(rt, frames);
     // **A fresh meter window if the reader took the last** (#426): a load and a compare.
     rt.shared
         .meters
@@ -483,6 +484,57 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
     // Said after the last frame this callback took, so a writer that sees `false` here has
     // been handed everything it was owed.
     rt.shared.record_heard.store(recording, Ordering::Release);
+}
+
+/// **A deck handed back to the player** — #456. Once the player, paused on the deck's
+/// track, has audio waiting, skip it on to where the deck has got to — dropping the ring's
+/// frames in between, which moves an index and frees nothing — start it, and stop the deck,
+/// so the player's fade in crosses the deck's fade out in this buffer. With too little in the
+/// ring yet, wait a buffer; with the ring full and still behind, drop all of it and let the
+/// decoder, which runs faster than real time, catch up.
+fn hand_back(rt: &mut Rt, frames: usize) {
+    let back = rt.shared.handback.load(Ordering::Acquire);
+    if back == 0 {
+        return;
+    }
+    let i = usize::from(back - 1);
+    let deck_at = rt.decks.as_ref().and_then(|d| d.seconds(i));
+    let paused = State::from_u8(rt.shared.state.load(Ordering::Relaxed)) == State::Paused;
+    let flushed = rt.shared.flush_seq.load(Ordering::Acquire) == rt.serviced;
+    let (Some(deck_at), true, true, Some(segment)) =
+        (deck_at, paused, flushed, rt.shared.try_segment())
+    else {
+        return;
+    };
+    let heard = rt.shared.position_frames.load(Ordering::Relaxed);
+    let rate = f64::from(rt.rate.max(1));
+    let player_at = segment.track_at(heard) as f64 / rate;
+    // Device frames of the player's output between where it is and where the deck is.
+    let behind = ((deck_at - player_at) * rate / segment.speed.max(0.01)).max(0.0) as usize;
+    let waiting = rt.consumer.slots() / BUS;
+    if waiting >= behind + frames {
+        if behind > 0
+            && let Ok(chunk) = rt.consumer.read_chunk(behind * BUS)
+        {
+            chunk.commit_all();
+        }
+        rt.shared
+            .position_frames
+            .fetch_add(behind as u64, Ordering::Relaxed);
+        rt.shared
+            .state
+            .store(State::Playing as u8, Ordering::Relaxed);
+        rt.shared.decks[i].playing.store(false, Ordering::Relaxed);
+        rt.shared.handback.store(0, Ordering::Release);
+    } else if waiting > 0 && rt.consumer.buffer().capacity() / BUS - waiting < frames {
+        // Full and still behind: drop what there is and wait for more.
+        if let Ok(chunk) = rt.consumer.read_chunk(waiting * BUS) {
+            chunk.commit_all();
+        }
+        rt.shared
+            .position_frames
+            .fetch_add(waiting as u64, Ordering::Relaxed);
+    }
 }
 
 /// Render one stretch of the bus: [`BUS`] channels, interleaved.
