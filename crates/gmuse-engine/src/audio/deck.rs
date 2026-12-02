@@ -227,16 +227,26 @@ impl DeckShared {
         f64::from_bits(self.rate.load(Ordering::Relaxed))
     }
 
-    /// Ask the render step to move the playhead, in source frames.
+    /// Ask the render step to move the playhead, in source frames — as far back as the
+    /// [lead-in](LEAD_IN_SECONDS) before the top.
     pub fn seek(&self, to: f64) {
-        self.seek_to.store(to.max(0.0).to_bits(), Ordering::Relaxed);
+        let earliest = -LEAD_IN_SECONDS * f64::from(self.source_rate.load(Ordering::Relaxed));
+        self.seek_to
+            .store(to.max(earliest).to_bits(), Ordering::Relaxed);
         self.seek_seq.fetch_add(1, Ordering::Release);
     }
 
-    /// Where the playhead is, as time into the track; `None` with nothing loaded.
+    /// Where the playhead is, as time into the track; `None` with nothing loaded. In the
+    /// lead-in it is the top: [`Self::seconds`] is where it really is.
     pub fn position(&self) -> Option<Duration> {
+        self.seconds()
+            .map(|at| Duration::from_secs_f64(at.max(0.0)))
+    }
+
+    /// **Where the playhead is, in seconds into the track** — negative in the lead-in.
+    pub fn seconds(&self) -> Option<f64> {
         let rate = self.source_rate.load(Ordering::Relaxed);
-        (rate > 0).then(|| Duration::from_secs_f64(self.playhead() / f64::from(rate)))
+        (rate > 0).then(|| self.playhead() / f64::from(rate))
     }
 
     /// The loaded track's length; `None` with nothing loaded.
@@ -251,6 +261,12 @@ impl DeckShared {
 /// at [`DETAIL_PER_SECOND`] (#468). A lock, because it is the loader and whoever asks that
 /// share it, and the render step never sees it.
 pub type Overviews = Arc<std::sync::Mutex<[Option<(Overview, Overview)>; DECKS]>>;
+
+/// **How far before its top a deck can be put** — #475: silence ahead of the first frame,
+/// with the grid carried on back into it, so a track whose music starts on its first beat
+/// can still be started a beat or a bar early and come in on the other deck's downbeat, as
+/// DJ software lets it. Ten seconds is four bars at 96, more than any lead-in wants.
+pub const LEAD_IN_SECONDS: f64 = 10.0;
 
 /// **How finely the detail overview is cut**: peaks a second of the track — #468. Fifty is
 /// twenty milliseconds, about a twenty-fifth of a beat at 128: fine enough to see where a
@@ -772,9 +788,9 @@ impl Decks {
                 Correction::Jump(beats) => {
                     let beat = my_grid.period() * f64::from(mine.rate);
                     let mut jump = beats * beat;
-                    // **Back past the top is forward to the next beat**: a deck started at
-                    // its first frame has nowhere behind it to go.
-                    if me.playhead + jump < 0.0 {
+                    // **Back past the lead-in is forward to the next beat**: a deck started
+                    // at the start of it has nowhere behind it to go.
+                    if me.playhead + jump < -LEAD_IN_SECONDS * f64::from(mine.rate) {
                         jump += beat;
                     }
                     Plan {
@@ -850,16 +866,19 @@ fn render(
         return Sound::Silent;
     };
     let frames = buffer.frames() as f64;
+    // **Before the top is silence** (#475): `hermite` reads nothing there.
+    let earliest = -LEAD_IN_SECONDS * f64::from(buffer.rate);
     let asked = shared.seek_seq.load(Ordering::Acquire);
     if asked != deck.serviced {
         deck.serviced = asked;
-        deck.playhead = f64::from_bits(shared.seek_to.load(Ordering::Relaxed)).clamp(0.0, frames);
+        deck.playhead =
+            f64::from_bits(shared.seek_to.load(Ordering::Relaxed)).clamp(earliest, frames);
         // The audio either side of a seek is unrelated: fade in rather than splice.
         fade.cut();
     }
     if plan.jump != 0.0 {
         // **Onto the other deck's beat** (#444): a jump, under the same declick as a seek.
-        deck.playhead = (deck.playhead + plan.jump).clamp(0.0, frames);
+        deck.playhead = (deck.playhead + plan.jump).clamp(earliest, frames);
         fade.cut();
     }
     let target = if shared.playing.load(Ordering::Relaxed) {
@@ -1749,5 +1768,59 @@ mod tests {
         assert_eq!(hermite(&samples, 9.0), [0.0, 0.0]);
         let between = hermite(&samples, 1.5);
         assert!(between[0] > -0.3 && between[0] < 0.7);
+    }
+
+    /// **A deck put before its top plays silence until it reaches it** — #475, the lead-in.
+    /// Sought four periods before the first frame and started, the first four periods out
+    /// are silent and the fifth is the tone, which is the file from its first frame: checked
+    /// sample by sample against the formula. The playhead reads negative on the way, and a
+    /// seek further back than the lead-in stops at its start.
+    #[test]
+    fn a_deck_before_its_top_plays_silence_until_it_reaches_it() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(
+            &mut handoff,
+            DeckId::A,
+            tone(1000.0, DEVICE, DEVICE as usize, 1),
+        );
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        let lead = (4 * PERIOD) as f64;
+        a.seek(-lead);
+        run(&mut rt, 2, 1);
+        assert_eq!(a.playhead(), -lead, "the seek did not land before the top");
+        assert!(
+            a.seconds().is_some_and(|s| s < 0.0),
+            "the time is not negative"
+        );
+        a.playing.store(true, Ordering::Relaxed);
+        let out = run(&mut rt, 2, 6);
+        let frames = out.as_chunks::<2>().0;
+        let loudest = frames[..4 * PERIOD]
+            .iter()
+            .map(|[l, _]| l.abs())
+            .fold(0.0f32, f32::max);
+        assert_eq!(loudest, 0.0, "the lead-in is not silent");
+        // The tone from its first frame, as it was written — past the fade-in.
+        let worst = frames[4 * PERIOD..]
+            .iter()
+            .enumerate()
+            .skip(FADED_IN)
+            .map(|(k, [l, _])| {
+                let want =
+                    0.5 * (std::f64::consts::TAU * 1000.0 * k as f64 / f64::from(DEVICE)).sin();
+                (f64::from(*l) - want).abs()
+            })
+            .fold(0.0f64, f64::max);
+        assert!(worst < 2e-3, "after the lead-in the tone is off by {worst}");
+        // As far back as the lead-in goes, and no further.
+        a.seek(-1e9);
+        run(&mut rt, 2, 1);
+        let earliest = -LEAD_IN_SECONDS * f64::from(DEVICE);
+        assert!(
+            a.playhead() >= earliest && a.playhead() < earliest + (2 * PERIOD) as f64,
+            "a seek far back is at {}, not the lead-in's start {earliest}",
+            a.playhead()
+        );
     }
 }

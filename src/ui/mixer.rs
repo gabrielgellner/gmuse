@@ -355,9 +355,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                 .map(|(_, text)| format!("{text}_"));
             // **Where a deck is reads as a time** (#467); its bar is how far through it is.
             let clock = match knob {
-                Knob::Deck(d, DeckKnob::Position) => mixing.decks[d.index()].at.map(|at| {
-                    super::list::fmt_duration(std::time::Duration::from_secs_f64(at.max(0.0)))
-                }),
+                Knob::Deck(d, DeckKnob::Position) => mixing.decks[d.index()].at.map(signed_clock),
                 _ => None,
             };
             let (value, unit) = match (&now, &param.kind) {
@@ -503,6 +501,17 @@ fn waveform_lines(
 
 /// `▶ 1:23 / 4:56`, or `⏸ empty` — the play state and the clock. A deck waiting for the
 /// other's beat (#445) is `◌`, and says so.
+/// **A deck's time, `-0:02` in its lead-in** (#475) — counted up to the top, so the second
+/// before it is `-0:01` and not `-0:00`.
+pub(super) fn signed_clock(at: f64) -> String {
+    let clock = |s: f64| super::list::fmt_duration(std::time::Duration::from_secs_f64(s));
+    if at < 0.0 {
+        format!("-{}", clock((-at).ceil()))
+    } else {
+        clock(at)
+    }
+}
+
 fn head_line(
     playing: bool,
     armed: bool,
@@ -515,8 +524,7 @@ fn head_line(
     };
     match clock {
         Some((at, length)) => {
-            let d =
-                |s: f64| super::list::fmt_duration(std::time::Duration::from_secs_f64(s.max(0.0)));
+            let d = signed_clock;
             let waiting = if armed && !playing {
                 "  waiting for the beat"
             } else {
@@ -574,6 +582,16 @@ fn beat_line(theme: &theme::Theme, deck: &crate::audio::mixing::Deck) -> Line<'s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A deck's time in its lead-in reads negative, counted to the top** (#475): the second
+    /// before it is `-0:01`, never `-0:00`; after the top it is the ordinary clock.
+    #[test]
+    fn a_time_before_the_top_reads_negative() {
+        assert_eq!(signed_clock(-0.4), "-0:01");
+        assert_eq!(signed_clock(-61.0), "-1:01");
+        assert_eq!(signed_clock(0.0), "0:00");
+        assert_eq!(signed_clock(75.5), "1:15");
+    }
 
     #[test]
     fn a_bar_fills_in_eighths_and_a_centred_one_from_the_middle() {
