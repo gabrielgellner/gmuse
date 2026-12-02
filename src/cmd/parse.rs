@@ -724,8 +724,7 @@ fn record_spec(rest: &str) -> Result<bool, ParseError> {
 /// the verb's argument spelled as the player's own verb spells it.
 fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::DeckVerb), ParseError> {
     use crate::cmd::DeckVerb;
-    const VERBS: &str =
-        "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync or jump";
+    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync, jump, trim, eq or sweep";
     let rest = rest.trim();
     let (which, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     if which.is_empty() {
@@ -782,6 +781,24 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         }),
         // **Signed, and whole or not**: half a beat is a real jump on a deck that is not
         // synced, and the grid says how long it is either way.
+        // **The strip in the player's own words** (#452), through the player's parsers.
+        "eq" => match eq_spec(arg)? {
+            Command::Eq(band, level) => DeckVerb::Eq(band, level),
+            _ => return Err(ParseError::Bad(arg.into(), "eq, a band and a level")),
+        },
+        "sweep" => DeckVerb::Sweep(sweep_spec(arg)?),
+        "trim" => {
+            let text = arg.trim().trim_end_matches("dB").trim();
+            match text.trim_start_matches('+').parse::<f32>() {
+                Ok(db) if db.is_finite() => DeckVerb::Trim(db),
+                _ => {
+                    return Err(ParseError::Bad(
+                        text.into(),
+                        "trim and a level in dB, like -3.5",
+                    ));
+                }
+            }
+        }
         "jump" => {
             let text = arg.trim();
             match text.trim_start_matches('+').parse::<f64>() {
@@ -1258,6 +1275,10 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Sync(Some(false)) => "sync off".into(),
                 DeckVerb::Jump(beats) if *beats > 0.0 => format!("jump +{beats}"),
                 DeckVerb::Jump(beats) => format!("jump {beats}"),
+                DeckVerb::Trim(db) if *db > 0.0 => format!("trim +{db}"),
+                DeckVerb::Trim(db) => format!("trim {db}"),
+                DeckVerb::Eq(band, level) => format(&Command::Eq(*band, *level)),
+                DeckVerb::Sweep(pct) => format(&Command::Sweep(*pct)),
             };
             format!("deck {} {said}", deck.label())
         }
@@ -1532,6 +1553,25 @@ mod tests {
             (
                 "deck a jump +4",
                 Command::Deck(DeckId::A, DeckVerb::Jump(4.0)),
+            ),
+            (
+                "deck a trim -3.5",
+                Command::Deck(DeckId::A, DeckVerb::Trim(-3.5)),
+            ),
+            (
+                "deck b trim +2",
+                Command::Deck(DeckId::B, DeckVerb::Trim(2.0)),
+            ),
+            (
+                "deck b eq low kill",
+                Command::Deck(
+                    DeckId::B,
+                    DeckVerb::Eq(Some(crate::audio::Band::Low), crate::cmd::EqLevel::Kill),
+                ),
+            ),
+            (
+                "deck a sweep -40",
+                Command::Deck(DeckId::A, DeckVerb::Sweep(-40.0)),
             ),
         ] {
             let got = super::command(line).expect(line);

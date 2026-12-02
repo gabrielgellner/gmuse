@@ -4635,13 +4635,17 @@ fn run_engine(
                         ));
                     };
                     let path = std::path::PathBuf::from(locator);
-                    // **The file's grid goes with it** (#442): the one this copy measured.
-                    let grid = encoding.grid;
+                    // **What this copy's measurements say goes with it**: its grid (#442),
+                    // and its ReplayGain as the trim to start at (#452).
+                    let known = gmuse::audio::deck::Known {
+                        grid: encoding.grid,
+                        trim_db: gmuse::audio::deck::trim_for(&encoding.levels),
+                    };
                     let (tx, rx) = crossbeam_channel::bounded(1);
                     if !self.control.ask(gmuse::engine::control::Ask::LoadDeck {
                         deck,
                         path,
-                        grid,
+                        known,
                         force,
                         reply: tx,
                     }) {

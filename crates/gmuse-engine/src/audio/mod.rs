@@ -1088,14 +1088,19 @@ impl PlayerHandle {
         &self,
         deck: deck::DeckId,
         path: PathBuf,
-        grid: Option<deck::Grid>,
+        known: deck::Known,
         force: bool,
     ) -> Result<(), DeckPlaying> {
         if !force && self.deck_playing(deck) {
             return Err(DeckPlaying(deck));
         }
         if let Some(tx) = &self.deck_loads {
-            let _ = tx.try_send(deck::LoadCmd::Load { deck, path, grid });
+            let _ = tx.try_send(deck::LoadCmd::Load {
+                deck,
+                path,
+                grid: known.grid,
+                trim_db: known.trim_db,
+            });
         }
         Ok(())
     }
@@ -1122,6 +1127,12 @@ impl PlayerHandle {
                 self.deck_cue(deck);
             }
             DeckOp::Jump(beats) => return self.deck_jump(deck, beats),
+            DeckOp::Trim(db) => self.set_deck_trim(deck, db),
+            DeckOp::Eq(band, gain) => self.set_deck_band(deck, band, gain),
+            DeckOp::Filter(knob) => self
+                .deck(deck)
+                .filter
+                .store(knob.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed),
             DeckOp::Seek(SeekTo::Absolute(to)) => self.deck_seek(deck, to),
             DeckOp::Seek(SeekTo::Relative(by)) => {
                 if let Some(at) = self.deck_position(deck) {
@@ -1204,6 +1215,34 @@ impl PlayerHandle {
         }
     }
 
+    /// **A deck's trim, in dB** — #452, within [`deck::TRIM_DB`].
+    pub fn set_deck_trim(&self, deck: deck::DeckId, db: f32) {
+        let db = db.clamp(deck::TRIM_DB.0, deck::TRIM_DB.1);
+        let d = self.deck(deck);
+        d.trim_db.store(db.to_bits(), Ordering::Relaxed);
+        d.trim
+            .store(deck::trim_gain(db).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn deck_trim(&self, deck: deck::DeckId) -> f32 {
+        f32::from_bits(self.deck(deck).trim_db.load(Ordering::Relaxed))
+    }
+
+    /// **A band of a deck's isolator, or all three** — #452, as [`Self::set_band`].
+    pub fn set_deck_band(&self, deck: deck::DeckId, band: Option<Band>, gain: f32) {
+        let gain = gain.clamp(0.0, strip::BAND_MAX).to_bits();
+        let d = self.deck(deck);
+        for (which, slot) in [
+            (Band::Low, &d.eq_low),
+            (Band::Mid, &d.eq_mid),
+            (Band::High, &d.eq_high),
+        ] {
+            if band.is_none_or(|b| b == which) {
+                slot.store(gain, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Whether a deck is waiting for the other's beat to start.
     pub fn deck_armed(&self, deck: deck::DeckId) -> bool {
         self.deck(deck).armed.load(Ordering::Relaxed)
@@ -1272,8 +1311,12 @@ impl PlayerHandle {
     }
 
     /// A deck's channel fader, by position as the player's volume is.
+    ///
+    /// **The top is unity** (#452), as on a DJ mixer: a fader pushed all the way up is the
+    /// channel at its trimmed level, and gain past that is the trim's job. The player's
+    /// volume keeps its headroom; it has no trim.
     pub fn set_deck_fader(&self, deck: deck::DeckId, position: f32) {
-        let position = position.clamp(0.0, MAX_POSITION);
+        let position = position.clamp(0.0, 1.0);
         let d = self.deck(deck);
         d.position.store(position.to_bits(), Ordering::Relaxed);
         d.fader
@@ -1611,6 +1654,13 @@ impl PlayerHandle {
                 grid: self.deck_grid(d),
                 sync: self.deck_sync(d),
                 armed: self.deck_armed(d),
+                trim: self.deck_trim(d),
+                eq: mixing::Eq {
+                    low: band(&self.deck(d).eq_low),
+                    mid: band(&self.deck(d).eq_mid),
+                    high: band(&self.deck(d).eq_high),
+                },
+                filter: band(&self.deck(d).filter),
             }),
         }
     }
@@ -1908,7 +1958,15 @@ pub(crate) mod tests {
             analyser: 1,
         };
         player
-            .load_deck(DeckId::B, track.clone(), Some(grid), false)
+            .load_deck(
+                DeckId::B,
+                track.clone(),
+                deck::Known {
+                    grid: Some(grid),
+                    ..Default::default()
+                },
+                false,
+            )
             .unwrap();
         assert_eq!(loaded(&player), Duration::from_secs(2));
         assert_eq!(player.deck_grid(DeckId::B), Some(grid));
@@ -1956,11 +2014,11 @@ pub(crate) mod tests {
         );
 
         assert_eq!(
-            player.load_deck(DeckId::B, track.clone(), None, false),
+            player.load_deck(DeckId::B, track.clone(), deck::Known::default(), false),
             Err(DeckPlaying(DeckId::B))
         );
         player
-            .load_deck(DeckId::B, track.clone(), None, true)
+            .load_deck(DeckId::B, track.clone(), deck::Known::default(), true)
             .unwrap();
         loaded(&player);
         assert_eq!(
@@ -1977,6 +2035,23 @@ pub(crate) mod tests {
             "a load starts at the top"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A deck's fader tops out at unity** — #452: all the way up is 0 dB, and asking for
+    /// more is the top. The player's volume, beside it, still goes past unity — the
+    /// instrument that this is the deck's rule and not a clamp both share.
+    #[test]
+    fn a_decks_fader_tops_out_at_unity() {
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        player.set_deck_fader(deck::DeckId::A, 1.1);
+        assert_eq!(player.deck_fader(deck::DeckId::A), 1.0);
+        assert_eq!(
+            f32::from_bits(player.deck(deck::DeckId::A).fader.load(Ordering::Relaxed)),
+            1.0,
+            "the top is not unity gain"
+        );
+        player.set_volume(1.1);
+        assert!(player.volume() > 1.0, "the player lost its headroom");
     }
 
     /// **Sync is refused where it cannot be kept, and off leaves the speed it had** — #444.
@@ -2000,7 +2075,17 @@ pub(crate) mod tests {
                 bar_phase: 0,
                 analyser: 1,
             });
-            player.load_deck(deck, track.clone(), grid, true).unwrap();
+            player
+                .load_deck(
+                    deck,
+                    track.clone(),
+                    deck::Known {
+                        grid,
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             loop {
                 assert!(std::time::Instant::now() < deadline, "never loaded");
@@ -2075,7 +2160,17 @@ pub(crate) mod tests {
             analyser: 1,
         };
         for (deck, grid) in [(DeckId::A, Some(slow)), (DeckId::B, Some(slow))] {
-            player.load_deck(deck, track.clone(), grid, true).unwrap();
+            player
+                .load_deck(
+                    deck,
+                    track.clone(),
+                    deck::Known {
+                        grid,
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             loop {
                 assert!(std::time::Instant::now() < deadline, "never loaded");
@@ -2124,7 +2219,9 @@ pub(crate) mod tests {
             (at - 6.0).abs() < 1e-3,
             "a tenth of a 1 BPM beat landed at {at}"
         );
-        player.load_deck(b, track.clone(), None, true).unwrap();
+        player
+            .load_deck(b, track.clone(), deck::Known::default(), true)
+            .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while player.deck_grid(b).is_some() {
             assert!(std::time::Instant::now() < deadline, "never reloaded");
@@ -2201,7 +2298,9 @@ pub(crate) mod tests {
         let track = dir.join("sine.wav");
         wav(&track, 48_000 * 4);
         let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
-        player.load_deck(DeckId::A, track, None, false).unwrap();
+        player
+            .load_deck(DeckId::A, track, deck::Known::default(), false)
+            .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             assert!(std::time::Instant::now() < deadline, "never loaded");

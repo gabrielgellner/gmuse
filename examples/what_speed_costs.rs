@@ -20,6 +20,8 @@
 //! `deck` plays the file on deck A at the speed instead of on the player (#416), and `decks`
 //! on both; `held` and `held2` load them and leave them paused. A deck decodes its whole
 //! track when it loads, which `time` counts, so a deck's playback costs `deck` less `held`.
+//! `decks-eq` is both playing with each deck's strip engaged and a trim off unity (#452),
+//! so the strips cost `decks-eq` less `decks`.
 use std::time::{Duration, Instant};
 
 use gmuse::audio::{PlayerConfig, PlayerEvent, PlayerHandle, TrackSource, null};
@@ -39,7 +41,7 @@ fn main() {
     // On the decks rather than the player: how many, and whether they play.
     let (decks, deck_plays) = match mode.as_deref() {
         Some("deck") => (1, true),
-        Some("decks") => (2, true),
+        Some("decks") | Some("decks-eq") => (2, true),
         Some("held") => (1, false),
         Some("held2") => (2, false),
         _ => (0, false),
@@ -68,9 +70,18 @@ fn main() {
     use gmuse::audio::deck::DeckId;
     for deck in &DeckId::ALL[..decks] {
         player
-            .load_deck(*deck, file.clone().into(), None, false)
+            .load_deck(
+                *deck,
+                file.clone().into(),
+                gmuse::audio::deck::Known::default(),
+                false,
+            )
             .expect("an idle deck");
         player.set_deck_rate(*deck, speed);
+        if mode.as_deref() == Some("decks-eq") {
+            player.set_deck_band(*deck, Some(gmuse::audio::Band::Low), 0.5);
+            player.set_deck_trim(*deck, -6.0);
+        }
     }
     let mut waiting = decks;
     while waiting > 0 {

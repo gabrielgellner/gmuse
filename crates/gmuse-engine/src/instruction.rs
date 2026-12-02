@@ -121,6 +121,13 @@ pub enum DeckOp {
     Sync(Switch),
     /// **Move by whole beats of the deck's grid** — #445, forward when positive.
     Jump(f64),
+    /// **The deck's trim, in dB** — #452: gain before everything else on the channel.
+    Trim(f32),
+    /// **A band of the deck's isolator, or all three**, as a linear gain — #452, as the
+    /// player's `Instruction::Eq`.
+    Eq(Option<crate::audio::Band>, f32),
+    /// **The deck's filter knob**, −1 low-pass to +1 high-pass — #452.
+    Filter(f32),
 }
 
 /// Where to put the fader.

@@ -118,6 +118,9 @@ pub struct Buffer {
     /// **Where its beats fall** (#442), with the samples, so the render step can keep it on
     /// the other deck's beat (#444) without asking anyone.
     pub grid: Option<Grid>,
+    /// **The trim it arrives with**, in dB — #452: its ReplayGain, so a quiet master and a
+    /// loud one meet at the fader. Set on the deck when the buffer is, and not before.
+    pub trim_db: f32,
 }
 
 impl Buffer {
@@ -170,6 +173,16 @@ pub struct DeckShared {
     /// **Waiting for the other deck's beat to start** (#445). The handle sets it; the render
     /// step clears it and sets `playing` on the frame the beat falls on.
     pub armed: AtomicBool,
+    /// **The trim** (#452): as a linear gain for the render step, and in dB as it was set.
+    /// The render step writes both when a track arrives with its own.
+    pub trim: AtomicU32,
+    pub trim_db: AtomicU32,
+    /// **The deck's strip** (#452), as the player's: each band a linear gain, the filter
+    /// knob −1 to +1.
+    pub eq_low: AtomicU32,
+    pub eq_mid: AtomicU32,
+    pub eq_high: AtomicU32,
+    pub filter: AtomicU32,
 }
 
 impl DeckShared {
@@ -190,6 +203,12 @@ impl DeckShared {
             sync: AtomicBool::new(false),
             synced_rate: AtomicU64::new(1.0f64.to_bits()),
             armed: AtomicBool::new(false),
+            trim: AtomicU32::new(1.0f32.to_bits()),
+            trim_db: AtomicU32::new(0.0f32.to_bits()),
+            eq_low: AtomicU32::new(1.0f32.to_bits()),
+            eq_mid: AtomicU32::new(1.0f32.to_bits()),
+            eq_high: AtomicU32::new(1.0f32.to_bits()),
+            filter: AtomicU32::new(0.0f32.to_bits()),
         }
     }
 
@@ -228,6 +247,15 @@ pub type Overviews = Arc<std::sync::Mutex<[Option<Overview>; DECKS]>>;
 /// **A file's beat grid** — #442, as the library measured it.
 pub use gmuse_ids::encoding::Grid;
 
+/// **What the library knows about a file a deck loads** — its beat grid (#442) and the
+/// trim to start it at (#452). Plain data; the default is a file nothing has measured.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Known {
+    pub grid: Option<Grid>,
+    /// In dB: the ReplayGain the copy carries, kept under its peak, or 0.
+    pub trim_db: f32,
+}
+
 /// **Each deck's grid, for asking** — #442, set when its track lands, as the overview is.
 pub type Grids = Arc<std::sync::Mutex<[Option<Grid>; DECKS]>>;
 
@@ -256,6 +284,8 @@ pub enum LoadCmd {
         path: PathBuf,
         /// The file's beat grid, if the library has measured it (#442).
         grid: Option<Grid>,
+        /// The trim to start it at, in dB (#452): its ReplayGain, or 0.
+        trim_db: f32,
     },
 }
 
@@ -270,6 +300,7 @@ pub(super) fn rings() -> (Handoff, Decks) {
             loads: taken,
             retire,
             scratch: Vec::new(),
+            strips: Vec::new(),
         },
     )
 }
@@ -300,7 +331,12 @@ pub(super) fn run(
     };
     loop {
         match cmds.recv_timeout(LOADER_TICK) {
-            Ok(LoadCmd::Load { deck, path, grid }) => match super::decode::whole(&path) {
+            Ok(LoadCmd::Load {
+                deck,
+                path,
+                grid,
+                trim_db,
+            }) => match super::decode::whole(&path) {
                 Ok((samples, rate)) => {
                     let glance = overview(&samples);
                     let buffer = Box::new(Buffer {
@@ -308,6 +344,7 @@ pub(super) fn run(
                         rate,
                         id: next_id,
                         grid,
+                        trim_db,
                     });
                     next_id += 1;
                     waiting.push_back((Load { deck, buffer }, path, glance, grid));
@@ -399,6 +436,9 @@ pub struct Decks {
     retire: rtrb::Producer<Box<Buffer>>,
     /// Where a deck is rendered before the mixer takes it. Sized by [`Decks::sized`].
     scratch: Vec<f32>,
+    /// **Each deck's strip** (#452), built by [`Decks::sized`] at the device's rate: the
+    /// player's isolator and filter, one per deck.
+    strips: Vec<super::strip::Strip>,
 }
 
 impl Decks {
@@ -409,6 +449,9 @@ impl Decks {
         for deck in &mut self.decks {
             deck.fade = Some(Fade::new(rate));
         }
+        self.strips = (0..DECKS)
+            .map(|_| super::strip::Strip::new(rate, BUS))
+            .collect();
         self
     }
 
@@ -429,6 +472,12 @@ impl Decks {
             to.playing.store(false, Ordering::Relaxed);
             to.armed.store(false, Ordering::Relaxed);
             to.cue.store(0.0f64.to_bits(), Ordering::Relaxed);
+            // **Its own trim** (#452), on the same buffer as its samples: the track before it
+            // never plays at this one's gain.
+            to.trim_db
+                .store(buffer.trim_db.to_bits(), Ordering::Relaxed);
+            to.trim
+                .store(trim_gain(buffer.trim_db).to_bits(), Ordering::Relaxed);
             to.frames.store(buffer.frames() as u64, Ordering::Relaxed);
             to.source_rate.store(buffer.rate, Ordering::Relaxed);
             to.playhead.store(0.0f64.to_bits(), Ordering::Relaxed);
@@ -481,22 +530,39 @@ impl Decks {
                 }
                 None => 0,
             };
-            match render(
+            let trim = f32::from_bits(shared[i].trim.load(Ordering::Relaxed));
+            let sound = render(
                 deck,
                 &shared[i],
                 device_rate,
                 &mut scratch[from..],
                 plans[i],
-            ) {
-                Sound::Silent => mixer.deck_at_rest(i, fader, pfl),
-                // Out of silence, the gains start where they are asked to be, so a fader
-                // pulled down as play is pressed is down from the first frame.
-                Sound::Starting => {
-                    mixer.deck_at_rest(i, fader, pfl);
-                    cued = mixer.deck(i, scratch, program, cue, cued, fader, pfl);
-                }
-                Sound::Sounding => cued = mixer.deck(i, scratch, program, cue, cued, fader, pfl),
+            );
+            if sound == Sound::Silent {
+                mixer.deck_at_rest(i, fader, pfl, trim);
+                continue;
             }
+            // Out of silence, the gains start where they are asked to be, so a fader
+            // pulled down as play is pressed is down from the first frame.
+            if sound == Sound::Starting {
+                mixer.deck_at_rest(i, fader, pfl, trim);
+            }
+            // **Trim, then the strip, then the fader** (#452) — a DJ mixer's order: the cue
+            // hears the trimmed, equalised channel, before its fader.
+            mixer.trim(i, scratch, trim);
+            if let Some(strip) = self.strips.get_mut(i) {
+                let band = |slot: &AtomicU32| f32::from_bits(slot.load(Ordering::Relaxed));
+                strip.process(
+                    scratch,
+                    super::strip::Targets {
+                        low: band(&shared[i].eq_low),
+                        mid: band(&shared[i].eq_mid),
+                        high: band(&shared[i].eq_high),
+                        filter: band(&shared[i].filter),
+                    },
+                );
+            }
+            cued = mixer.deck(i, scratch, program, cue, cued, fader, pfl);
         }
         cued
     }
@@ -635,6 +701,32 @@ struct Plan {
     jump: f64,
 }
 
+/// **A trim in dB as a linear gain** — #452.
+pub fn trim_gain(db: f32) -> f32 {
+    10f32.powf(db.clamp(TRIM_DB.0, TRIM_DB.1) / 20.0)
+}
+
+/// **The trim a track starts at, from its ReplayGain** — #452, by the player's rule
+/// (`control::source_of`): track gain before album gain, since a mix is not an album, and
+/// never so far up that the track's peak would clip. No gain is 0 dB — the honest answer
+/// for a file nothing measured.
+pub fn trim_for(levels: &gmuse_ids::encoding::Levels) -> f32 {
+    let Some(db) = levels.track_db().or(levels.album_db()) else {
+        return 0.0;
+    };
+    let peak = levels
+        .track_peak()
+        .or(levels.album_peak())
+        .filter(|p| *p > 0.0);
+    // The most a track can go up before its peak reaches full scale, in dB.
+    let headroom = peak.map_or(f32::INFINITY, |p| -20.0 * p.log10());
+    db.min(headroom).clamp(TRIM_DB.0, TRIM_DB.1)
+}
+
+/// **How far a trim goes**, in dB: down far enough for a loud master's ReplayGain, up far
+/// enough for a quiet one, and no further — past +12 the meter is the problem, not the trim.
+pub const TRIM_DB: (f32, f32) = (-24.0, 12.0);
+
 /// What a deck's stretch sounded like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sound {
@@ -764,6 +856,7 @@ mod tests {
             rate,
             id,
             grid: None,
+            trim_db: 0.0,
         })
     }
 
@@ -1268,6 +1361,98 @@ mod tests {
             PERIOD as f64,
             "it did not start at the stretch's top"
         );
+    }
+
+    /// **A trim is before the cue and the fader, and a load brings its own** — #452. A tone
+    /// at 0.5, cued on separate routing with the fader at half: at a trim of −6.02 dB the
+    /// cue (pre-fader) is 0.25 and the program 0.125, worked out from the dB; the same deck
+    /// at 0 dB is the instrument, 0.5 and 0.25. And a track loaded with a trim of its own
+    /// puts it on the deck as it lands.
+    #[test]
+    fn a_trim_is_before_the_cue_and_the_fader() {
+        let levels = |trim_db: f32| -> (f32, f32, f32) {
+            let (mut rt, mut handoff, shared) = renderer(4);
+            shared
+                .routing
+                .store(Routing::Separate as u8, Ordering::Relaxed);
+            let mut track = tone(440.0, 48_000, 48_000, 1);
+            track.trim_db = trim_db;
+            put(&mut handoff, DeckId::A, track);
+            run(&mut rt, 4, 1);
+            let a = &shared.decks[0];
+            a.fader.store(0.5f32.to_bits(), Ordering::Relaxed);
+            a.pfl.store(true, Ordering::Relaxed);
+            a.playing.store(true, Ordering::Relaxed);
+            let out = run(&mut rt, 4, 8);
+            let peak = |c: usize| {
+                out.as_chunks::<4>().0[FADED_IN..]
+                    .iter()
+                    .map(|f| f[c].abs())
+                    .fold(0.0, f32::max)
+            };
+            let said = f32::from_bits(a.trim_db.load(Ordering::Relaxed));
+            (peak(2), peak(0), said)
+        };
+        let (cue, program, said) = levels(0.0);
+        assert!(
+            (cue - 0.5).abs() < 1e-3 && (program - 0.25).abs() < 1e-3,
+            "{cue} {program}"
+        );
+        assert_eq!(said, 0.0);
+        let (cue, program, said) = levels(-6.0206);
+        assert!(
+            (cue - 0.25).abs() < 1e-3,
+            "the cue did not hear the trim: {cue}"
+        );
+        assert!((program - 0.125).abs() < 1e-3, "the program: {program}");
+        assert_eq!(said, -6.0206, "the load did not bring its trim");
+    }
+
+    /// **A deck's strip works on the deck** — #452. A 60 Hz tone with the deck's low band
+    /// killed must come out far below the same tone untouched; a 5 kHz tone through the same
+    /// kill must not, so a quiet output is the band and not the deck going silent.
+    #[test]
+    fn a_decks_strip_works_on_the_deck() {
+        let peak = |hz: f64, kill: bool| -> f32 {
+            let (mut rt, mut handoff, shared) = renderer(2);
+            put(&mut handoff, DeckId::B, tone(hz, 48_000, 48_000, 1));
+            run(&mut rt, 2, 1);
+            let b = &shared.decks[1];
+            if kill {
+                b.eq_low.store(0.0f32.to_bits(), Ordering::Relaxed);
+            }
+            b.playing.store(true, Ordering::Relaxed);
+            let out = run(&mut rt, 2, 40);
+            // Past the strip's glide and the crossfade into it.
+            out[out.len() / 2..]
+                .iter()
+                .fold(0.0f32, |m, s| m.max(s.abs()))
+        };
+        let (open, killed) = (peak(60.0, false), peak(60.0, true));
+        assert!(open > 0.45, "the tone is {open}");
+        assert!(killed < open * 0.1, "the low kill left {killed} of {open}");
+        let high = peak(5000.0, true);
+        assert!(high > 0.4, "the low kill took the highs too: {high}");
+    }
+
+    /// **A trim from ReplayGain, by hand** — #452: the track's gain, else the album's; never
+    /// past the peak's headroom (a peak of 0.8 has 1.94 dB); clamped to the trim's range.
+    #[test]
+    fn a_trim_comes_from_replaygain_under_its_peak() {
+        let levels = |track: Option<i32>, peak: Option<u32>, album: Option<i32>| {
+            gmuse_ids::encoding::Levels {
+                track_cdb: track,
+                track_peak_e4: peak,
+                album_cdb: album,
+                ..Default::default()
+            }
+        };
+        assert_eq!(trim_for(&levels(Some(-800), Some(9900), None)), -8.0);
+        assert_eq!(trim_for(&levels(None, None, Some(-450))), -4.5);
+        assert_eq!(trim_for(&levels(None, None, None)), 0.0);
+        let up = trim_for(&levels(Some(600), Some(8000), None));
+        assert!((up - 1.9382).abs() < 1e-3, "{up}");
+        assert_eq!(trim_for(&levels(Some(-3000), None, None)), TRIM_DB.0);
     }
 
     /// The interpolator is the file on a whole frame.

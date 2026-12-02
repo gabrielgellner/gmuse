@@ -58,6 +58,13 @@ impl Strip {
                 Knob::Pfl,
             ],
             Strip::Deck(d) => vec![
+                // **A DJ mixer's channel, top to bottom** (#452): trim, the three bands, the
+                // filter, then the fader — and the deck's own speed, cue and sync after.
+                Knob::Deck(d, DeckKnob::Trim),
+                Knob::Deck(d, DeckKnob::Eq(Band::High)),
+                Knob::Deck(d, DeckKnob::Eq(Band::Mid)),
+                Knob::Deck(d, DeckKnob::Eq(Band::Low)),
+                Knob::Deck(d, DeckKnob::Filter),
                 Knob::Deck(d, DeckKnob::Fader),
                 Knob::Deck(d, DeckKnob::Speed),
                 Knob::Deck(d, DeckKnob::Pfl),
@@ -112,10 +119,11 @@ fn label(knob: Knob) -> &'static str {
         Knob::Volume | Knob::Deck(_, DeckKnob::Fader) => "fader",
         Knob::Speed | Knob::Deck(_, DeckKnob::Speed) => "speed",
         Knob::Tempo => "tempo",
-        Knob::Eq(Band::High) => "high",
-        Knob::Eq(Band::Mid) => "mid",
-        Knob::Eq(Band::Low) => "low",
-        Knob::Filter => "filter",
+        Knob::Eq(Band::High) | Knob::Deck(_, DeckKnob::Eq(Band::High)) => "high",
+        Knob::Eq(Band::Mid) | Knob::Deck(_, DeckKnob::Eq(Band::Mid)) => "mid",
+        Knob::Eq(Band::Low) | Knob::Deck(_, DeckKnob::Eq(Band::Low)) => "low",
+        Knob::Filter | Knob::Deck(_, DeckKnob::Filter) => "filter",
+        Knob::Deck(_, DeckKnob::Trim) => "trim",
         Knob::Pfl | Knob::Deck(_, DeckKnob::Pfl) => "pfl",
         Knob::Deck(_, DeckKnob::Sync) => "sync",
         Knob::Setting(crate::cmd::SettingKey::Routing) => "routing",
@@ -507,15 +515,20 @@ mod tests {
         let all = fields();
         let at =
             |strip: Strip, row: usize| all.iter().position(|(s, _)| *s == strip).unwrap() + row;
-        // The player's speed is its second row; deck a's second is its speed too.
+        // The row is kept: the player's second is deck a's second.
         assert_eq!(
             across(at(Strip::Player, 1), true),
             at(Strip::Deck(DeckId::A), 1)
         );
-        // Deck a has four rows, so the player's seventh lands on its last.
+        // Deck to deck, the same row — sync, the ninth.
         assert_eq!(
-            across(at(Strip::Player, 6), true),
-            at(Strip::Deck(DeckId::A), 3)
+            across(at(Strip::Deck(DeckId::A), 8), true),
+            at(Strip::Deck(DeckId::B), 8)
+        );
+        // The master has two rows, so deck b's ninth lands on its last.
+        assert_eq!(
+            across(at(Strip::Deck(DeckId::B), 8), true),
+            at(Strip::Master, 1)
         );
         assert_eq!(
             across(at(Strip::Player, 1), false),

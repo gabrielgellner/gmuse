@@ -215,6 +215,19 @@ Every step is bounded, allocation-free and lock-free (I2). The buffers are read,
   is refused without a grid. `<leader>a z` and `v` jump a bar, the transport row's own back and on (D-18); the count
   prefix D-18 describes is not built.
 
+### A deck's strip (#452)
+
+- **§5 on the decks**: trim, then the player's isolator and filter (`strip.rs`, one per deck, built beside the stream),
+  then the pre-fader cue and the fader — a DJ mixer's order. The trim glides as a fader does.
+- **The fader tops out at unity.** All the way up is the channel at its trimmed level; gain is the trim's. The player's
+  volume keeps its +6 dB, having no trim.
+- **The trim starts at the copy's ReplayGain**, by the player's rule (track before album, under the peak's headroom),
+  carried on the buffer so it lands with the samples and never on the track before.
+- **Measured** in the running player (`examples/what_speed_costs`, 120 s, both decks playing): untouched strips cost
+  nothing measurable (1.03–1.04% of a core, as two plain decks); both strips engaged cost 1.58–1.72%, about 0.3% each,
+  as the player's isolator did (#409). Over the ~1% target, which is ordinary listening's; a mix with EQ on both decks
+  is not that.
+
 ### What step 6d built (#450)
 
 - **A beat line on each deck's strip**: the tempo heard (grid × speed), which beat of the bar, the bar, and `sync`. Not

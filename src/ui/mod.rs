@@ -14703,6 +14703,9 @@ mod tests {
             grid: None,
             sync: false,
             armed: false,
+            trim: 0.0,
+            eq: crate::audio::mixing::Eq::flat(),
+            filter: 0.0,
         };
         let noted = Noted::default();
         *noted.3.lock().unwrap() = Some(Mixing {
@@ -14937,6 +14940,9 @@ mod tests {
             grid: None,
             sync: false,
             armed: false,
+            trim: 0.0,
+            eq: crate::audio::mixing::Eq::flat(),
+            filter: 0.0,
         };
         Mixing {
             speed: 1.04,
@@ -15331,8 +15337,16 @@ mod tests {
             Some(crate::cmd::param::Knob::Volume)
         );
 
-        // Two strips right is deck b, on its first row, its fader.
+        // Two strips right is deck b, on its first row; its fader is the sixth (#452).
         press(&mut ui, &ctx, "l l");
+        assert_eq!(
+            mixer::knob_at(ui.mixer_sel),
+            Some(crate::cmd::param::Knob::Deck(
+                crate::audio::deck::DeckId::B,
+                crate::cmd::param::DeckKnob::Trim
+            ))
+        );
+        press(&mut ui, &ctx, "j j j j j");
         assert_eq!(
             mixer::knob_at(ui.mixer_sel),
             Some(crate::cmd::param::Knob::Deck(
@@ -15350,6 +15364,7 @@ mod tests {
         );
         // `h` back to deck a keeps the row.
         press(&mut ui, &ctx, "h");
+        // (Its fader, the sixth row of each deck.)
         assert_eq!(
             mixer::knob_at(ui.mixer_sel),
             Some(crate::cmd::param::Knob::Deck(
