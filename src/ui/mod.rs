@@ -902,6 +902,9 @@ pub struct Ui {
     /// **The meters as they move** — #426: the fall, the hold and the average, a frame at a
     /// time, from the windows the engine sends.
     pub meter_board: meter::Meterboard,
+    /// **What each deck holds, named** — #464: the recording and the line its strip draws,
+    /// looked up once when the deck's track changes rather than every frame.
+    pub deck_names: [Option<(crate::audio::deck::Recording, String)>; 2],
     /// **Listening or mixing, as last heard** — #453: which strips the mixer draws and its
     /// cursor walks. Kept here because the cursor is moved where there is no player to ask.
     pub live: crate::audio::Mode,
@@ -1037,6 +1040,7 @@ impl Ui {
             metering: false,
             meter_board: meter::Meterboard::default(),
             live: crate::audio::Mode::Listen,
+            deck_names: [None, None],
             meter_at: None,
             graphics: false,
             pictures: std::cell::RefCell::default(),
@@ -1616,6 +1620,16 @@ pub fn follow_the_meters(ui: &mut Ui, ctx: &Context<'_>) {
             ui.mixer_sel = 0;
         }
         ui.live = mixing.mode;
+        // **And what each deck holds, by name** (#464), asked of the library only when the
+        // recording changes — over a socket a lookup is a round trip.
+        for (i, deck) in mixing.decks.iter().enumerate() {
+            let had = ui.deck_names[i].as_ref().map(|(r, _)| *r);
+            if deck.recording != had {
+                ui.deck_names[i] = deck
+                    .recording
+                    .map(|r| (r, deck_name(ctx, r).unwrap_or_default()));
+            }
+        }
     }
     let want = ui.view() == View::Mixer;
     if want != ui.metering {
@@ -1635,6 +1649,36 @@ pub fn follow_the_meters(ui: &mut Ui, ctx: &Context<'_>) {
         ui.meter_board.update(&read, elapsed);
         ui.meter_at = Some(now);
     }
+}
+
+/// **A deck's track as one line** — #464: `Title — Artist · Am 8A`, from the library this
+/// view reads, with the key in its spelling and on the Camelot wheel DJ software uses.
+pub(crate) fn deck_name(
+    ctx: &Context<'_>,
+    recording: crate::audio::deck::Recording,
+) -> Option<String> {
+    let rows: &dyn crate::model::rows::Listing = ctx.library;
+    let copy = *rows.copies_of(&[recording]).get(&recording)?;
+    let slip = rows.listed(copy)?;
+    let listed = slip.listed();
+    let key = listed
+        .on(crate::model::id::Id::of_key(crate::model::facet::KEY))
+        .first()
+        .map(String::as_str);
+    Some(named(listed.title, listed.artist, key))
+}
+
+/// The line itself, from its parts — a key the library holds in any of its spellings is
+/// said one way, and one that does not parse is left out rather than guessed at.
+fn named(title: &str, artist: Option<&str>, key: Option<&str>) -> String {
+    let mut said = title.to_string();
+    if let Some(artist) = artist {
+        said.push_str(&format!(" — {artist}"));
+    }
+    if let Some(key) = key.and_then(crate::model::key::Key::parse) {
+        said.push_str(&format!(" · {} {}", key.written(), key.camelot()));
+    }
+    said
 }
 
 /// **What a tick does to stay in step with an engine**, in the order that makes it safe.
@@ -14745,6 +14789,7 @@ mod tests {
             grid: None,
             sync: false,
             armed: false,
+            recording: None,
             trim: 0.0,
             eq: crate::audio::mixing::Eq::flat(),
             filter: 0.0,
@@ -14985,6 +15030,7 @@ mod tests {
             grid: None,
             sync: false,
             armed: false,
+            recording: None,
             trim: 0.0,
             eq: crate::audio::mixing::Eq::flat(),
             filter: 0.0,
@@ -15095,6 +15141,64 @@ mod tests {
         };
         let out = render(&ui, &ctx, 130, 30);
         assert!(out.contains("nothing has said what the mixer is"), "{out}");
+    }
+
+    /// **A deck's line names its track and its key** — #464, the key in its spelling and on
+    /// the Camelot wheel, from any of the library's notations: open key's `1m` is `Am`.
+    #[test]
+    fn a_decks_line_names_its_track_and_key() {
+        assert_eq!(
+            named("Morse Code", Some("Roni Size"), Some("Am")),
+            "Morse Code — Roni Size · Am 8A"
+        );
+        assert_eq!(named("X", None, Some("1m")), named("X", None, Some("Am")));
+        assert_eq!(
+            named("X", None, Some("not a key")),
+            "X",
+            "a key not parsed is left out"
+        );
+    }
+
+    /// **The deck's strip names what is on it, above its clock** — #464: a recording from
+    /// this library on deck a is named on deck a's strip, by column, and not on deck b's.
+    #[test]
+    fn a_decks_strip_names_what_is_on_it() {
+        let store = fixture();
+        let noted = Noted::default();
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let rows: &dyn crate::model::rows::Listing = ctx.library;
+        let first = rows.rows()[0];
+        let title = rows.listed(first).unwrap().listed().title.to_string();
+        let recording = recording_of(&ctx, first).expect("a recording");
+        let mut mixing = a_mixing();
+        mixing.decks[0].recording = Some(recording);
+        *noted.3.lock().unwrap() = Some(mixing);
+        let mut ui = ui_of(&store, true);
+        press(&mut ui, &ctx, "<leader> 4");
+        follow_the_meters(&mut ui, &ctx);
+        let out = render(&ui, &ctx, 130, 34);
+        let lines: Vec<&str> = out.lines().collect();
+        let column = |needle: &str| {
+            lines
+                .iter()
+                .find_map(|l| l.find(needle).map(|at| l[..at].chars().count()))
+                .unwrap_or_else(|| panic!("no {needle:?}:\n{out}"))
+        };
+        let row = |needle: &str| lines.iter().position(|l| l.contains(needle)).unwrap();
+        let named = column(&title);
+        assert!(
+            named < column("deck b"),
+            "deck a's track named under deck b:\n{out}"
+        );
+        assert!(
+            row(&title) < row("▶ 0:30 / 5:00"),
+            "not above the clock:\n{out}"
+        );
+        assert_eq!(out.matches(&title).count(), 1, "named twice:\n{out}");
     }
 
     /// **Each deck says its tempo heard and where it is in its bar** — #450. Deck a: a 128

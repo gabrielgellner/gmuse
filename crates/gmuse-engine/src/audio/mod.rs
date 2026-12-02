@@ -1148,6 +1148,7 @@ impl PlayerHandle {
                 grid: known.grid,
                 trim_db: known.trim_db,
                 handover: false,
+                recording: known.recording,
             });
         }
         Ok(())
@@ -1308,6 +1309,7 @@ impl PlayerHandle {
                 grid: known.grid,
                 trim_db: known.trim_db + above,
                 handover: true,
+                recording: known.recording,
             });
         }
         self.set_mode(Mode::Dj);
@@ -1708,7 +1710,13 @@ impl PlayerHandle {
     /// **Where the beats fall on what is on a deck** — #442, or `None` with nothing loaded or
     /// nothing measured.
     pub fn deck_grid(&self, deck: deck::DeckId) -> Option<deck::Grid> {
-        self.grids.lock().ok()?[deck.index()]
+        self.grids.lock().ok()?[deck.index()].grid
+    }
+
+    /// **Which recording is on a deck** — #464, or `None` with nothing loaded or a file the
+    /// library was not asked about.
+    pub fn deck_recording(&self, deck: deck::DeckId) -> Option<deck::Recording> {
+        self.grids.lock().ok()?[deck.index()].recording
     }
 
     /// **The overview of what is on a deck** — #426, or `None` with nothing loaded yet.
@@ -1752,6 +1760,7 @@ impl PlayerHandle {
                 grid: self.deck_grid(d),
                 sync: self.deck_sync(d),
                 armed: self.deck_armed(d),
+                recording: self.deck_recording(d),
                 trim: self.deck_trim(d),
                 eq: mixing::Eq {
                     low: band(&self.deck(d).eq_low),
@@ -2062,6 +2071,7 @@ pub(crate) mod tests {
                 track.clone(),
                 deck::Known {
                     grid: Some(grid),
+                    recording: Some(gmuse_ids::id::Id::derived(b"on deck b")),
                     ..Default::default()
                 },
                 false,
@@ -2069,6 +2079,11 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(loaded(&player), Duration::from_secs(2));
         assert_eq!(player.deck_grid(DeckId::B), Some(grid));
+        // **And which recording it is** (#464), on deck b and in the mixing, and not on a.
+        let named = Some(gmuse_ids::id::Id::derived(b"on deck b"));
+        assert_eq!(player.deck_recording(DeckId::B), named);
+        assert_eq!(player.mixing().decks[1].recording, named);
+        assert_eq!(player.deck_recording(DeckId::A), None);
         assert_eq!(
             player.mixing().decks[1].grid,
             Some(grid),
@@ -2124,6 +2139,11 @@ pub(crate) mod tests {
             player.deck_grid(DeckId::B),
             None,
             "an unmeasured track kept the last one's grid"
+        );
+        assert_eq!(
+            player.deck_recording(DeckId::B),
+            None,
+            "a file the library was not asked about kept the last one's name"
         );
         assert!(
             !player.deck_playing(DeckId::B),

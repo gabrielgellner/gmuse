@@ -465,6 +465,7 @@ impl Transport for crate::audio::PlayerHandle {
             crate::audio::deck::Known {
                 grid: None,
                 trim_db,
+                recording: what.recording,
             },
             force,
         )
