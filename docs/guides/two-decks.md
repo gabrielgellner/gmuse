@@ -96,8 +96,9 @@ The routing and the cue mix are in view 5 with the other settings.
 
 ## Matching speed
 
-`<leader>4` is the mixer: the player and both decks side by side, each with its controls and a meter, and the mix's
-meter down the right. `l` and `h` move between strips and `j` down one; on a deck's **speed**:
+`<leader>4` is the mixer: while mixing, the two decks side by side, mirrored so their meters and faders meet in the
+middle, each with its controls, and the mix's meter down the right. `l` and `h` move between strips and `j` down one; on
+a deck's **speed**:
 
     =        a tenth of a percent faster
     -        a tenth of a percent slower

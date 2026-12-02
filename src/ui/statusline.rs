@@ -189,6 +189,14 @@ pub(super) fn modes(ui: &Ui, ctx: &Context<'_>) -> String {
         "[{}]",
         gmuse_library::next::scope_named(ui.playback.scope, ui.levels())
     ));
+    // **The recorder, since the mixer no longer has a row for it** — #465.
+    if ctx
+        .player
+        .and_then(|p| p.mixing())
+        .is_some_and(|m| m.recording)
+    {
+        out.push("[● rec]".into());
+    }
     if ui.playback.shuffle {
         out.push("[shuffle]".into());
     }

@@ -72,6 +72,10 @@ pub enum Role {
     MeterOver,
     /// **A deck's waveform** — #426, and the playhead's mark under it.
     Waveform,
+    /// **A channel's fader beside its meter** — #465: the filled part, and the track it
+    /// runs in, whose background is what is read.
+    Fader,
+    FaderTrack,
     /// **A track the library knows about and holds no file for** — #155.
     ///
     /// Its own role rather than a reuse of [`Role::Gutter`]'s grey, because
@@ -117,6 +121,8 @@ impl Role {
             Role::MeterHigh => "meter_high",
             Role::MeterOver => "meter_over",
             Role::Waveform => "waveform",
+            Role::Fader => "fader",
+            Role::FaderTrack => "fader_track",
         }
     }
 
@@ -159,6 +165,8 @@ impl Role {
         Role::MeterHigh,
         Role::MeterOver,
         Role::Waveform,
+        Role::Fader,
+        Role::FaderTrack,
     ];
 }
 
@@ -365,6 +373,8 @@ impl Default for Theme {
                 Role::MeterOver => Style::default().fg(Color::Red),
                 // The borders' blue: a waveform is the deck's picture, not a level.
                 Role::Waveform => Style::default().fg(Color::Blue),
+                Role::Fader => Style::default().fg(Color::Gray),
+                Role::FaderTrack => Style::default().bg(Color::Black),
             };
             styles.insert(role, style);
         }

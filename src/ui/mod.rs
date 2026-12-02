@@ -15084,34 +15084,27 @@ mod tests {
             })
         };
 
-        // **Listening: the player and the outputs, and no deck** (#453).
+        // **Listening: the player, and no deck** (#453); the recorder in the status line.
         noted.3.lock().unwrap().as_mut().unwrap().mode = crate::audio::Mode::Listen;
         follow_the_meters(&mut ui, &ctx);
         let out = render(&ui, &ctx, 130, 30);
-        for want in [
-            "4:mixer",
-            "player",
-            "out · 2 outputs",
-            "● recording the program",
-        ] {
+        for want in ["4:mixer", "player", "[● rec]"] {
             assert!(out.contains(want), "{want:?} missing:\n{out}");
         }
         assert!(!out.contains("deck a") && !out.contains(" DJ "), "{out}");
+        // **The outputs are the settings' now** (#465): no strip for them in the mixer.
+        assert!(
+            !out.contains("routing") && !out.contains("outputs"),
+            "{out}"
+        );
         assert!(line(&out, "speed", "4%"), "the player's speed:\n{out}");
         assert!(line(&out, "mid", "kill"), "a killed mid:\n{out}");
 
-        // **Mixing: the two decks and the outputs, and no player**, the badge saying so.
+        // **Mixing: the two decks, and no player**, the badge saying so.
         noted.3.lock().unwrap().as_mut().unwrap().mode = crate::audio::Mode::Dj;
         follow_the_meters(&mut ui, &ctx);
         let out = render(&ui, &ctx, 130, 30);
-        for want in [
-            "deck a",
-            "deck b",
-            "out · 2 outputs",
-            "▶ 0:30 / 5:00",
-            "· empty",
-            " DJ ",
-        ] {
+        for want in ["deck a", "deck b", "▶ 0:30 / 5:00", "· empty", " DJ "] {
             assert!(out.contains(want), "{want:?} missing:\n{out}");
         }
         assert!(
@@ -15199,6 +15192,51 @@ mod tests {
             "not above the clock:\n{out}"
         );
         assert_eq!(out.matches(&title).count(), 1, "named twice:\n{out}");
+    }
+
+    /// **The decks mirror, their meters meeting in the middle** — #465. Deck a's fader is just
+    /// outside its meter at its right edge — five cells in from its border — and deck b's is
+    /// the mirror, five in from its left border. Read off the bottom row inside the boxes,
+    /// where both faders are filled (deck a's at unity, deck b's at 30%) and the meters,
+    /// with nothing played, are empty.
+    #[test]
+    fn the_decks_mirror_with_their_faders_outside_their_meters() {
+        let store = fixture();
+        let noted = Noted::default();
+        *noted.3.lock().unwrap() = Some(a_mixing());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        press(&mut ui, &ctx, "<leader> 4");
+        follow_the_meters(&mut ui, &ctx);
+        let out = render(&ui, &ctx, 130, 30);
+        let lines: Vec<Vec<char>> = out.lines().map(|l| l.chars().collect()).collect();
+        // The last row inside the boxes: the one above their bottom borders.
+        let bottom = lines.iter().rposition(|l| l.contains(&'╰')).unwrap() - 1;
+        let row = &lines[bottom];
+        let borders: Vec<usize> = (0..row.len()).filter(|i| row[*i] == '│').collect();
+        assert!(borders.len() >= 4, "two boxes side by side:\n{out}");
+        let (a_right, b_left) = (borders[1], borders[2]);
+        assert_eq!(b_left, a_right + 1, "the boxes do not meet:\n{out}");
+        let filled = |c: char| c != ' ';
+        assert!(
+            filled(row[a_right - 5]),
+            "deck a's fader is not outside its meter:\n{out}"
+        );
+        assert!(
+            filled(row[b_left + 5]),
+            "deck b's fader is not mirrored:\n{out}"
+        );
+        // And the meters between them are the inner edge: empty, nothing having played.
+        for at in [a_right - 3, a_right - 1, b_left + 1, b_left + 3] {
+            assert_eq!(
+                row[at], ' ',
+                "a meter cell at {at} is not where the meter is:\n{out}"
+            );
+        }
     }
 
     /// **Each deck says its tempo heard and where it is in its bar** — #450. Deck a: a 128
