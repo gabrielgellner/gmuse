@@ -81,6 +81,9 @@ pub struct Tagged {
     /// to be able to say too.
     pub track_total: Option<u16>,
     pub disc_total: Option<u16>,
+    /// What key and tempo its tags say — #488, for a test about what mixes with what.
+    pub key: Option<crate::model::key::Key>,
+    pub bpm: Option<crate::model::spine::Bpm>,
 }
 
 impl Tagged {
@@ -138,6 +141,8 @@ impl Tagged {
             sample_rate: self.samplerate,
             channels: self.channels,
             length_ms: self.duration.as_millis() as u32,
+            key: self.key,
+            bpm: self.bpm,
             ..Default::default()
         }
     }

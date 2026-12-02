@@ -65,6 +65,9 @@ pub enum Source {
     /// Opened on the value it has, from [`Knob::choices`](crate::cmd::param::Knob::choices),
     /// so each row is the `:set` the line would have run.
     Values(crate::cmd::param::Knob),
+    /// **What mixes with the deck that is playing** — #488, `<leader>fm`: the tracks near its
+    /// tempo in a key beside its own, and `enter` loads one onto the other deck.
+    Mixes,
     /// **A crate to file into** — `a` in the info panel, `:file` with no name.
     ///
     /// The unordered collections with how much each holds, plus the name typed as a new
@@ -88,6 +91,9 @@ pub enum Chosen {
     /// because a copy's name is an id and nobody types one. `:info` reaches a recording;
     /// nothing on the line reaches *this row*, which is what the track picker is for.
     Track(CopyId),
+    /// **Load this copy onto a deck** — #488. Not a command for the same reason as `Track`:
+    /// `:deck b load` loads the selection, and a picked row is not the selection.
+    Load(CopyId, crate::audio::deck::DeckId),
 }
 
 /// One candidate: what it looks like, what it is, and what to say about it.
@@ -204,7 +210,7 @@ impl Source {
     /// Where a picker over this opens — see [`Focus`].
     pub fn focus(self) -> Focus {
         match self {
-            Source::Views | Source::Values(_) => Focus::List,
+            Source::Views | Source::Values(_) | Source::Mixes => Focus::List,
             Source::Tracks | Source::Groups | Source::Among(_) | Source::Crates => Focus::Search,
         }
     }
@@ -259,6 +265,7 @@ impl Picker {
             Source::Among(kind) => kind.to_string(),
             Source::Views => "views".to_string(),
             Source::Crates => "file in".to_string(),
+            Source::Mixes => "mixes".to_string(),
             // The knob and what it does, so a picker of three words says what they are for.
             Source::Values(knob) => {
                 let p = knob.param();

@@ -28,6 +28,7 @@ pub(super) fn candidates(
         Source::Views => views(ui),
         Source::Crates => file_in(ui, needle),
         Source::Values(knob) => values(ui, ctx, knob),
+        Source::Mixes => mixes(ui, ctx, predicate),
     }
 }
 
@@ -51,9 +52,120 @@ fn values(ui: &Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) -> Vec<Cand
 
 fn tracks(ui: &Ui, ctx: &Context<'_>, predicate: Option<&str>) -> Vec<Candidate> {
     let rows: &dyn Listing = ctx.library;
+    matching(ui, ctx, predicate)
+        .into_iter()
+        .filter_map(|id| {
+            let row = Listing::listed(rows, id)?;
+            // **The rendered row, not the raw fields** — what you see is what you match,
+            // the rule the completion menu follows.
+            Some(Candidate::new(
+                ui.track_line
+                    .render_about(&row.listed(), about_row(&ui.listened, rows, id)),
+                Chosen::Track(id),
+            ))
+        })
+        .collect()
+}
+
+/// **The deck to mix with, what it sounds like, and where a pick goes** — #488, or why there
+/// is nothing to mix with, said as the picker opens.
+pub(super) fn mixing_with(
+    ctx: &Context<'_>,
+) -> Result<(crate::ui::mixes::Pair, crate::ui::mixes::Heard, bool), String> {
+    use crate::ui::mixes;
+    let mixing = ctx
+        .player
+        .and_then(|p| p.mixing())
+        .ok_or("no decks here to mix with")?;
+    let pair = mixes::pair(&mixing)?;
+    let deck = &mixing.decks[pair.playing.index()];
+    let recording = deck.recording.ok_or("no deck has a track to mix with")?;
+    let rows: &dyn Listing = ctx.library;
+    let copy = *rows
+        .copies_of(&[recording])
+        .get(&recording)
+        .ok_or("the playing track is not in this library")?;
+    let (key, bpm) = key_and_tempo(rows, copy);
+    let deck_name = pair.playing.label();
+    let key = key.ok_or(format!("deck {deck_name}'s track has no key"))?;
+    let bpm = bpm
+        .or(deck.grid.map(|g| g.bpm()))
+        .ok_or(format!("deck {deck_name}'s track has no tempo"))?;
+    let heard = mixes::Heard::of(key, bpm, deck.rate, deck.keylock);
+    Ok((pair, heard, mixing.decks[pair.free.index()].keylock))
+}
+
+/// A row's key, read from any of its spellings, and its tempo in beats a minute.
+fn key_and_tempo(
+    rows: &dyn Listing,
+    id: crate::model::rows::CopyId,
+) -> (Option<crate::model::key::Key>, Option<f64>) {
+    let Some(slip) = Listing::listed(rows, id) else {
+        return (None, None);
+    };
+    let key = slip
+        .listed()
+        .on(crate::model::id::Id::of_key(crate::model::facet::KEY))
+        .first()
+        .and_then(|k| crate::model::key::Key::parse(k));
+    let bpm = slip.bpm.map(|b| f64::from(b.hundredths()) / 100.0);
+    (key, bpm)
+}
+
+/// **The tracks that mix with the playing deck** — #488: each one's key as it would sound on the
+/// free deck, the speed it would need, best first — the same key, its relative, a fifth — and
+/// the nearest tempo first within each. The filter half narrows them, `genre=house`.
+fn mixes(ui: &Ui, ctx: &Context<'_>, predicate: Option<&str>) -> Vec<Candidate> {
+    let Ok((pair, heard, locked)) = mixing_with(ctx) else {
+        return Vec::new();
+    };
+    let rows: &dyn Listing = ctx.library;
+    let playing = ctx
+        .player
+        .and_then(|p| p.mixing())
+        .and_then(|m| m.decks[pair.playing.index()].recording);
+    let mut found: Vec<(crate::ui::mixes::Fit, Candidate)> = matching(ui, ctx, predicate)
+        .into_iter()
+        .filter(|id| playing.is_none() || Listing::recording_of(rows, *id) != playing)
+        .filter_map(|id| {
+            let (Some(key), Some(bpm)) = key_and_tempo(rows, id) else {
+                return None;
+            };
+            let fit = crate::ui::mixes::fits(heard, key, bpm, locked)?;
+            let row = Listing::listed(rows, id)?;
+            let candidate = Candidate::new(
+                ui.track_line
+                    .render_about(&row.listed(), about_row(&ui.listened, rows, id)),
+                Chosen::Load(id, pair.free),
+            )
+            .detail(format!(
+                "{} {} · {bpm:.1} {}",
+                fit.key.written(),
+                fit.key.camelot(),
+                crate::ui::mixes::percent(fit.speed)
+            ))
+            .category(fit.relation.word());
+            Some((fit, candidate))
+        })
+        .collect();
+    found.sort_by(|(a, _), (b, _)| {
+        a.relation
+            .cmp(&b.relation)
+            .then((a.speed - 1.0).abs().total_cmp(&(b.speed - 1.0).abs()))
+    });
+    found.into_iter().map(|(_, c)| c).collect()
+}
+
+/// **The rows the filter half keeps**, or every row with none.
+fn matching(
+    ui: &Ui,
+    ctx: &Context<'_>,
+    predicate: Option<&str>,
+) -> Vec<crate::model::rows::CopyId> {
+    let rows: &dyn Listing = ctx.library;
     // **The predicate narrows before the needle ranks**, which is what makes the two
     // halves compose rather than compete.
-    let matches = predicate
+    predicate
         .and_then(|src| crate::query::filter::Filter::parse(src).ok())
         .map(|f| {
             let env = crate::query::filter::Env {
@@ -77,20 +189,7 @@ fn tracks(ui: &Ui, ctx: &Context<'_>, predicate: Option<&str>) -> Vec<Candidate>
                 })
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_else(|| Listing::rows(rows));
-    matches
-        .into_iter()
-        .filter_map(|id| {
-            let row = Listing::listed(rows, id)?;
-            // **The rendered row, not the raw fields** — what you see is what you match,
-            // the rule the completion menu follows.
-            Some(Candidate::new(
-                ui.track_line
-                    .render_about(&row.listed(), about_row(&ui.listened, rows, id)),
-                Chosen::Track(id),
-            ))
-        })
-        .collect()
+        .unwrap_or_else(|| Listing::rows(rows))
 }
 
 /// **Two kinds, kept apart rather than merged** (#119). "Is this a list somebody made or

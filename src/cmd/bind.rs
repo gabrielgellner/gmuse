@@ -193,6 +193,8 @@ pub const DEFAULTS: &[&str] = &[
     // The views, and the two *drawings* of view 1 that the numbered strip shows
     // as one tab (#277). Speculative and cheap to delete — `view-model.md` §10.
     "bind common \"<leader> f v\" find views",
+    // **What mixes with the deck that is playing** — #488: in key and near its tempo.
+    "bind common \"<leader> f m\" find mixes",
     // **`<leader>` and the view's number** — #420, `ui-direction.md` §4. #278 asked
     // what bare digits would cost and the answer was every count; behind the leader
     // they cost nothing and give the stable positions that were the case for them.

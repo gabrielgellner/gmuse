@@ -51,6 +51,28 @@ which for a long FLAC is a moment.
 **A deck that is playing will not take a load.** A slip of the finger mid-mix cannot cut off what the room is hearing;
 the capital `L` is the one that does it anyway. The same from the line is `:deck a load` and `:deck a load force`.
 
+## Finding what mixes next
+
+    <leader>fm       what mixes with the deck that is playing
+    enter            load it onto the other deck
+
+A picker over the tracks that would sit beside the playing deck: **within 6% of its tempo**, and **in its key or next to
+it on the Camelot wheel** — the same key, its relative major or minor, or a fifth either way. The best come first: the
+same key before its neighbours, and the nearest tempo first within each. Each row says the key it would be heard in, its
+tempo, and how far the other deck's pitch would move to meet it.
+
+**Keys are taken as they will sound.** A deck sped up without key lock is a deck transposed: 6% is a semitone. So the
+playing deck's key is the one it is heard in at its speed, and a track's is the one it would be heard in once brought to
+that tempo — unless the deck it is going onto has key lock on, when it stays in its own. Turning key lock on deck b
+changes what the picker offers for deck b.
+
+The deck to mix with is the one playing; with neither playing, the one with a track on it. With both playing there is
+nowhere to load, and the picker says so rather than opening. Tracks without a key or a tempo in the library are left
+out.
+
+**Genre is not matched, but it is one filter away**: the input is the same as every picker's, so `genre=house` narrows
+the list and `burial` ranks it. A pick onto a deck that is playing is refused like any load.
+
 ## Seeing where you are
 
 In the mixer (`<leader>4`) a loaded deck shows its whole track as a **waveform** under its clock — loud passages tall,

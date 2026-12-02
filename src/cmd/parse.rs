@@ -1021,9 +1021,10 @@ fn picker_source(rest: &str) -> Result<crate::ui::picker::Source, ParseError> {
         "" | "tracks" => Ok(crate::ui::picker::Source::Tracks),
         "groups" => Ok(crate::ui::picker::Source::Groups),
         "views" => Ok(crate::ui::picker::Source::Views),
+        "mixes" => Ok(crate::ui::picker::Source::Mixes),
         other => Err(ParseError::Bad(
             other.into(),
-            "picker source — `tracks`, `groups` or `views`",
+            "picker source — `tracks`, `groups`, `views` or `mixes`",
         )),
     }
 }
@@ -1435,6 +1436,7 @@ pub fn format(cmd: &Command) -> String {
             crate::ui::picker::Source::Tracks => "find".into(),
             crate::ui::picker::Source::Groups => "find groups".into(),
             crate::ui::picker::Source::Views => "find views".into(),
+            crate::ui::picker::Source::Mixes => "find mixes".into(),
             // **Not a `:find` anybody types.** A handed-over set is opened by
             // `:info` finding several, so there is no line that produces one
             // and nothing for this to write back.
