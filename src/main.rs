@@ -2930,6 +2930,13 @@ fn run_tui(
 
     let mut terminal = ratatui::init();
     hold_on(state.hold_capable);
+    // **The window says it is gmuse** (#462), so a terminal's config can hand it keys by the
+    // title — kitty keeps Cmd-h, Cmd-k and Cmd-l for itself unless a `--when-focus-on
+    // title:gmuse` map gives them to the program, as vimtracker's notes set out.
+    let _ = ratatui::crossterm::execute!(
+        std::io::stdout(),
+        ratatui::crossterm::terminal::SetTitle("gmuse")
+    );
     let result = loop {
         let stop = {
             let ctx = gmuse::ui::Context {
