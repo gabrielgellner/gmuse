@@ -522,6 +522,8 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
     // **And when they were last read**, so a burst of requests waking this loop cannot push
     // the topic past §7.8's 30 Hz: a window is at least a thirtieth of a second.
     let mut metered_at = std::time::Instant::now();
+    // **The CPU figure, twice a second** (#486), said only when it moves.
+    let mut loaded: Option<crate::audio::Load> = None;
 
     while !stop.load(Ordering::Acquire) {
         // **A timeout, not a blocking receive.** §5.1: this thread must wake on
@@ -937,6 +939,20 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                     ));
                 }
                 metered = !meters.silent();
+            }
+        }
+
+        // **How hard the audio is working** — #486: the callback's share of its deadline,
+        // on the engine topic every view follows, so the corner always has a figure.
+        let load = player.cpu_load();
+        if loaded != Some(load) {
+            loaded = Some(load);
+            if let Some(engine) = engine.get().and_then(|weak| weak.upgrade()) {
+                engine.publish(&Event::keyed(
+                    Topic::Engine,
+                    "load",
+                    serde_json::json!({ "load": load }),
+                ));
             }
         }
 

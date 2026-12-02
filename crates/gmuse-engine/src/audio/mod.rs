@@ -579,6 +579,13 @@ pub struct Shared {
     pub segment_seq: AtomicU64,
     /// Times the ring ran dry while audio was still owed.
     pub underruns: AtomicU32,
+    /// **The callback's time, and the time its buffers lasted** — #486, nanoseconds summed
+    /// since a reader last took them: their ratio is how much of the deadline the callback
+    /// spends, which is the CPU figure in the corner. See [`Shared::account`].
+    pub busy_nanos: AtomicU64,
+    pub budget_nanos: AtomicU64,
+    /// Callbacks that took longer than their buffer lasted, since the engine started.
+    pub late: AtomicU64,
     /// Frames missing at the most recent underrun, and the ring's capacity in
     /// frames. Recorded by the callback as plain atomic stores — the log is
     /// written elsewhere, because the callback may not touch a file.
@@ -710,6 +717,18 @@ pub struct Sounding {
 }
 
 impl Shared {
+    /// **One callback's cost, counted** — #486: `spent` nanoseconds rendering `frames` at
+    /// `rate`. Three atomic adds, so the callback may call it; the clock read that gives
+    /// `spent` is the callback's, beside it.
+    pub fn account(&self, spent: u64, frames: usize, rate: u32) {
+        let budget = (frames as u64).saturating_mul(1_000_000_000) / u64::from(rate.max(1));
+        self.busy_nanos.fetch_add(spent, Ordering::Relaxed);
+        self.budget_nanos.fetch_add(budget, Ordering::Relaxed);
+        if spent > budget {
+            self.late.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// The most recent frame-to-instant mapping, or `None` if no stream has
     /// published one yet.
     ///
@@ -822,6 +841,9 @@ impl Shared {
             segment_speed: AtomicU64::new(1.0f64.to_bits()),
             segment_seq: AtomicU64::new(0),
             underruns: AtomicU32::new(0),
+            busy_nanos: AtomicU64::new(0),
+            budget_nanos: AtomicU64::new(0),
+            late: AtomicU64::new(0),
             last_short_frames: AtomicU32::new(0),
             state: AtomicU8::new(State::Stopped as u8),
             volume: AtomicU32::new(1.0f32.to_bits()),
@@ -913,6 +935,24 @@ pub struct PlayerHandle {
     /// kept against the load they were set on, so a new track's marks start empty without
     /// anyone clearing them.
     marks: std::sync::Mutex<[(u64, Marks); deck::DECKS]>,
+    /// **The last CPU figure, and when it was taken** — #486, [`PlayerHandle::load`].
+    load: std::sync::Mutex<(Option<std::time::Instant>, Load)>,
+}
+
+/// **How often the CPU figure moves** — #486, vimtracker's half second: steady enough to
+/// read, quick enough to see a deck engage.
+pub const LOAD_EVERY: Duration = Duration::from_millis(500);
+
+/// **How hard the audio is working** — #486.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Load {
+    /// The callback's time as a percentage of the time its buffers last: 100 is the
+    /// deadline, and past it the device is fed late.
+    pub cpu: f32,
+    /// Callbacks over their deadline, since the engine started.
+    pub late: u64,
+    /// Times the player's ring ran dry, since the engine started.
+    pub underruns: u64,
 }
 
 /// **A load refused**, because the deck is playing and the load was not forced — #416,
@@ -1035,6 +1075,7 @@ impl PlayerHandle {
             overviews,
             grids,
             marks: std::sync::Mutex::new([(0, Marks::default()); deck::DECKS]),
+            load: std::sync::Mutex::new((None, Load::default())),
         })
     }
 
@@ -1119,6 +1160,7 @@ impl PlayerHandle {
             overviews,
             grids,
             marks: std::sync::Mutex::new([(0, Marks::default()); deck::DECKS]),
+            load: std::sync::Mutex::new((None, Load::default())),
         })
     }
 
@@ -1546,6 +1588,33 @@ impl PlayerHandle {
 
     pub fn deck_pfl(&self, deck: deck::DeckId) -> bool {
         self.deck(deck).pfl.load(Ordering::Relaxed)
+    }
+
+    /// **How hard the audio is working** — #486: the callback's share of its deadline since
+    /// the figure was last taken, at most every [`LOAD_EVERY`], and the counts of late
+    /// callbacks and underruns. Asked more often, it says the last figure again, so a reader
+    /// that asks every frame and one that asks twice a second see the same number.
+    pub fn cpu_load(&self) -> Load {
+        let mut held = self.load.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        if held.0.is_none_or(|at| now - at >= LOAD_EVERY) {
+            let busy = self.shared.busy_nanos.swap(0, Ordering::Relaxed);
+            let budget = self.shared.budget_nanos.swap(0, Ordering::Relaxed);
+            let cpu = if budget > 0 {
+                (busy as f64 / budget as f64 * 100.0) as f32
+            } else {
+                0.0
+            };
+            *held = (
+                Some(now),
+                Load {
+                    cpu,
+                    late: self.shared.late.load(Ordering::Relaxed),
+                    underruns: u64::from(self.shared.underruns.load(Ordering::Relaxed)),
+                },
+            );
+        }
+        held.1
     }
 
     /// Where a deck's playhead is, and how long its track is; `None` with nothing loaded.
@@ -2081,6 +2150,60 @@ fn jog_to(grid: &deck::Grid, at: f64, by: f64) -> f64 {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// **A callback's cost is its time over its buffer's** — #486. 512 frames at 48 kHz last
+    /// 10,666,666 ns, worked out here; two callbacks of 2 ms and one of 12 ms are 16 ms over
+    /// 32 ms of buffers, and the 12 ms one ran late. Read back from the atomics themselves.
+    #[test]
+    fn a_callbacks_cost_is_its_time_over_its_buffers() {
+        let shared = Shared::new();
+        let budget = 512u64 * 1_000_000_000 / 48_000;
+        assert_eq!(budget, 10_666_666);
+        shared.account(2_000_000, 512, 48_000);
+        shared.account(2_000_000, 512, 48_000);
+        assert_eq!(
+            shared.late.load(Ordering::Relaxed),
+            0,
+            "nothing was late yet"
+        );
+        shared.account(12_000_000, 512, 48_000);
+        assert_eq!(shared.busy_nanos.load(Ordering::Relaxed), 16_000_000);
+        assert_eq!(shared.budget_nanos.load(Ordering::Relaxed), 3 * budget);
+        assert_eq!(shared.late.load(Ordering::Relaxed), 1, "the 12 ms callback");
+    }
+
+    /// **The CPU figure moves twice a second, and says the same in between** — #486. A
+    /// headless engine's own callbacks give a figure between nothing and the deadline; a
+    /// second of callback time put in by hand does not show until [`LOAD_EVERY`] has passed,
+    /// and then it does — so the hold is the reason it did not, and not a figure that never
+    /// moves.
+    #[test]
+    fn the_cpu_figure_moves_twice_a_second() {
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let first = player.cpu_load();
+        std::thread::sleep(LOAD_EVERY + Duration::from_millis(100));
+        let measured = player.cpu_load();
+        assert!(
+            measured.cpu > 0.0 && measured.cpu < 100.0,
+            "a headless engine idling costs {}% of its deadline",
+            measured.cpu
+        );
+        assert_ne!(first, measured, "the figure never moved");
+        player.shared.account(1_000_000_000, 512, 48_000);
+        assert_eq!(
+            player.cpu_load(),
+            measured,
+            "it moved before its half second"
+        );
+        std::thread::sleep(LOAD_EVERY + Duration::from_millis(100));
+        let after = player.cpu_load();
+        assert!(
+            after.cpu > 100.0,
+            "a second of work in half a second reads {}%",
+            after.cpu
+        );
+        assert!(after.late >= 1, "the long callback was not counted late");
+    }
+
     /// **Key lock is a deck's, said, and stays across a load** — #482; and a build without
     /// it refuses it rather than saying it is on. Asked of the handle, read back from what
     /// the engine says of its decks.

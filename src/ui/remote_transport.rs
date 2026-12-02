@@ -74,6 +74,8 @@ struct Heard {
     /// **The last meters, and when** — #426. Stale is silence: the engine says silence once
     /// and then nothing, and a dropped subscription says nothing at all.
     meters: Option<(crate::audio::meter::Meters, Instant)>,
+    /// **The engine's CPU figure** — #486, as it last said it.
+    load: Option<crate::audio::Load>,
     /// **Each deck's overview, and the length it was asked for at** — #426. From the news when
     /// a deck loads, or asked for once when the mixing says a deck holds a track of a length
     /// this has not asked about: a view that attached after the load has had no news.
@@ -94,6 +96,7 @@ impl Default for Heard {
             fader: 1.0,
             mixing: None,
             meters: None,
+            load: None,
             overviews: [None, None],
             details: [None, None],
         }
@@ -278,6 +281,11 @@ impl Remote {
                                     }
                                 }
                                 Topic::Engine => {
+                                    if let Ok(load) =
+                                        serde_json::from_value(event.body["load"].clone())
+                                    {
+                                        heard.lock().expect("heard").load = Some(load);
+                                    }
                                     // A deck's overview comes with its news, once a load.
                                     if let (Some(deck), Some(bins), Some(length)) = (
                                         event.body["deck"]
@@ -701,8 +709,16 @@ impl Transport for Remote {
         self.line(&format!("vol {:+}", by * 100.0));
     }
 
+    /// **The engine's count**, from its CPU figure (#486): it used to be 0 here, so an
+    /// attached view never said the engine had run dry.
     fn underruns(&self) -> u32 {
-        0
+        let held = self.heard.lock().expect("heard");
+        held.load
+            .map_or(0, |l| u32::try_from(l.underruns).unwrap_or(u32::MAX))
+    }
+
+    fn cpu_load(&self) -> Option<crate::audio::Load> {
+        self.heard.lock().expect("heard").load
     }
 
     fn last_short_frames(&self) -> u32 {
@@ -840,6 +856,7 @@ mod tests {
             fader: 1.0,
             mixing: None,
             meters: None,
+            load: None,
             overviews: [None, None],
             details: [None, None],
         };

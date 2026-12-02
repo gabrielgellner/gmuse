@@ -7003,3 +7003,11 @@ Read these for the audio plumbing. None of them implement cmus's library model â
   - **Measured in the running player** (`examples/what_speed_costs â€¦ 1.04 60 decks-lock`, 48 kHz, load average near 9):
     both decks playing at +4% cost 0.60 s of CPU a minute plain and 1.85 s key-locked, about 1% of a core a deck, no
     underruns. Over the ~1% target, as the deck strips are; ordinary listening never runs it.
+
+- **2026-12-02** **The callback reads a clock, to say what it costs (#486).** The CPU figure in the corner is the
+  callback's time over the time its buffer lasts, vimtracker's measure, so the callback reads `Instant::now` before and
+  after rendering and adds three atomics. The invariant forbids any syscall, and this is not one: `Instant::now` is
+  `mach_absolute_time` on macOS, read from the commpage, and `clock_gettime(CLOCK_MONOTONIC)` through the vDSO on Linux;
+  neither enters the kernel. Recorded because "reads a clock" sounds like what the rule forbids, and a platform where
+  the clock is a real syscall would make it one. The figure travels on the `engine` topic twice a second, and the
+  media-keys client, which re-asked what is playing on every event, passes it over.

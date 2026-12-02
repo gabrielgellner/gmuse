@@ -32,6 +32,27 @@ pub fn tabs(theme: &Theme, current: View) -> Paragraph<'static> {
     Paragraph::new(Line::from(spans))
 }
 
+/// **How hard the audio is working, at the right of the tab row** — #486, vimtracker's
+/// system readout: the callback's share of its deadline, and — only once there are any —
+/// callbacks that ran late and underruns, in the colour that says something went wrong.
+pub fn system(theme: &Theme, load: crate::audio::Load) -> Line<'static> {
+    let mut spans = vec![Span::styled(
+        format!("CPU {:>2.0}% ", load.cpu),
+        theme.get(Role::StatusDim),
+    )];
+    let trouble = theme.get(Role::StatusUnderrun);
+    if load.late > 0 {
+        spans.push(Span::styled(format!(" late {} ", load.late), trouble));
+    }
+    if load.underruns > 0 {
+        spans.push(Span::styled(
+            format!(" underruns {} ", load.underruns),
+            trouble,
+        ));
+    }
+    Line::from(spans).alignment(ratatui::layout::Alignment::Right)
+}
+
 /// **The second row: what was just said, or nothing** — #425, vimtracker's message line.
 /// The `:` line takes this row when it is open, as vim's command line does.
 pub fn message<'a>(ui: &'a Ui) -> Paragraph<'a> {

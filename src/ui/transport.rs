@@ -334,6 +334,12 @@ pub trait Transport {
         None
     }
 
+    /// **How hard the audio is working** — #486: the CPU figure in the corner. `None` where
+    /// nothing measures.
+    fn cpu_load(&self) -> Option<crate::audio::Load> {
+        None
+    }
+
     /// **Start or stop being told the meters** — #426. They are twenty events a second, so a
     /// view asks for them while it draws them and not otherwise; a player in this process
     /// measures whether asked or not, and has nothing to start.
@@ -545,6 +551,9 @@ impl Transport for crate::audio::PlayerHandle {
     }
     fn underruns(&self) -> u32 {
         crate::audio::PlayerHandle::underruns(self)
+    }
+    fn cpu_load(&self) -> Option<crate::audio::Load> {
+        Some(crate::audio::PlayerHandle::cpu_load(self))
     }
     fn set_on_device_gone(&self, to: crate::audio::OnDeviceGone) {
         crate::audio::PlayerHandle::set_on_device_gone(self, to);

@@ -103,16 +103,22 @@ fn key_of(event: MediaControlEvent) -> Option<Key> {
 fn follow(client: &Client, mut controls: MediaControls, keys: &Receiver<Key>, here: &str) -> ! {
     let mut shown: Option<NowPlaying> = None;
     let mut claimed = false;
+    // Whether to ask again: from the start, after a key, and after any event but the
+    // engine's CPU figure.
+    let mut ask = true;
     loop {
         // Before waiting, so the system knows what is playing from the start: a
         // key pressed before the first event still has somewhere to go.
-        match now_playing(client, shown.as_ref(), here) {
-            Ok(now) => {
-                show(&mut controls, &now, &mut claimed);
-                shown = Some(now);
+        if ask {
+            match now_playing(client, shown.as_ref(), here) {
+                Ok(now) => {
+                    show(&mut controls, &now, &mut claimed);
+                    shown = Some(now);
+                }
+                Err(e) => gone_or(&e, "could not ask what is playing"),
             }
-            Err(e) => gone_or(&e, "could not ask what is playing"),
         }
+        ask = true;
 
         select! {
             recv(keys) -> key => {
@@ -123,14 +129,23 @@ fn follow(client: &Client, mut controls: MediaControls, keys: &Receiver<Key>, he
                 }
             }
             recv(client.events()) -> event => {
-                if event.is_err() {
+                let Ok(event) = event else {
                     // The reader thread dropped the sender: the engine closed
                     // the connection, and there is nothing left to control.
                     std::process::exit(0);
-                }
+                };
+                // **The CPU figure is not news about what is playing** (#486): it comes
+                // twice a second on `engine`, and asking again for each would make this
+                // a steady poll rather than a few calls a track.
+                ask = !is_load(&event.body);
             }
         }
     }
+}
+
+/// Whether an event is only the engine's CPU figure — #486.
+fn is_load(body: &serde_json::Value) -> bool {
+    body.get("load").is_some()
 }
 
 /// What the engine says is playing, with the length and cover carried over or looked up.
@@ -234,4 +249,25 @@ fn gone_or(error: &ClientError, doing: &str) {
         std::process::exit(0);
     }
     eprintln!("gmuse media-keys: {doing}: {error}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **Only the CPU figure is passed over** — #486: the engine's load event is not news
+    /// about what is playing, and every other event on `engine` — a resync, a lost
+    /// device — still is. The load body is the engine's own shape.
+    #[test]
+    fn only_the_cpu_figure_is_passed_over() {
+        let load = serde_json::json!({ "load": { "cpu": 3.0, "late": 0, "underruns": 0 } });
+        assert!(is_load(&load));
+        for news in [
+            serde_json::json!({ "resync_required": true }),
+            serde_json::json!({ "device_gone": "speakers", "paused": true }),
+            serde_json::json!({ "state": "playing" }),
+        ] {
+            assert!(!is_load(&news), "{news} was passed over");
+        }
+    }
 }

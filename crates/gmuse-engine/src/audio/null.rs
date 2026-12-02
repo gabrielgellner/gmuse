@@ -65,6 +65,9 @@ impl Sink {
             .spawn(move || {
                 let mut clock = Metronome::new(per_buffer, std::time::Instant::now());
                 while !stopping.load(Ordering::Relaxed) {
+                    // Timed as the device's callback is (#486), so a headless engine has a
+                    // CPU figure too.
+                    let started = std::time::Instant::now();
                     device::process(
                         &mut rt,
                         &mut out,
@@ -73,6 +76,8 @@ impl Sink {
                             playback_nanos: callback_nanos.saturating_add(per_buffer_nanos),
                         },
                     );
+                    let spent = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    rt.shared.account(spent, period, rate);
                     callback_nanos = callback_nanos.saturating_add(per_buffer_nanos);
                     if pace == Pace::RealTime
                         && let Some(wait) = clock.wait(std::time::Instant::now())
