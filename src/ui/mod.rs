@@ -16,6 +16,7 @@ pub mod holding_remote;
 pub mod list;
 mod meter;
 mod mixer;
+mod mixes;
 pub mod picker;
 mod reading;
 pub mod remote_transport;
@@ -3461,6 +3462,24 @@ fn open_picker(ui: &mut Ui, ctx: &Context<'_>, source: crate::ui::picker::Source
         type_value(ui, ctx, knob);
         return;
     }
+    // **Nothing to mix with is said, not shown as an empty list** — #488: an empty picker
+    // cannot tell "no deck is playing" from "nothing in your library fits".
+    if source == crate::ui::picker::Source::Mixes {
+        match sources::mixing_with(ctx) {
+            Err(why) => {
+                ui.notify(why);
+                return;
+            }
+            Ok((pair, heard, _)) => ui.notify(format!(
+                "with deck {}: {} {} at {:.1} — enter loads onto deck {}",
+                pair.playing.label(),
+                heard.key.written(),
+                heard.key.camelot(),
+                heard.bpm,
+                pair.free.label()
+            )),
+        }
+    }
     ui.picker = Some(crate::ui::picker::Picker::new(source));
     refresh_picker(ui, ctx);
 }
@@ -3498,6 +3517,35 @@ fn refresh_picker(ui: &mut Ui, ctx: &Context<'_>) {
     let shown = crate::ui::picker::rank(candidates, &needle);
     if let Some(picker) = ui.picker.as_mut() {
         picker.show(shown);
+    }
+}
+
+/// **One copy onto a deck** — `:deck a load` with the selection, and a pick from the mixes
+/// picker (#488) with its row.
+fn load_onto(
+    ui: &mut Ui,
+    ctx: &Context<'_>,
+    deck: crate::audio::deck::DeckId,
+    id: CopyId,
+    force: bool,
+) {
+    let Some((source, _)) = source_for(ui, ctx, id) else {
+        ui.notify("no copy of that is held");
+        return;
+    };
+    if let Some(p) = ctx.player
+        && let Err(why) = p.load_deck(
+            deck,
+            crate::ui::transport::Loading {
+                recording: recording_of(ctx, id),
+                view: None,
+                playlist: None,
+                source,
+            },
+            force,
+        )
+    {
+        ui.notify(why);
     }
 }
 
@@ -3612,6 +3660,8 @@ fn choose_from_picker(ui: &mut Ui, ctx: &Context<'_>) {
                 point_sorted_at(ui, at);
             }
         }
+        // **Not forced**: a pick onto a deck that is playing is refused as `:deck b load` is.
+        Chosen::Load(id, deck) => load_onto(ui, ctx, deck, id, false),
         // **Whatever the row runs, as if typed** — #421. The arms that were here did
         // what `:view in=…`, `:info` and `:file` do, by code of their own.
         Chosen::Run(cmd) => execute(ui, ctx, cmd),
@@ -4240,24 +4290,7 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 ui.notify("nothing selected to load");
                 return;
             };
-            let Some((source, _)) = source_for(ui, ctx, id) else {
-                ui.notify("no copy of that is held");
-                return;
-            };
-            if let Some(p) = ctx.player
-                && let Err(why) = p.load_deck(
-                    deck,
-                    crate::ui::transport::Loading {
-                        recording: recording_of(ctx, id),
-                        view: None,
-                        playlist: None,
-                        source,
-                    },
-                    force,
-                )
-            {
-                ui.notify(why);
-            }
+            load_onto(ui, ctx, deck, id, force);
         }
         Command::Deck(deck, verb) => {
             if let Some(p) = ctx.player
@@ -15384,6 +15417,129 @@ mod tests {
             "not above the clock:\n{out}"
         );
         assert_eq!(out.matches(&title).count(), 1, "named twice:\n{out}");
+    }
+
+    /// **`<leader>fm` lists what mixes with the playing deck, and `enter` loads it onto the other
+    /// one** — #488. Deck a plays A minor at 124 with deck b free. The answer is written out by
+    /// hand — the same key nearest in tempo first, then the relative major, then a fifth — and
+    /// the four tracks that must not be there each fail for one reason: too far in tempo, a key
+    /// off the wheel's neighbours, no key at all, and the playing track itself. The load is
+    /// checked against the row's own locator, read from the listing.
+    #[test]
+    fn the_mixes_picker_finds_what_mixes_and_loads_it_onto_the_free_deck() {
+        use crate::model::key::Key;
+        use crate::model::spine::Bpm;
+        let mut store = Scan::new();
+        let tracks = [
+            ("Playing", Some("Am"), Some("124")),
+            ("Same Key Near", Some("Am"), Some("125")),
+            ("Same Key", Some("Am"), Some("122")),
+            ("Relative", Some("C"), Some("124")),
+            ("Fifth", Some("Em"), Some("126")),
+            // A semitone under, 6% slow: taken up to 124 on a deck without key lock it sounds
+            // in A minor, and on one with it stays in G♯ minor, which does not mix.
+            ("Semitone Down", Some("G#m"), Some("117")),
+            ("Far Tempo", Some("Am"), Some("100")),
+            ("Wrong Key", Some("F#m"), Some("124")),
+            ("No Key", None, Some("124")),
+        ];
+        for (n, (title, key, bpm)) in tracks.iter().enumerate() {
+            store.upsert(identified(Track {
+                path: PathBuf::from(format!("/m/mix/{n}.flac")),
+                artist: Some("Someone".into()),
+                album: Some("Mixes".into()),
+                title: Some((*title).into()),
+                tracknumber: Some(n as u32 + 1),
+                duration: Duration::from_secs(300),
+                key: key.and_then(Key::parse),
+                bpm: bpm.and_then(Bpm::parse),
+                ..Default::default()
+            }));
+        }
+        let noted = Noted::default();
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let rows: &dyn Listing = ctx.library;
+        let titled = |title: &str| {
+            rows.rows()
+                .into_iter()
+                .find(|id| rows.listed(*id).is_some_and(|s| s.listed().title == title))
+                .unwrap_or_else(|| panic!("no {title}"))
+        };
+        let mut mixing = a_mixing();
+        mixing.decks[0].recording = recording_of(&ctx, titled("Playing"));
+        mixing.decks[0].rate = 1.0;
+        *noted.3.lock().unwrap() = Some(mixing.clone());
+        let mut ui = ui_of(&store, true);
+
+        press(&mut ui, &ctx, "<leader> f m");
+        let picker = ui.picker.as_ref().expect("the picker opened");
+        let shown: Vec<String> = picker
+            .shown
+            .iter()
+            .map(|c| {
+                tracks
+                    .iter()
+                    .map(|t| t.0)
+                    .filter(|t| c.label.contains(t))
+                    .max_by_key(|t| t.len())
+                    .expect("a row is one of the tracks")
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "Same Key Near",
+                "Same Key",
+                "Semitone Down",
+                "Relative",
+                "Fifth"
+            ],
+            "not what mixes, or not best first"
+        );
+        assert!(ui.status.contains("deck b"), "{}", ui.status);
+
+        press(&mut ui, &ctx, "enter");
+        let locator = rows
+            .playable(titled("Same Key Near"))
+            .expect("held")
+            .locator;
+        assert_eq!(
+            noted.asked(),
+            [format!("load deck b {locator} force=false")]
+        );
+        assert!(ui.picker.is_none());
+
+        // **Key lock on the free deck keeps a track in its own key**, so the one a semitone
+        // under no longer mixes — and the rest still do, so the list is not merely empty.
+        mixing.decks[1].keylock = true;
+        *noted.3.lock().unwrap() = Some(mixing.clone());
+        press(&mut ui, &ctx, "<leader> f m");
+        let labels: Vec<String> = ui
+            .picker
+            .as_ref()
+            .expect("opened")
+            .shown
+            .iter()
+            .map(|c| c.label.clone())
+            .collect();
+        assert_eq!(labels.len(), 4, "{labels:?}");
+        assert!(
+            !labels.iter().any(|l| l.contains("Semitone Down")),
+            "{labels:?}"
+        );
+        press(&mut ui, &ctx, "escape");
+
+        // **Both decks playing leaves nothing free**, which is said rather than opened empty.
+        mixing.decks[1].playing = true;
+        *noted.3.lock().unwrap() = Some(mixing);
+        press(&mut ui, &ctx, "<leader> f m");
+        assert!(ui.picker.is_none(), "opened with nowhere to load");
+        assert!(ui.status.contains("both decks"), "{}", ui.status);
     }
 
     /// **The decks mirror, their meters meeting in the middle** — #465. Deck a's fader is just

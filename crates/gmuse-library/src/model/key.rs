@@ -109,10 +109,6 @@ impl Key {
     ///
     /// Its relative major or minor, and a step either way around the wheel.
     /// Four answers, always, because the circle closes.
-    #[allow(
-        dead_code,
-        reason = "the model is tested ahead of its callers; exercised by tests, no production caller yet — the notations and the wheel are what the harmonic surface will ask for, and nothing asks yet (#136)"
-    )]
     pub fn compatible(self) -> [Key; 4] {
         let step = |by: i8| {
             let n = (i16::from(self.position) - 1 + i16::from(by)).rem_euclid(12) + 1;
@@ -129,6 +125,17 @@ impl Key {
             },
         };
         [other, step(-1), step(1), step(0)]
+    }
+
+    /// **The key it sounds in, played `semitones` higher** — #488: a deck sped up without key
+    /// lock is a deck transposed. A semitone is seven steps round the wheel, because a step is a
+    /// fifth and seven is its own inverse modulo twelve; the mode does not change.
+    pub fn shifted(self, semitones: i32) -> Key {
+        let n = (i32::from(self.position) - 1 + 7 * semitones).rem_euclid(12) + 1;
+        Key {
+            position: n as u8,
+            mode: self.mode,
+        }
     }
 
     /// Read a key out of whatever a tag wrote — #136.
@@ -344,6 +351,43 @@ mod tests {
             one.compatible().iter().any(|k| k.position() == 12),
             "1A has no neighbour at 12A, so the wheel is not a wheel"
         );
+    }
+
+    /// **A key played higher is the key that many semitones up** — #488. The instrument is the
+    /// written name's pitch class, read off a chromatic scale here rather than off the wheel,
+    /// so the seven-steps-a-semitone arithmetic is checked against something that never heard
+    /// of it.
+    #[test]
+    fn a_key_shifted_is_the_key_that_many_semitones_up() {
+        fn pitch(written: &str) -> i32 {
+            let name = written.trim_end_matches('m');
+            const SHARPS: [&str; 12] = [
+                "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+            ];
+            const FLATS: [&str; 12] = [
+                "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B",
+            ];
+            SHARPS
+                .iter()
+                .position(|n| *n == name)
+                .or_else(|| FLATS.iter().position(|n| *n == name))
+                .unwrap_or_else(|| panic!("{written} is on no scale here")) as i32
+        }
+        let mut checked = 0;
+        for key in all() {
+            for by in -13..=13 {
+                let to = key.shifted(by);
+                assert_eq!(to.mode, key.mode, "{key} moved ring");
+                assert_eq!(
+                    pitch(to.written()),
+                    (pitch(key.written()) + by).rem_euclid(12),
+                    "{key} up {by} is not {to}"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 24 * 27);
+        assert_eq!(Key::parse("C").map(|k| k.shifted(1).written()), Some("Db"));
     }
 
     /// Two rings, twelve positions, and no two keys sharing a name — the

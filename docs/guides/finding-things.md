@@ -15,6 +15,7 @@ Typing a capital still asks for case to matter. It never asks for the mark back 
     <leader>ff   the whole library
     <leader>fg   the groups you have made
     <leader>fv   the views
+    <leader>fm   what mixes with the playing deck — see "Two decks"
     escape       back to where you were
     enter        go to it
 

@@ -181,6 +181,7 @@ pub fn describe(cmd: &Command) -> String {
             Source::Tracks => "find a track".into(),
             Source::Groups => "find a group".into(),
             Source::Views => "pick a view".into(),
+            Source::Mixes => "find what mixes with the playing deck".into(),
             Source::Crates => "pick a crate".into(),
             Source::Among(what) => format!("pick {what}"),
             Source::Values(knob) => format!("pick a {}", knob.param().name),
