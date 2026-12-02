@@ -149,14 +149,17 @@ playing faster is drawn tighter, and **two decks in time have their ticks one ab
 them that can be seen before it is heard. Three seconds either side of now; a track with no grid has no ticks. The
 waveform moves a whole column at a time, so its peaks keep their height as they go by; the ticks are placed from the
 playhead itself, so the picture can sit up to a column off its own ticks while the two decks' ticks stay exact against
-each other.
+each other. **A beat on the playhead takes the middle line's place**, in its colour: `┃` when a deck is on a 1, `│` on
+another beat, `╋` between them — so a deck cued on the 1 says so, and while playing the line flashes with each beat.
 
 ## Moving through a track, and hot cues
 
 A deck's first field in the mixer is its **position** — the waveform's own row. On it, the keys that turn a value move
 the playhead: `=` and `-` a beat on and back, `+` and `_` a bar, by its grid (a second and ten seconds on a track with
-no grid); `i` types a time to go to, `1:30`; `dd` goes back to the top. The ruler under the waveform lights while it is
-the field you are on.
+no grid); `i` types a time to go to, `1:30`; `dd` goes back to the top. **The steps land on the grid**: from between two
+beats, `=` goes to the next beat rather than a beat further on, and `+` to the next 1 — so jogging is how a deck is cued
+on the downbeat. A beatjump (below) is the other kind, and keeps the phase it had, which is what a playing deck in sync
+wants. The ruler under the waveform lights while it is the field you are on.
 
     m a      a hot cue called a, at the playhead, on the deck under the cursor
     ' a      that deck back to its hot cue a
