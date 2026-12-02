@@ -1,7 +1,7 @@
 # Rules that make their own lists
 
 A smart playlist is a saved filter with an order. It is a **source** — it fills view 3 and leaves the library alone —
-where a catalog _narrows_, hiding everything outside it. Same expression, two different jobs.
+where a saved view _narrows_, hiding everything outside it. Same expression, two different jobs.
 
     [playlists.fresh]
     where = "days_since_added<30"
@@ -27,7 +27,7 @@ A table in `config.toml` is one way to write a rule. The other is to compose the
     :playlist rule best sort -rating, artist the same, with an order
     :playlist drop best                      delete it
 
-`best` then opens with `:playlist open best` and lists in view 7 like any other rule, and it is just as live. It is kept
+`best` then opens with `:playlist open best` and lists in view 3 like any other rule, and it is just as live. It is kept
 in the library rather than in the config, so it travels with your ratings and history.
 
 Whatever `:view` can compose, a saved rule can say — `in="Jazz" &rating>=4` included, which a `where` line cannot. With

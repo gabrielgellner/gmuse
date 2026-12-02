@@ -156,16 +156,18 @@ It counts discs too. A two-disc set whose second disc you have never seen has no
 disc count is what catches it, which is why _All Eyez on Me_ reads partial at 19 tracks rather than complete at 19 of
 the 19 it can see.
 
-## Catalogs — which bodies of music
+## Saved views — which bodies of music
 
-Catalogs are named and persistent, and they **union**: turn on jazz and blues and you get both. A filter then
-**intersects** whatever they add up to.
+A saved view is a named question, kept: compose one with `:view`, then `:view save dance` names it. It stays a question,
+so it keeps up as the library changes. Saved views **union** — turn on jazz and blues and you get both — and a filter
+then **intersects** whatever they add up to.
 
     :view saved="dance"        only this one
     :view +saved="general"     add it
     :view                      everything
 
-`6` — or `<leader>fg` — opens a picker over what you have saved, and `enter` makes it the view.
+`<leader>fg` (or `<leader>6`) opens a picker over what you have saved and the collections you have made, and `enter`
+adds the one you pick to the view.
 
 ## Grouping by a level of the genre hierarchy
 

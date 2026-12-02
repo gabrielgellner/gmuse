@@ -21,10 +21,10 @@ those already live on. **The count is the one difference between the two spellin
 three views along from here. Both of those are vim, which is why neither is wrong and why it is worth knowing which you
 are typing.
 
-    1 library    3 playlist   7 guide      8 info
+    1 library    3 playlist   4 mixer   5 settings   7 guide   8 info
 
-Two of them hold rows, the guide holds prose, and `8` is what the library says about one thing. `2` and `6` still work —
-by any spelling, `<leader>2`, `2gt` or `:view 2` — and are **not views**:
+Two of them hold rows, the mixer and the settings hold fields, the guide holds prose, and `8` is what the library says
+about one thing. `2` and `6` still work — by any spelling, `<leader>2`, `2gt` or `:view 2` — and are **not views**:
 
     2   the library, drawn flat — the same rows, ungrouped
     6   the picker over your saved views and collections
@@ -33,7 +33,7 @@ That is the difference the numbers used to hide. `2` was never a different set f
 is `:view levels flat` — see [the library tree](the-library-tree.md). And `6` was a list you scrolled; it is a fuzzy
 picker now, the same one `<leader>fg` opens.
 
-`4` went the same way. The queue was a tab and is a window you open beside what you are doing — `gq`, below.
+The queue used to be `4`. It is a window you open beside what you are doing now — `gq`, below — and `4` is the mixer.
 
 ## The queue, without leaving where you are
 
@@ -86,8 +86,6 @@ open on one half and the flat track list on the other, of the same library.
 Two windows grouped _differently_ — by artist on one side and genre on the other — is **refused**, and says so. There is
 one tree between them, so the second grouping would have been taken and quietly ignored; `^w o` first if that is the one
 you want.
-
-`5` is unbound. It was a file browser, and gmuse navigates the library rather than a filesystem.
 
 Within any of them the motions are vim's. `j` and `k` move, and take a count — `3j` goes down three. `gg` and `G` go to
 the top and bottom, and `12G` goes to row 12. The arrow keys — `up`, `down`, `left`, `right` — and `home`, `end`,
@@ -258,12 +256,12 @@ the start of the status line says which mode you are in — `NORMAL` or `TRANSPO
 keyboard means playback rather than navigation. What was just said, and the `:` line, have the row beneath it, so a
 message never hides what is playing.
 
-    x            play what the cursor is on
-    c            pause
-    v            stop
-    b            next
     z            previous
-    space        pause, the key every other player uses
+    x            play/pause — with nothing loaded, play what the cursor is on
+    c            cue — back to the reference, and wait there
+    v            next
+    P            preview from the reference while held
+    space        play/pause, the key every other player uses
     h            seek ten seconds back
     l            ten seconds on
     H            a minute back
@@ -279,6 +277,9 @@ message never hides what is playing.
 
 The five toggles below — `s`, `r`, `R`, `C` and `m` — keep their letters in here too, because what plays next is
 transport state rather than navigation.
+
+These are the leader's transport letters with the leader taken off, so `x` here and `<leader>x` in normal mode are the
+same key reached from two postures.
 
 `50%` is vim's: a count and `%` goes that far into the track, the way `50%` in vim goes that far into a file. Bare `%`
 means halfway.
