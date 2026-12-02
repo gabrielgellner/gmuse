@@ -50,17 +50,66 @@ impl Key {
 
     /// Normalise a terminal event into a bindable key.
     ///
-    /// Shift is folded away for characters: the terminal reports `J` with
+    /// Shift is folded into the character and away: the terminal reports `J` with
     /// SHIFT set, and treating that as different from a bound `J` would mean
     /// no capital binding ever fired.
+    ///
+    /// **And where the terminal sends the plain key with Shift**, `=` rather than `+`, a
+    /// US layout says what Shift makes of it (#477). Under the kitty protocol's
+    /// disambiguation kitty does that, so `+` and `_` arrived as `=` and `-` and stepped
+    /// small; vimtracker found the same and reads it the same way. The terminal is asked
+    /// for the shifted character too, which crossterm puts in place of the plain one, so
+    /// this is the fallback.
     pub fn from_event(event: KeyEvent) -> Self {
+        let code = match event.code {
+            KeyCode::Char(c) if event.modifiers.contains(KeyModifiers::SHIFT) => {
+                KeyCode::Char(shift_of(c).unwrap_or(c))
+            }
+            code => code,
+        };
         Self {
-            code: event.code,
+            code,
             ctrl: event.modifiers.contains(KeyModifiers::CONTROL),
             alt: event.modifiers.contains(KeyModifiers::ALT),
             cmd: event.modifiers.contains(KeyModifiers::SUPER),
         }
     }
+}
+
+/// **What Shift makes of a key on a US layout** — #477, vimtracker's table.
+const SHIFTED: [(char, char); 21] = [
+    ('`', '~'),
+    ('1', '!'),
+    ('2', '@'),
+    ('3', '#'),
+    ('4', '$'),
+    ('5', '%'),
+    ('6', '^'),
+    ('7', '&'),
+    ('8', '*'),
+    ('9', '('),
+    ('0', ')'),
+    ('-', '_'),
+    ('=', '+'),
+    ('[', '{'),
+    (']', '}'),
+    ('\\', '|'),
+    (';', ':'),
+    ('\'', '"'),
+    (',', '<'),
+    ('.', '>'),
+    ('/', '?'),
+];
+
+/// The shifted form of a plain character; `None` for one already shifted, as `G` or `:`.
+fn shift_of(c: char) -> Option<char> {
+    if c.is_ascii_lowercase() {
+        return Some(c.to_ascii_uppercase());
+    }
+    SHIFTED
+        .iter()
+        .find(|(plain, _)| *plain == c)
+        .map(|(_, shifted)| *shifted)
 }
 
 impl std::fmt::Display for Key {
@@ -412,5 +461,32 @@ mod tests {
         // Otherwise a bound `J` would never fire, because the terminal always
         // sets SHIFT alongside the capital.
         assert_eq!(Key::from_event(event), Key::new(KeyCode::Char('J')));
+    }
+
+    /// **A plain key with Shift is the key Shift makes** — #477: kitty sends Shift-`=` as `=`
+    /// with SHIFT, and that is `+`, the large step, not `=`, the small one. The bound keys
+    /// it must reach are checked first to be the shifted ones, so a binding table that
+    /// moved would not leave this passing on keys nothing uses.
+    #[test]
+    fn a_plain_key_with_shift_is_the_key_shift_makes() {
+        assert!(
+            crate::cmd::bind::CMD_ADJUSTS.iter().any(|(c, _)| *c == '+')
+                && crate::cmd::bind::CMD_ADJUSTS.iter().any(|(c, _)| *c == '_'),
+            "+ and _ are not the large steps any more"
+        );
+        for (plain, shifted) in [('=', '+'), ('-', '_'), (';', ':'), ('g', 'G')] {
+            let event = KeyEvent::new(KeyCode::Char(plain), KeyModifiers::SHIFT);
+            assert_eq!(
+                Key::from_event(event),
+                Key::new(KeyCode::Char(shifted)),
+                "Shift-{plain}"
+            );
+        }
+        let plain = KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE);
+        assert_eq!(
+            Key::from_event(plain),
+            Key::new(KeyCode::Char('=')),
+            "= alone"
+        );
     }
 }

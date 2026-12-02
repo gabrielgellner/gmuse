@@ -2398,6 +2398,8 @@ fn hold_on(capable: bool) {
         ratatui::crossterm::event::PushKeyboardEnhancementFlags(
             ratatui::crossterm::event::KeyboardEnhancementFlags::REPORT_EVENT_TYPES
                 | ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                // **And the shifted character** (#477), so `+` reads as `+` and not `=`.
+                | ratatui::crossterm::event::KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
         )
     );
 }
