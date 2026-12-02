@@ -18,9 +18,11 @@ speed, same level and EQ — and the player stops underneath it, with no gap you
 you were listening to. Back to listening is refused while a deck plays, for now: pause the decks first. Handing the
 playing deck back to the player and its queue is the next thing the modes get (#456).
 
-**While mixing, the player's transport is the mix's.** `<leader>x` and the keyboard's play/pause key pause whatever
-decks are sounding, and press again to bring back exactly those; next, previous, cue and seek have no player to move and
-say so, as does playing a track from the library — load it onto a deck instead.
+**While mixing, `<leader>x` does nothing** but say which keys play the decks: one slip stopping both decks would be a
+mix gone. The keyboard's play/pause key is the exception, kept on purpose — it is off to the side, and it is the one way
+to silence the room at once: it pauses whatever decks are sounding, and pressed again brings back exactly those. Next,
+previous, cue and seek have no player to move and say so, as does playing a track from the library — load it onto a deck
+instead.
 
 The mixer (`<leader>4`) follows the mode: the player's strip when listening, the two decks' when mixing.
 
