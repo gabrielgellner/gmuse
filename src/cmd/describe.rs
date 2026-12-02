@@ -204,6 +204,7 @@ pub fn describe(cmd: &Command) -> String {
         }
         .into(),
         Command::Reset => "back to the default".into(),
+        Command::Nothing => "to nothing: its middle, or its lowest".into(),
         Command::Choose => "pick a value".into(),
         Command::TypeValue => "type a value".into(),
         Command::Quit => "quit".into(),

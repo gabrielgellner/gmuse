@@ -4495,6 +4495,14 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 }
             }
         }
+        Command::Nothing => {
+            if let Some(knob) = field_here(ui) {
+                match knob.nothing() {
+                    Some(cmd) => execute(ui, ctx, cmd),
+                    None => ui.notify(format!("{} has no nothing", knob.param().name)),
+                }
+            }
+        }
         Command::Reset => {
             if let Some(knob) = field_here(ui) {
                 match knob.reset() {
@@ -15411,6 +15419,14 @@ mod tests {
             asked[before..],
             ["deck b Fader(Absolute(0.35))".to_string()],
             "`=` on deck b's fader at 30% is not 35%"
+        );
+        // **`dd` takes it to nothing** (#460): a fader, to silence — not `x`'s unity.
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "d d");
+        assert_eq!(
+            noted.asked()[before..],
+            ["deck b Fader(Absolute(0.0))".to_string()],
+            "`dd` on deck b's fader"
         );
         // `h` back to deck a keeps the row.
         press(&mut ui, &ctx, "h");

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use super::keys::{self, Key, Seq};
 use super::{Command, Context, parse};
+use ratatui::crossterm::event::KeyCode;
 
 /// **A key binds a list, because a list is what a key can be given** — #266.
 ///
@@ -365,6 +366,7 @@ pub const DEFAULTS: &[&str] = &[
     "bind settings + step ++",
     "bind settings _ step --",
     "bind settings x reset",
+    "bind settings \"d d\" nothing",
     "bind settings K choose",
     "bind settings enter type",
     // **The decks by name: `<leader>a` and `<leader>b`** — #439. The prefix is the deck, so
@@ -396,6 +398,7 @@ pub const DEFAULTS: &[&str] = &[
     "bind mixer + step ++",
     "bind mixer _ step --",
     "bind mixer x reset",
+    "bind mixer \"d d\" nothing",
     "bind mixer K choose",
     "bind mixer enter type",
     "bind mixer h pane-left",
@@ -430,7 +433,41 @@ pub fn defaults() -> Bindings {
             Err(e) => panic!("default {line:?} failed to parse: {e}"),
         }
     }
+    with_cmd_adjusts(&mut bindings);
     bindings
+}
+
+/// **Cmd with the movement keys is the key that changes a value** — #460, vimtracker's
+/// `CMD_ADJUSTS`, kept as one rule rather than a line per mode: wherever `=` `-` `+` `_`
+/// step a field, `Cmd-l` `Cmd-h` `Cmd-k` `Cmd-j` do the same — right and left a small step,
+/// up and down a large one — so the hand that moves the cursor nudges without leaving the
+/// home row. A mode that binds the Cmd key itself keeps its own.
+pub const CMD_ADJUSTS: [(char, char); 4] = [('=', 'l'), ('-', 'h'), ('+', 'k'), ('_', 'j')];
+
+fn with_cmd_adjusts(bindings: &mut Bindings) {
+    let adds: Vec<_> = bindings
+        .iter()
+        .filter(|(_, cmds)| matches!(cmds.as_slice(), [Command::Step { .. }]))
+        .filter_map(|((ctx, seq), cmds)| {
+            let [key] = seq.as_slice() else {
+                return None;
+            };
+            let KeyCode::Char(c) = key.code else {
+                return None;
+            };
+            let (_, letter) = CMD_ADJUSTS.iter().find(|(plain, _)| *plain == c)?;
+            let with_cmd = Key {
+                code: KeyCode::Char(*letter),
+                ctrl: false,
+                alt: false,
+                cmd: true,
+            };
+            Some(((*ctx, vec![with_cmd]), cmds.clone()))
+        })
+        .collect();
+    for (at, cmds) in adds {
+        bindings.entry(at).or_insert(cmds);
+    }
 }
 
 /// Find what a key sequence runs, falling back to `Common`.
@@ -603,11 +640,44 @@ mod tests {
         let built = defaults();
         assert_eq!(
             built.len(),
+            DEFAULTS.len() + cmd_adjusted(),
+            "{} defaults and {} Cmd keys became {} bindings, so some share a key",
             DEFAULTS.len(),
-            "{} defaults became {} bindings, so some share a key",
-            DEFAULTS.len(),
+            cmd_adjusted(),
             built.len()
         );
+    }
+
+    /// **How many Cmd keys the rule should add**, counted from the text of the defaults —
+    /// the lines that bind one of `=` `-` `+` `_` to a `step` — rather than by the code
+    /// that adds them (#460).
+    fn cmd_adjusted() -> usize {
+        DEFAULTS
+            .iter()
+            .filter(|line| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                matches!(
+                    words.as_slice(),
+                    ["bind", _, "=" | "-" | "+" | "_", "step", ..]
+                )
+            })
+            .count()
+    }
+
+    /// **Cmd-hjkl is the field's `=` `-` `+` `_`** — #460: in the mixer and the settings,
+    /// `D-l` runs what `=` runs, and so on round; and the rule found something to add.
+    #[test]
+    fn cmd_with_the_movement_keys_adjusts_as_the_signs_do() {
+        assert!(cmd_adjusted() >= 8, "only {} step defaults", cmd_adjusted());
+        let built = defaults();
+        for ctx in [Context::Mixer, Context::Settings] {
+            for (sign, letter) in [("=", "D-l"), ("-", "D-h"), ("+", "D-k"), ("_", "D-j")] {
+                let plain = lookup(&built, ctx, &keys::parse_seq(sign).unwrap());
+                let cmd = lookup(&built, ctx, &keys::parse_seq(letter).unwrap());
+                assert!(plain.is_some(), "{sign} is not bound in {ctx:?}");
+                assert_eq!(cmd, plain, "{letter} in {ctx:?} is not {sign}");
+            }
+        }
     }
 
     #[test]
@@ -622,7 +692,7 @@ mod tests {
         }
         assert_eq!(
             defaults().len(),
-            DEFAULTS.len(),
+            DEFAULTS.len() + cmd_adjusted(),
             "a default was overwritten"
         );
     }
