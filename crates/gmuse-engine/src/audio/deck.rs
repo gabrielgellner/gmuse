@@ -171,6 +171,9 @@ pub struct DeckShared {
     /// **Kept on the other deck's beat** (#444). The handle sets it; the render step clears
     /// it when it no longer can — a track with no grid, or a tempo past the pitch fader.
     pub sync: AtomicBool,
+    /// **Key lock** (#482): its speed moves without its pitch. A deck's, not a track's, so it
+    /// stays as set across loads.
+    pub keylock: AtomicBool,
     /// **The speed sync has it at**, without the nudge: the render step's, while synced.
     pub synced_rate: AtomicU64,
     /// **Waiting for the other deck's beat to start** (#445). The handle sets it; the render
@@ -207,6 +210,7 @@ impl DeckShared {
             source_rate: AtomicU32::new(0),
             loaded: AtomicU64::new(0),
             sync: AtomicBool::new(false),
+            keylock: AtomicBool::new(false),
             synced_rate: AtomicU64::new(1.0f64.to_bits()),
             armed: AtomicBool::new(false),
             trim: AtomicU32::new(1.0f32.to_bits()),
@@ -486,6 +490,9 @@ struct Deck {
     /// the only one playing is what the room hears, and holds its tempo rather than taking
     /// a stopped deck's.
     held: Option<f64>,
+    /// **Its key lock's stretcher** (#482), made by [`Decks::sized`]; `None` built without
+    /// the `keylock` feature, or if the library could not make one.
+    lock: Option<KeyLock>,
 }
 
 impl Deck {
@@ -496,9 +503,77 @@ impl Deck {
             fade: None,
             serviced: 0,
             held: None,
+            lock: None,
+        }
+    }
+
+    /// **The stretcher must start again from the playhead** before it next plays: after a
+    /// seek, a jump, a load, a pause, or key lock turned on — anything after which what it
+    /// was fed is not what follows.
+    fn unlock(&mut self) {
+        if let Some(lock) = self.lock.as_mut() {
+            lock.running = false;
         }
     }
 }
+
+/// **A deck's key lock** (#482): the stretcher, and what it reads and writes, sized beside
+/// the stream. It is fed the track at its own speed, resampled to the device's rate, and gives
+/// it out at the deck's — so the deck's `playhead` stays where what is heard is, and the
+/// stretcher is fed [`seek_length`](gmuse_stretch::Live::seek_length) ahead of it, which is
+/// the stretcher's own delay.
+#[derive(Debug)]
+#[cfg_attr(
+    not(feature = "keylock"),
+    allow(
+        dead_code,
+        reason = "never made without the keylock feature, which is what reads it"
+    )
+)]
+struct KeyLock {
+    #[cfg(feature = "keylock")]
+    live: gmuse_stretch::Live,
+    /// The track at its own speed, at the device's rate, left and right.
+    input: [Vec<f32>; 2],
+    /// What the stretcher gives, left and right.
+    output: [Vec<f32>; 2],
+    /// **Where it has been fed to**, in source frames.
+    feed: f64,
+    /// Whether it has been started from where the deck is.
+    running: bool,
+    /// Whether key lock was on last time this deck rendered, to start it again when it comes on.
+    on: bool,
+}
+
+/// The fastest a key-locked deck is fed, against its own speed: past the pitch fader and
+/// sync's nudge, with room. Sizes the stretcher's input.
+#[cfg(feature = "keylock")]
+const LOCK_MOST: f64 = 2.0;
+
+impl KeyLock {
+    /// One for a device at `rate`, rendering at most `frames` a buffer.
+    #[cfg(feature = "keylock")]
+    fn new(rate: u32, frames: usize) -> Option<Self> {
+        let live = gmuse_stretch::Live::new(rate)?;
+        let most = live.seek_length(LOCK_MOST as f32) + (frames as f64 * LOCK_MOST) as usize + 64;
+        Some(KeyLock {
+            live,
+            input: [vec![0.0; most], vec![0.0; most]],
+            output: [vec![0.0; frames], vec![0.0; frames]],
+            feed: 0.0,
+            running: false,
+            on: false,
+        })
+    }
+
+    #[cfg(not(feature = "keylock"))]
+    fn new(_rate: u32, _frames: usize) -> Option<Self> {
+        None
+    }
+}
+
+/// Whether key lock can be had in this build — #482, the `keylock` feature.
+pub const KEY_LOCK: bool = cfg!(feature = "keylock");
 
 /// **The decks, as the render step holds them**, with the render step's ends of the rings.
 #[derive(Debug)]
@@ -525,6 +600,7 @@ impl Decks {
         self.scratch = vec![0.0; frames * BUS];
         for deck in &mut self.decks {
             deck.fade = Some(Fade::new(rate));
+            deck.lock = KeyLock::new(rate, frames);
         }
         self.strips = (0..DECKS)
             .map(|_| super::strip::Strip::new(rate, BUS))
@@ -562,6 +638,7 @@ impl Decks {
             slot.serviced = to.seek_seq.load(Ordering::Acquire);
             slot.playhead = 0.0;
             slot.held = None;
+            slot.unlock();
             if let Some(fade) = slot.fade.as_mut() {
                 fade.cut();
             }
@@ -606,6 +683,7 @@ impl Decks {
         };
         let frame = (at * f64::from(buffer.rate)).clamp(0.0, buffer.frames() as f64);
         deck.playhead = frame;
+        deck.unlock();
         deck.serviced = to.seek_seq.load(Ordering::Acquire);
         to.playhead.store(frame.to_bits(), Ordering::Relaxed);
         to.playing.store(playing, Ordering::Relaxed);
@@ -866,6 +944,7 @@ fn render(
         return Sound::Silent;
     };
     let frames = buffer.frames() as f64;
+    let mut restart = false;
     // **Before the top is silence** (#475): `hermite` reads nothing there.
     let earliest = -LEAD_IN_SECONDS * f64::from(buffer.rate);
     let asked = shared.seek_seq.load(Ordering::Acquire);
@@ -875,11 +954,26 @@ fn render(
             f64::from_bits(shared.seek_to.load(Ordering::Relaxed)).clamp(earliest, frames);
         // The audio either side of a seek is unrelated: fade in rather than splice.
         fade.cut();
+        restart = true;
     }
     if plan.jump != 0.0 {
         // **Onto the other deck's beat** (#444): a jump, under the same declick as a seek.
         deck.playhead = (deck.playhead + plan.jump).clamp(earliest, frames);
         fade.cut();
+        restart = true;
+    }
+    // **Key lock on or off** (#482): the stretcher's sound and the plain one are a delay
+    // apart, so a change is a cut, and on is a start from the playhead.
+    let locked = shared.keylock.load(Ordering::Relaxed) && deck.lock.is_some();
+    if let Some(lock) = deck.lock.as_mut() {
+        if lock.on != locked {
+            lock.on = locked;
+            fade.cut();
+            restart = true;
+        }
+        if restart {
+            lock.running = false;
+        }
     }
     let target = if shared.playing.load(Ordering::Relaxed) {
         1.0
@@ -890,6 +984,10 @@ fn render(
         shared
             .playhead
             .store(deck.playhead.to_bits(), Ordering::Relaxed);
+        // Stopped, it is fed nothing; it starts again from wherever play starts.
+        if let Some(lock) = deck.lock.as_mut() {
+            lock.running = false;
+        }
         return Sound::Silent;
     }
     let starting = fade.is_silent(0.0);
@@ -897,9 +995,18 @@ fn render(
     // which is a scratch, and not this step.
     let step = plan.rate.max(0.0) * f64::from(buffer.rate) / f64::from(device_rate.max(1));
     let mut at = deck.playhead;
-    for frame in out.as_chunks_mut::<BUS>().0 {
-        *frame = hermite(&buffer.samples, at);
-        at = (at + step).min(frames);
+    let stretched = match deck.lock.as_mut() {
+        Some(lock) if locked => stretch(lock, buffer, device_rate, plan.rate, at, out),
+        _ => false,
+    };
+    if stretched {
+        let n = out.len() / BUS;
+        at = (at + step * n as f64).min(frames);
+    } else {
+        for frame in out.as_chunks_mut::<BUS>().0 {
+            *frame = hermite(&buffer.samples, at);
+            at = (at + step).min(frames);
+        }
     }
     if at >= frames {
         // The end: stop where it is, and let the fade take the last of it out.
@@ -913,6 +1020,83 @@ fn render(
     } else {
         Sound::Sounding
     }
+}
+
+/// **A key-locked deck's buffer** (#482): the track at its own speed, resampled to the
+/// device's rate from where the stretcher was fed to, and the stretcher's output at `rate`
+/// into `out`. The stretcher is fed its own delay ahead of the playhead, worked out again at
+/// this buffer's speed, so a speed that moves keeps what is heard at the playhead. False if
+/// the stretcher failed, and the deck plays this buffer as varispeed.
+#[cfg(feature = "keylock")]
+fn stretch(
+    lock: &mut KeyLock,
+    buffer: &Buffer,
+    device_rate: u32,
+    rate: f64,
+    playhead: f64,
+    out: &mut [f32],
+) -> bool {
+    let rate = rate.clamp(1.0 / LOCK_MOST, LOCK_MOST);
+    // Source frames a device frame, at the track's own speed.
+    let own = f64::from(buffer.rate) / f64::from(device_rate.max(1));
+    let n = out.len() / BUS;
+    let capacity = lock.input[0].len();
+    let KeyLock {
+        live,
+        input: [left, right],
+        output: [out_left, out_right],
+        feed,
+        running,
+        ..
+    } = lock;
+    let fill = |left: &mut [f32], right: &mut [f32], from: f64, frames: usize| {
+        for k in 0..frames {
+            let [l, r] = hermite(&buffer.samples, from + k as f64 * own);
+            left[k] = l;
+            right[k] = r;
+        }
+    };
+    if !*running {
+        let seek = live.seek_length(rate as f32).min(capacity);
+        fill(left, right, playhead, seek);
+        if !live.start(&left[..seek], &right[..seek]) {
+            return false;
+        }
+        *feed = playhead + seek as f64 * own;
+        *running = true;
+    }
+    let heard = playhead + rate * own * n as f64;
+    let ahead = live.seek_length(rate as f32) as f64 * own;
+    let take = (((heard + ahead) - *feed) / own)
+        .round()
+        .clamp(0.0, capacity as f64) as usize;
+    fill(left, right, *feed, take);
+    *feed += take as f64 * own;
+    if n > out_left.len()
+        || !live.process(
+            [&left[..take], &right[..take]],
+            [&mut out_left[..n], &mut out_right[..n]],
+        )
+    {
+        *running = false;
+        return false;
+    }
+    for (k, frame) in out.as_chunks_mut::<BUS>().0.iter_mut().enumerate() {
+        *frame = [out_left[k], out_right[k]];
+    }
+    true
+}
+
+#[cfg(not(feature = "keylock"))]
+fn stretch(
+    _lock: &mut KeyLock,
+    _buffer: &Buffer,
+    _device_rate: u32,
+    _rate: f64,
+    _playhead: f64,
+    _out: &mut [f32],
+) -> bool {
+    false
 }
 
 /// **A stereo frame between samples**: four-point cubic Hermite (Catmull–Rom) at a
@@ -1822,5 +2006,122 @@ mod tests {
             "a seek far back is at {}, not the lead-in's start {earliest}",
             a.playhead()
         );
+    }
+
+    /// Upward zero crossings of the left channel: a tone's pitch, counted.
+    fn rises(frames: &[[f32; 2]]) -> usize {
+        frames
+            .windows(2)
+            .filter(|p| p[0][0] <= 0.0 && p[1][0] > 0.0)
+            .count()
+    }
+
+    /// **Key lock keeps the pitch and takes the speed** — #482. A 1 kHz tone recorded at
+    /// 44.1 kHz, on a key-locked deck at +8%, on a 48 kHz device: a second of what comes out
+    /// crosses zero a thousand times, as the tone does, not 1,080 as varispeed would — the
+    /// count is the formula's, not the deck's. And the playhead moved at the deck's speed,
+    /// `1.08 × 44.1/48` a frame, so the speed was taken and not dropped.
+    #[test]
+    #[cfg(feature = "keylock")]
+    fn key_lock_keeps_the_pitch_and_takes_the_speed() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, tone(1000.0, 44_100, 44_100 * 6, 1));
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        a.keylock.store(true, Ordering::Relaxed);
+        a.rate.store(f64::to_bits(1.08), Ordering::Relaxed);
+        a.playing.store(true, Ordering::Relaxed);
+        let periods = 3 * DEVICE as usize / PERIOD;
+        let out = run(&mut rt, 2, periods);
+        let frames = out.as_chunks::<2>().0;
+        let second = &frames[DEVICE as usize..2 * DEVICE as usize];
+        let heard = rises(second);
+        assert!(
+            heard.abs_diff(1000) <= 3,
+            "{heard} rises a second, not 1000 (1080 is varispeed)"
+        );
+        let loud = second.iter().fold(0.0f32, |m, [l, _]| m.max(l.abs()));
+        assert!(loud > 0.3, "the tone came out at {loud}");
+        let want = (periods * PERIOD) as f64 * 1.08 * 44_100.0 / f64::from(DEVICE);
+        assert!(
+            (a.playhead() - want).abs() < 1.0,
+            "the playhead is at {}, not {want}",
+            a.playhead()
+        );
+    }
+
+    /// **A key-locked deck is heard where its playhead is** — #482. The stretcher holds a
+    /// window and more of delay, and sync, the beat ticks and an armed start all read the
+    /// playhead, so the deck feeds it that far ahead. Clicks every half second of a 44.1 kHz
+    /// track, played key-locked at +6% from a seek to 1 s: each click must come out at the
+    /// device frame the playhead reaches it at — `(click − 1 s) / (1.06 × 44.1/48)` frames
+    /// after the start, worked out here — within three milliseconds. Counted first that the
+    /// clicks were found at all.
+    #[test]
+    #[cfg(feature = "keylock")]
+    fn a_key_locked_deck_is_heard_where_its_playhead_is() {
+        let rate_in = 44_100u32;
+        let half = rate_in as usize / 2;
+        let len = rate_in as usize * 6;
+        let samples: Vec<f32> = (0..len)
+            .flat_map(|n| {
+                let s = if n % half < 40 { 0.9 } else { 0.0 };
+                [s, s]
+            })
+            .collect();
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(
+            &mut handoff,
+            DeckId::A,
+            Box::new(Buffer {
+                samples,
+                rate: rate_in,
+                id: 1,
+                grid: None,
+                trim_db: 0.0,
+                handover: false,
+            }),
+        );
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        let rate = 1.06;
+        a.keylock.store(true, Ordering::Relaxed);
+        a.rate.store(f64::to_bits(rate), Ordering::Relaxed);
+        a.seek(f64::from(rate_in));
+        a.playing.store(true, Ordering::Relaxed);
+        let out = run(&mut rt, 2, 4 * DEVICE as usize / PERIOD);
+        let frames = out.as_chunks::<2>().0;
+        // **Where each click rises**, in device frames: the first frame over half the loudest
+        // after a tenth of a second with none. Against the loudest, because the stretcher
+        // spreads a click's energy a little across its window, and its tail is never silence.
+        let peak = frames.iter().fold(0.0f32, |m, [l, _]| m.max(l.abs()));
+        let mut found: Vec<usize> = Vec::new();
+        let mut last: Option<usize> = None;
+        for (k, [l, _]) in frames.iter().enumerate() {
+            if l.abs() > peak * 0.5 {
+                if last.is_none_or(|was| k - was > DEVICE as usize / 10) {
+                    found.push(k);
+                }
+                last = Some(k);
+            }
+        }
+        assert!(
+            found.len() >= 5,
+            "only {} clicks heard: {found:?}",
+            found.len()
+        );
+        let per_frame = rate * f64::from(rate_in) / f64::from(DEVICE);
+        for (i, at) in found.iter().enumerate() {
+            // The click after the start, i + 1 half-seconds in: the start, at 1 s, is one
+            // itself and is under the fade-in.
+            let click =
+                (f64::from(rate_in) + ((i + 1) * half) as f64 - f64::from(rate_in)) / per_frame;
+            let off_ms = (*at as f64 - click) / f64::from(DEVICE) * 1000.0;
+            assert!(
+                off_ms.abs() < 3.0,
+                "click {} came out {off_ms:.1} ms from where the playhead had it: {found:?}",
+                i + 1
+            );
+        }
     }
 }

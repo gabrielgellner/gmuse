@@ -138,6 +138,8 @@ pub enum DeckOp {
     Mark(char),
     /// Go to the letter's mark — refused if this track has none.
     Recall(char),
+    /// **Key lock** — #482: the deck's speed moves without its pitch.
+    KeyLock(Switch),
 }
 
 /// Where to put the fader.

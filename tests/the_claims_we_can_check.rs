@@ -381,6 +381,9 @@ fn every_crate_depends_only_on_what_it_is_meant_to() {
         // **`std::fs` and an error enum.** Three callers, none of which may depend on the
         // others — see §13's entry of 2026-09-13.
         ("gmuse-lock", &[]),
+        // **Key lock's stretcher, and nothing else** — #482: a C++ library behind a C call
+        // and the `unsafe` that makes it. It knows audio frames and no gmuse word.
+        ("gmuse-stretch", &[]),
         // **The contract between the two resident actors** — #257. The ordering and the
         // words for it; nothing that can open a file or learn what a library holds.
         ("gmuse-programme", &["gmuse-ids"]),
@@ -405,7 +408,13 @@ fn every_crate_depends_only_on_what_it_is_meant_to() {
         // the manifest edge, and a `pub use` cannot launder one.
         (
             "gmuse-engine",
-            &["gmuse-ids", "gmuse-lock", "gmuse-programme", "gmuse-proto"],
+            &[
+                "gmuse-ids",
+                "gmuse-lock",
+                "gmuse-programme",
+                "gmuse-proto",
+                "gmuse-stretch",
+            ],
         ),
     ];
 
