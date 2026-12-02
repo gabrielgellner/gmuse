@@ -4032,8 +4032,12 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
             }
         }
         // **One key for play** (#462): with nothing on the player and not mixing, it plays what
-        // the cursor is on, which `<leader>p` used to; otherwise it is the toggle. Mixing, it
-        // goes to the engine, which pauses and resumes the decks.
+        // the cursor is on, which `<leader>p` used to; otherwise it is the toggle. **Mixing, it
+        // does nothing but say so**: one slipped key stopping both decks is a mix gone, and
+        // the decks have keys of their own. The media key still reaches the engine.
+        Command::Pause if ui.live == crate::audio::Mode::Dj => {
+            ui.notify("mixing: <leader>a x and <leader>b x play and pause the decks");
+        }
         Command::Pause => {
             let idle = ui.playback.current.is_none()
                 && ui.live == crate::audio::Mode::Listen
@@ -23117,6 +23121,47 @@ mod tests {
             ui.mode,
             crate::cmd::Mode::Normal,
             "`i` entered transport mode"
+        );
+    }
+
+    /// **Mixing, `<leader>x` touches nothing** — #462: it would stop both decks on a slip of
+    /// the hand. Nothing is sent to whoever plays, and the status line says what does. The
+    /// instrument is the same key while listening, which does send its toggle.
+    #[test]
+    fn mixing_the_leader_x_touches_nothing() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Listen;
+        *noted.3.lock().unwrap() = Some(mixing);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        ui.playback.current = Some(ctx.library.rows()[0]);
+        follow_the_meters(&mut ui, &ctx);
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "<leader> x");
+        assert!(
+            noted.asked().len() > before,
+            "listening, <leader>x sent nothing"
+        );
+
+        noted.3.lock().unwrap().as_mut().unwrap().mode = crate::audio::Mode::Dj;
+        follow_the_meters(&mut ui, &ctx);
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "<leader> x");
+        assert!(
+            noted.asked()[before..].is_empty(),
+            "mixing, <leader>x reached the player: {:?}",
+            &noted.asked()[before..]
+        );
+        assert!(
+            ui.status.contains("<leader>a x"),
+            "nothing said: {:?}",
+            ui.status
         );
     }
 
