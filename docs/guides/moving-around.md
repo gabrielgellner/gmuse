@@ -351,13 +351,22 @@ control is set to is what the engine says, so another view's change shows here a
 View 5 lists every setting with its value and what it does. A value left at its default is dim, so what you changed
 stands out. The keys edit the setting under the cursor:
 
-    =        nudge up
-    -        nudge down
-    +        jump up
-    _        jump down
+    =        nudge up          D-l
+    -        nudge down        D-h
+    +        jump up           D-k
+    _        jump down         D-j
     x        back to the default
+    dd       to nothing — its middle, or its lowest
     K        pick from its values — or, for a number, type one
     enter    type a value, the line opened on what it is now
+
+**Cmd with `hjkl` does what `=` `-` `+` `_` do**, as in vimtracker — `D-l` is Cmd-l: `D-l` and `D-h` a small step right
+and left, `D-k` and `D-j` a large one up and down, so the hand that moves the cursor can turn a value without leaving
+the home row. It needs a terminal that reports Cmd, which kitty and Ghostty do.
+
+**`dd` takes a value to nothing**, and `x` back to its default — the two differ. Nothing is the middle of a value with
+zero in it (an EQ band, the trim, the filter, a speed), and the lowest of anything else: a fader down to silence, a
+switch off, a list's first choice.
 
 Each is the `:set` the line would run — `=` on `cue_mix` is `:set cue_mix=55` — so a setting changed here is changed the
 same way as anywhere else. A value this view cannot read is a dash, and has nothing to step from; `K` still sets it.

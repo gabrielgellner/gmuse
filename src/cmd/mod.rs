@@ -1128,6 +1128,9 @@ pub enum Command {
     },
     /// `x`: the field under the cursor back to its default.
     Reset,
+    /// **`dd`: the field under the cursor to nothing** — #460, vimtracker's: the middle of a
+    /// value either side of none, else its lowest — off, silent, its first choice.
+    Nothing,
     /// `K` on a field: pick from its values, or type a number.
     Choose,
     /// `enter` on a field: the line, opened on its value.

@@ -76,6 +76,7 @@ pub const VERBS: &[&str] = &[
     "help",
     "step",
     "reset",
+    "nothing",
     "choose",
     "type",
     "back",
@@ -438,6 +439,7 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         // is a nudge and two are a jump, as `=` and `+` are one key apart.
         "step" => step_spec(rest)?,
         "reset" => Command::Reset,
+        "nothing" => Command::Nothing,
         "choose" => Command::Choose,
         "type" => Command::TypeValue,
         "quit" | "q" => Command::Quit,
@@ -1441,6 +1443,7 @@ pub fn format(cmd: &Command) -> String {
             }
         ),
         Command::Reset => "reset".into(),
+        Command::Nothing => "nothing".into(),
         Command::Choose => "choose".into(),
         Command::TypeValue => "type".into(),
         Command::Quit => "quit".into(),

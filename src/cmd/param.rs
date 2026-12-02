@@ -361,6 +361,21 @@ impl Knob {
         parse::command(&line)
     }
 
+    /// **`dd`: to nothing** — #460, as vimtracker's `nothing_within`: a value either side of
+    /// none, as an EQ band, the trim, the filter or a speed are, to its middle; anything
+    /// else to its lowest — a fader silent, a switch off, a list's first word. A tempo
+    /// target's nothing is off.
+    pub fn nothing(self) -> Option<Command> {
+        let to = match self.param().kind {
+            Kind::Switch => Reading::Switch(false),
+            Kind::Listed(words) => Reading::Choice(words.first()?),
+            Kind::Number(_) if self == Knob::Tempo => Reading::Off,
+            Kind::Number(r) if r.min < 0.0 && r.max > 0.0 => Reading::Number(0.0),
+            Kind::Number(r) => Reading::Number(r.min),
+        };
+        self.set(&to).ok()
+    }
+
     /// **`x`**: back to the default, or `None` for a knob with none.
     pub fn reset(self) -> Option<Command> {
         self.param().default.and_then(|d| self.set(&d).ok())
@@ -495,6 +510,39 @@ fn written(n: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **`dd` is nothing** — #460, vimtracker's rule: a value with zero inside its range to
+    /// zero, the rest to their lowest. Each answer is the line's own command for it, parsed
+    /// from text here rather than built by the code under test.
+    #[test]
+    fn nothing_is_the_middle_or_the_lowest() {
+        let line = |text: &str| Some(parse::command(text).unwrap());
+        let a = |k| Knob::Deck(DeckId::A, k);
+        assert_eq!(
+            a(DeckKnob::Fader).nothing(),
+            line("deck a fader 0"),
+            "silent"
+        );
+        assert_eq!(
+            a(DeckKnob::Eq(Band::Low)).nothing(),
+            line("deck a eq low 0"),
+            "flat, not killed"
+        );
+        assert_eq!(a(DeckKnob::Trim).nothing(), line("deck a trim 0"));
+        assert_eq!(a(DeckKnob::Speed).nothing(), line("deck a speed 0"));
+        assert_eq!(a(DeckKnob::Pfl).nothing(), line("deck a pfl off"));
+        assert_eq!(Knob::Volume.nothing(), line("vol 0"));
+        assert_eq!(Knob::Tempo.nothing(), line("tempo off"));
+        assert_eq!(
+            Knob::Setting(SettingKey::Routing).nothing(),
+            line("set routing=combined"),
+            "a list's first"
+        );
+        assert_eq!(
+            Knob::Setting(SettingKey::CueMix).nothing(),
+            line("set cue_mix=0")
+        );
+    }
 
     /// **The isolator's knob, by hand** — #458. Centre flat; halfway right is +3 dB, full
     /// right +6; halfway left is 26 × ½² = −6.5 dB, three quarters 26 × ¾² = −14.625, full

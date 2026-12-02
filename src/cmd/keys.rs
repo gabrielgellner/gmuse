@@ -17,6 +17,9 @@ pub struct Key {
     pub code: KeyCode,
     pub ctrl: bool,
     pub alt: bool,
+    /// **Cmd on a Mac, Super elsewhere** — #460, written `D-` as vimtracker writes it. Only
+    /// reported by a terminal speaking the kitty keyboard protocol.
+    pub cmd: bool,
 }
 
 impl Key {
@@ -28,6 +31,7 @@ impl Key {
             code,
             ctrl: false,
             alt: false,
+            cmd: false,
         }
     }
 
@@ -40,6 +44,7 @@ impl Key {
             code,
             ctrl: true,
             alt: false,
+            cmd: false,
         }
     }
 
@@ -53,6 +58,7 @@ impl Key {
             code: event.code,
             ctrl: event.modifiers.contains(KeyModifiers::CONTROL),
             alt: event.modifiers.contains(KeyModifiers::ALT),
+            cmd: event.modifiers.contains(KeyModifiers::SUPER),
         }
     }
 }
@@ -62,6 +68,9 @@ impl std::fmt::Display for Key {
         // So an unresolved binding round-trips through text as it was written.
         if *self == LEADER {
             return f.write_str("<leader>");
+        }
+        if self.cmd {
+            write!(f, "D-")?;
         }
         if self.alt {
             write!(f, "M-")?;
@@ -117,6 +126,7 @@ pub const LEADER: Key = Key {
     code: KeyCode::Null,
     ctrl: false,
     alt: false,
+    cmd: false,
 };
 
 /// Substitute the configured leader for any placeholder in `seq`.
@@ -185,7 +195,7 @@ pub const NAMES: &[&str] = &[
     "f12",
 ];
 
-/// Parse a key name. Accepts `j`, `space`, `f5`, `^f`, `M-x`, `M-^f`.
+/// Parse a key name. Accepts `j`, `space`, `f5`, `^f`, `M-x`, `M-^f`, and `D-l` for Cmd (#460).
 pub fn parse(s: &str) -> Result<Key, KeyParseError> {
     let original = s;
     let mut s = s.trim();
@@ -195,10 +205,14 @@ pub fn parse(s: &str) -> Result<Key, KeyParseError> {
 
     let mut alt = false;
     let mut ctrl = false;
+    let mut cmd = false;
 
     // Modifiers are prefixes and may be combined, alt outermost.
     loop {
-        if let Some(rest) = s.strip_prefix("M-") {
+        if let Some(rest) = s.strip_prefix("D-") {
+            cmd = true;
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix("M-") {
             alt = true;
             s = rest;
         } else if let Some(rest) = s.strip_prefix('^') {
@@ -213,7 +227,12 @@ pub fn parse(s: &str) -> Result<Key, KeyParseError> {
     }
 
     let code = parse_code(s).ok_or_else(|| KeyParseError(original.to_string()))?;
-    Ok(Key { code, ctrl, alt })
+    Ok(Key {
+        code,
+        ctrl,
+        alt,
+        cmd,
+    })
 }
 
 fn parse_code(s: &str) -> Option<KeyCode> {
@@ -258,6 +277,16 @@ fn parse_code(s: &str) -> Option<KeyCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **Cmd held is a key of its own** — #460: the terminal's event with Super set reads as
+    /// `D-l`, which is what a binding writes, and not as plain `l`.
+    #[test]
+    fn cmd_held_is_a_key_of_its_own() {
+        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+        let held = Key::from_event(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::SUPER));
+        assert_eq!(held, parse("D-l").unwrap());
+        assert_ne!(held, parse("l").unwrap(), "Cmd-l read as l");
+    }
 
     #[test]
     fn plain_characters() {
@@ -360,6 +389,13 @@ mod tests {
             code: KeyCode::Char('x'),
             ctrl: true,
             alt: true,
+            cmd: false,
+        });
+        keys.push(Key {
+            code: KeyCode::Char('l'),
+            ctrl: false,
+            alt: false,
+            cmd: true,
         });
 
         for key in keys {

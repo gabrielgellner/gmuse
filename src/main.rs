@@ -2393,8 +2393,11 @@ fn hold_on(capable: bool) {
     }
     let _ = ratatui::crossterm::execute!(
         std::io::stdout(),
+        // **Disambiguated, so Cmd reaches us** (#460): without it the terminal has no way to
+        // send `Cmd-l`, and vimtracker's adjust keys could never arrive.
         ratatui::crossterm::event::PushKeyboardEnhancementFlags(
             ratatui::crossterm::event::KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                | ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
         )
     );
 }
