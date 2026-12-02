@@ -240,8 +240,12 @@ Every step is bounded, allocation-free and lock-free (I2). The buffers are read,
   forward to the next beat when there is no room behind. So a synced deck started at its cue lands on the beat.
 - **The deck that plays alone keeps its speed**, rather than following a stopped deck's tempo: a stopped deck is where
   the next track is being loaded, and the room is hearing the other.
-- **One follows.** Syncing a deck frees the other at the speed it had; a hand on a synced deck's speed takes it off; a
-  track with no grid on either deck ends it, said by the deck's `sync` going false.
+- **One follows.** A hand on a synced deck's speed takes it off; a track with no grid on either deck ends it, said by
+  the deck's `sync` going false. (Syncing a deck used to free the other; #491 keeps both on, below.)
+- **Sync stays on through a mix** (#491). A track loaded beside a synced deck is synced, and both decks may be: the one
+  the room hears leads — the one playing; of two, the one started first; of none, the one started last — and the other
+  follows. A start is counted as the deck's playing goes on, before the stretch is planned, so a newcomer never leads
+  for its first stretch.
 - Not yet: quantized start (`Armed`) and beatjump (#445), and beats on screen.
 
 ### What step 6c built (#445)

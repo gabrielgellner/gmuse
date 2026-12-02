@@ -167,10 +167,14 @@ It needs both tracks' **beat grids**, which `gmuse-tools beats` measures and `gm
 without one is refused, and the status line says which. It is also refused where the tempos are too far apart for the
 pitch fader at half, as is or double. Some rules it keeps:
 
-- **One deck follows, the other leads.** Syncing deck a frees deck b, at the speed sync had it at.
+- **Sync stays on through a mix.** A track loaded beside a synced deck is synced too, so sync deck b once and the next
+  track onto a follows b, the one after that onto b follows a, and so on — no press per track.
+- **The deck the room is hearing leads.** With both decks synced, the one playing leads; of two playing, the one that
+  started first, so the track coming in is the one that moves; of none, the one that played last.
 - **A synced deck playing alone keeps its speed.** It is what the room hears, so a stopped deck's tempo — a new track
   loaded onto it — does not move it.
-- **A hand on its speed takes it off sync.** So does loading a track with no grid onto either deck.
+- **A hand on its speed takes it off sync.** So does a track with no grid, or one too far from the other's tempo — said
+  by the deck's `sync` going off, and the next load beside a synced deck turns it on again.
 
 Sync is also a field in each deck's strip in the mixer, and `:deck b sync`, `:deck b sync on` and `:deck b sync off` on
 the line.
