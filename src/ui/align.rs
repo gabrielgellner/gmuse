@@ -108,18 +108,23 @@ fn tick_row(
     (0..columns)
         .map(|c| {
             let offset = c as i64 - centre as i64;
+            // **Each column is centred on its moment** (#477), the playhead's on the playhead:
+            // a deck sitting on a beat has that beat in the middle column, not straddling
+            // its edge, which a rounding off either way would move a column.
             let tick = grid.map_or(Tick::None, |g| {
                 tick_in(
                     g,
-                    time_at(at, rate, offset, per_column),
-                    time_at(at, rate, offset + 1, per_column),
+                    time_at(at, rate, offset, per_column) - per_column * rate / 2.0,
+                    time_at(at, rate, offset + 1, per_column) - per_column * rate / 2.0,
                 )
             });
-            let glyph = match (c == centre, tick) {
-                (true, _) => mark,
-                (false, Tick::Bar) => '┃',
-                (false, Tick::Beat) => '│',
-                (false, Tick::None) => ' ',
+            // **A beat on the playhead takes its place** (#477): the middle line shows `┃` on
+            // a 1 and `│` on another beat, in its own colour, so a deck cued on the 1 says so.
+            let glyph = match tick {
+                Tick::Bar => '┃',
+                Tick::Beat => '│',
+                Tick::None if c == centre => mark,
+                Tick::None => ' ',
             };
             (glyph, tick)
         })
@@ -209,6 +214,33 @@ mod tests {
         assert_eq!(column_peak(&detail, 0.04, 0.08), 40);
         assert_eq!(column_peak(&detail, -0.1, -0.01), 0, "before the start");
         assert_eq!(column_peak(&detail, 1.0, 1.1), 0, "past the end");
+    }
+
+    /// **A deck on a beat shows the beat on its playhead** (#477): the middle column is `┃` on
+    /// a 1, `│` on another beat, and the plain mark between beats — and a playhead a hair
+    /// past the beat, as one sought there comes back from frames, is still on it. The grid
+    /// is 120 from 0 with bars on beats 0, 4, 8, so 2.0 s is a 1 and 2.5 s a beat.
+    #[test]
+    fn a_deck_on_a_beat_shows_the_beat_on_its_playhead() {
+        let grid = Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        };
+        let (columns, per_column) = (61, 0.1);
+        let centre =
+            |at: f64| tick_row(Some(&grid), at, 1.0, columns, per_column, '╋')[columns / 2].0;
+        assert_eq!(centre(2.0 + 1e-9), '┃', "a hair past the 1");
+        assert_eq!(centre(2.0 - 1e-9), '┃', "a hair before the 1");
+        assert_eq!(centre(2.5), '│', "on a beat");
+        assert_eq!(centre(2.25), '╋', "between beats");
+        // The row has ticks either side, so the middle is not the only thing it draws.
+        let row = tick_row(Some(&grid), 2.25, 1.0, columns, per_column, '╋');
+        assert!(
+            row.iter().filter(|(g, _)| *g == '┃').count() >= 1,
+            "no bars drawn at all"
+        );
     }
 
     /// **The waveform holds its shape as it scrolls** (#475): a playhead a fraction of a

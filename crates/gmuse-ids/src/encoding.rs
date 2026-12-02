@@ -236,6 +236,11 @@ impl Grid {
         self.first_beat_us as f64 / 1e6 + n as f64 * self.period()
     }
 
+    /// Where a beat falls, in seconds, for a fractional beat as [`Self::beat`] is for a whole.
+    pub fn beat_seconds(&self, beat: f64) -> f64 {
+        self.first_beat_us as f64 / 1e6 + beat * self.period()
+    }
+
     /// **Which beat a moment is on**, as a fraction: 3.5 is halfway from beat 3 to beat 4.
     pub fn beats_at(&self, seconds: f64) -> f64 {
         (seconds - self.first_beat_us as f64 / 1e6) / self.period()

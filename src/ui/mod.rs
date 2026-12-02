@@ -15548,12 +15548,23 @@ mod tests {
             press(&mut ui, &ctx, "<leader> 4");
             follow_the_meters(&mut ui, &ctx);
             let out = render(&ui, &ctx, 130, 40);
-            let rows: Vec<Vec<char>> = out
-                .lines()
-                .filter(|l| l.contains('╋'))
+            // **The tick rows by where they are** — the third and fourth inside the view, deck
+            // a's under its waveform and deck b's over its own — not by the `╋`, which a deck
+            // on a beat draws as the beat (#477).
+            let lines: Vec<&str> = out.lines().collect();
+            let top = lines
+                .iter()
+                .position(|l| l.contains("in time"))
+                .unwrap_or_else(|| panic!("no in-time view:\n{out}"));
+            let rows: Vec<Vec<char>> = lines[top + 3..top + 5]
+                .iter()
                 .map(|l| l.chars().collect())
                 .collect();
-            assert_eq!(rows.len(), 2, "two tick rows:\n{out}");
+            assert!(
+                rows.iter()
+                    .all(|r| r.iter().any(|c| matches!(c, '╋' | '┃' | '│'))),
+                "two tick rows:\n{out}"
+            );
             let of = |row: &Vec<char>| -> Vec<usize> {
                 (0..row.len())
                     .filter(|i| matches!(row[*i], '│' | '┃'))

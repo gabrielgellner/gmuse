@@ -1210,9 +1210,15 @@ impl PlayerHandle {
                 .filter
                 .store(knob.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed),
             // **A jog is beats with a grid, seconds without** (#467): the waveform's step,
-            // so a track nothing measured still moves.
+            // so a track nothing measured still moves. With a grid it lands on the grid
+            // (#477), where a beatjump keeps the phase it had.
             DeckOp::Jog(by) => match self.deck_grid(deck) {
-                Some(_) => return self.deck_jump(deck, by),
+                Some(grid) => {
+                    let d = self.deck(deck);
+                    let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+                    let at = d.playhead() / rate.max(1.0);
+                    d.seek(grid.beat_seconds(jog_to(&grid, at, by)) * rate);
+                }
                 None => self.deck_seek_by(deck, by),
             },
             DeckOp::Mark(letter) => return self.set_deck_mark(deck, letter),
@@ -2026,8 +2032,63 @@ fn cue_from_paused_is_the_same_answer_twice() {
     assert_eq!(cued(State::Paused, true), Cueing::MarkHere);
 }
 
+/// **Where a jog of `by` beats from `at` seconds lands** (#477), as a beat of `grid`: on the
+/// grid, so a deck cued by jogging is on a beat and its playhead can sit on the 1. Off the
+/// grid, the first step is to the beat it is moving towards; on it, a step is a beat. A
+/// whole number of bars steps by bars, onto the bars' own lines — the downbeats.
+fn jog_to(grid: &deck::Grid, at: f64, by: f64) -> f64 {
+    // A hair either side of a beat is on it: a playhead set from a beat's seconds comes
+    // back from frames a rounding off.
+    const ON: f64 = 1e-6;
+    let bars = by.abs() >= 4.0 && (by / 4.0).fract() == 0.0;
+    let (unit, phase) = if bars {
+        (4.0, f64::from(grid.bar_phase))
+    } else {
+        (1.0, 0.0)
+    };
+    let here = (grid.beats_at(at) - phase) / unit;
+    let steps = by / unit;
+    let to = if steps > 0.0 {
+        (here + ON).floor() + steps
+    } else {
+        (here - ON).ceil() + steps
+    };
+    to * unit + phase
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
+    /// **A jog lands on the grid** — #477: by a beat, onto beats; by a bar, onto the bar's
+    /// downbeat. A 120 grid whose first beat is at 0.1 s and whose bars open on beat 1, so
+    /// beat n is at 0.1 + n/2 s and the downbeats are beats 1, 5, 9 — worked by hand here.
+    /// From two-tenths past beat 2 a beat on is beat 3, not 3.3; from beat 3 itself it is
+    /// beat 4. A bar on from there is beat 5, the next 1, and back into the lead-in is
+    /// below zero.
+    #[test]
+    fn a_jog_lands_on_the_grid() {
+        let grid = deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 100_000,
+            bar_phase: 1,
+            analyser: 1,
+        };
+        let at = |beat: f64| 0.1 + beat * 0.5;
+        let cases = [
+            (at(2.3), 1.0, 3.0, "a beat on, off the grid"),
+            (at(2.3), -1.0, 2.0, "a beat back, off the grid"),
+            (at(3.0), 1.0, 4.0, "a beat on, on it"),
+            (at(3.0), -1.0, 2.0, "a beat back, on it"),
+            (at(2.3), 4.0, 5.0, "a bar on, onto the 1"),
+            (at(2.3), -4.0, 1.0, "a bar back, onto the 1"),
+            (at(5.0), 8.0, 13.0, "two bars on from a 1"),
+            (at(0.0), -2.0, -2.0, "back into the lead-in"),
+        ];
+        for (from, by, want, what) in cases {
+            let got = jog_to(&grid, from, by);
+            assert!((got - want).abs() < 1e-9, "{what}: beat {got}, not {want}");
+        }
+    }
+
     /// **Play and Pause are idempotent, from every state** — #225, acceptance criterion 3.
     ///
     /// Over every initial state and both load conditions, because the argument for carrying
@@ -2379,7 +2440,7 @@ pub(crate) mod tests {
         player.deck_do(a, DeckOp::Mark('c')).unwrap();
         player.deck_do(a, DeckOp::Jog(8.0)).unwrap();
         settle();
-        assert!(seconds(&player) > 2.0, "the jog on did not move it");
+        assert!(seconds(&player) > 1.0, "the jog on did not move it");
         player.deck_do(a, DeckOp::Recall('c')).unwrap();
         settle();
         assert!(
