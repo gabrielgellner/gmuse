@@ -255,6 +255,16 @@ Every step is bounded, allocation-free and lock-free (I2). The buffers are read,
   is refused without a grid. `<leader>a z` and `v` jump a bar, the transport row's own back and on (D-18); the count
   prefix D-18 describes is not built.
 
+### The modes, built (#453, #456)
+
+- **In** is a load flagged as a handover: the render step starts the deck at the player's position, read once before
+  anything renders in that callback through a segment read that does not spin, and pauses the player in the same buffer.
+- **Out** starts the queue at the sounding deck's recording, resumed paused at the deck's place, at its speed and level.
+  The control loop waits until the player is paused on that track within ¾ s of the place, then flags the render step,
+  which drops the ring's frames between the player and where the deck has got to, starts the player and stops the deck
+  in one buffer. With the ring full and still behind it drops the lot and waits; the decoder outruns real time.
+- Measured by tests that play one tone on both sides and require the output to stay the tone through each swap.
+
 ### A deck's strip (#452)
 
 - **§5 on the decks**: trim, then the player's isolator and filter (`strip.rs`, one per deck, built beside the stream),

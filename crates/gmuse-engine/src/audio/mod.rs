@@ -610,6 +610,10 @@ pub struct Shared {
     /// A [`Mode`], as `u8` — #453. Not read by the render step: a mode is which channels are
     /// played, and that is done by playing and pausing them.
     pub mode: AtomicU8,
+    /// **A deck being handed back to the player** — #456: 0 for none, else the deck's index
+    /// and one. The handle sets it once the player is paused on that deck's track; the render
+    /// step clears it in the buffer that swaps them.
+    pub handback: AtomicU8,
     /// **The recorder's tap is open** — #412. Set by the writer once its file exists, cleared
     /// to stop; the render step copies the program bus only while it is up.
     pub recording: AtomicBool,
@@ -830,6 +834,7 @@ impl Shared {
             cue_mix: AtomicU32::new(0.5f32.to_bits()),
             routing: AtomicU8::new(Routing::Combined as u8),
             mode: AtomicU8::new(Mode::Listen as u8),
+            handback: AtomicU8::new(0),
             recording: AtomicBool::new(false),
             meters: meter::MeterShared::default(),
             record_heard: AtomicBool::new(false),
@@ -1388,6 +1393,26 @@ impl PlayerHandle {
         let at = self.deck_marks(deck)[slot].ok_or(DeckRefused::NoMark(deck, letter))?;
         self.deck_seek(deck, Duration::from_secs_f32(at));
         Ok(())
+    }
+
+    /// **Hand a deck back to the player** — #456. The player must already hold that deck's
+    /// track, paused near where the deck is; the render step skips it on to exactly where
+    /// the deck has got to, starts it, and stops the deck, in one buffer, the two fades
+    /// crossing.
+    pub fn hand_back(&self, deck: deck::DeckId) {
+        self.shared
+            .handback
+            .store(deck.index() as u8 + 1, Ordering::Release);
+    }
+
+    /// Whether a deck is still being handed back.
+    pub fn handing_back(&self) -> bool {
+        self.shared.handback.load(Ordering::Acquire) != 0
+    }
+
+    /// When a deck last started, as a count across both — #456.
+    pub fn deck_started(&self, deck: deck::DeckId) -> u64 {
+        self.deck(deck).started.load(Ordering::Relaxed)
     }
 
     /// **A deck's trim, in dB** — #452, within [`deck::TRIM_DB`].

@@ -278,6 +278,7 @@ impl Control {
                         withdrawn: None,
                         tempo: None,
                         paused_decks: Vec::new(),
+                        handing_back: None,
                     };
 
                     loop {
@@ -468,6 +469,9 @@ struct Held {
     /// **The decks the transport paused in DJ mode** (#462), so play resumes those and only
     /// those: a deck that was stopped before stays stopped.
     paused_decks: Vec<crate::audio::deck::DeckId>,
+    /// **A deck being handed back to the player** (#456): which, where it was when asked,
+    /// and when — the player is loading its track there, and the swap waits for that.
+    handing_back: Option<(crate::audio::deck::DeckId, Duration, std::time::Instant)>,
 }
 
 /// Why the loop gave up the stream.
@@ -697,6 +701,7 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
         // **One tick of the programme pipeline, and nothing waits** — #259. Absorbs a reply
         // if one arrived, sends the next ask if the line is free, tops the window up if it is
         // short. A gesture whose answer is here gets loaded now.
+        ready_to_hand_back(player, held);
         if let Some(cue) = held.queue.tick(desk) {
             moved |= load_picked(player, held, Some(cue));
             // **Load, seek, then pause** — the three commands `restore_session` and the
@@ -1091,9 +1096,8 @@ fn source_of(cue: &super::window::Cue, tempo: Option<f64>) -> crate::audio::Trac
 
 /// **Into DJ mode or back** — #453. Entering hands what the player has — playing or paused
 /// — to deck a at its position, at the gain the player gives it, with its grid; with nothing
-/// on the player it is only the mode. Leaving is refused while a deck plays, until handing
-/// back (#456) is built.
-fn enter(player: &PlayerHandle, held: &Held, to: crate::audio::Mode) -> Result<(), String> {
+/// on the player it is only the mode. Leaving hands the sounding deck back (#456).
+fn enter(player: &PlayerHandle, held: &mut Held, to: crate::audio::Mode) -> Result<(), String> {
     use crate::audio::{Mode, deck};
     match to {
         Mode::Dj if player.mode() == Mode::Dj => Ok(()),
@@ -1101,16 +1105,86 @@ fn enter(player: &PlayerHandle, held: &Held, to: crate::audio::Mode) -> Result<(
             start_mix(player, held, deck::DeckId::A);
             Ok(())
         }
-        Mode::Listen => {
-            if deck::DeckId::ALL.iter().any(|d| player.deck_playing(*d)) {
-                return Err(
-                    "a deck is playing — pause it to go back to listening; handing it back is #456"
-                        .into(),
-                );
-            }
-            player.set_mode(Mode::Listen);
-            Ok(())
+        Mode::Listen => hand_back(player, held),
+    }
+}
+
+/// **Back to listening, taking what the room hears with it** — #456, `decks.md` §1. The
+/// deck sounding — playing with its fader up, and of two, the one started last, the track
+/// the mix was heading to — becomes the player's track at its place and speed, with its
+/// level and strip, and the queue goes on from it. The player loads it paused there; the
+/// loop hands the deck over once it has (`held.handing_back`), and the render step makes the
+/// swap. Any other deck stops. A deck holding a file the library was not asked about has no
+/// recording to start a queue from, and is refused.
+fn hand_back(player: &PlayerHandle, held: &mut Held) -> Result<(), String> {
+    use crate::audio::{Band, Mode, deck::DeckId};
+    if player.mode() == Mode::Listen {
+        return Ok(());
+    }
+    let sounding = DeckId::ALL
+        .into_iter()
+        .filter(|d| player.deck_playing(*d) && player.deck_fader(*d) > 0.0)
+        .max_by_key(|d| player.deck_started(*d));
+    let Some(deck) = sounding else {
+        if DeckId::ALL.iter().any(|d| player.deck_playing(*d)) {
+            return Err(
+                "only a deck with its fader down is playing — pause it to go back to listening"
+                    .into(),
+            );
         }
+        player.set_mode(Mode::Listen);
+        return Ok(());
+    };
+    let recording = player.deck_recording(deck).ok_or_else(|| {
+        format!(
+            "deck {} holds a file the library was not asked about — pause it to go back to listening",
+            deck.label()
+        )
+    })?;
+    let at = player.deck_position(deck).unwrap_or_default();
+    // **The channel carries over**, as it did on the way in: speed, level and strip.
+    player.set_speed(player.deck_rate(deck));
+    player.set_volume(player.deck_fader(deck));
+    let mixing = player.mixing();
+    let strip = mixing.decks[deck.index()];
+    player.set_band(Some(Band::Low), strip.eq.low);
+    player.set_band(Some(Band::Mid), strip.eq.mid);
+    player.set_band(Some(Band::High), strip.eq.high);
+    player.set_filter(strip.filter);
+    for other in DeckId::ALL.into_iter().filter(|d| *d != deck) {
+        player.deck_play(other, false);
+    }
+    held.queue.start(recording, None, None);
+    held.resuming = Some(at);
+    held.handing_back = Some((deck, at, std::time::Instant::now()));
+    player.set_mode(Mode::Listen);
+    Ok(())
+}
+
+/// **Whether the player is ready to take a deck back** — #456: paused on the deck's track,
+/// near where the deck was when asked. Then the render step is told, and makes the swap.
+/// Given up after a while — a track that never loads leaves the deck playing, which is
+/// still music.
+fn ready_to_hand_back(player: &PlayerHandle, held: &mut Held) {
+    let Some((deck, at, since)) = held.handing_back else {
+        return;
+    };
+    if since.elapsed() > Duration::from_secs(10) {
+        held.handing_back = None;
+        return;
+    }
+    let on_it = held
+        .sounding
+        .as_ref()
+        .is_some_and(|(cue, _)| Some(cue.recording) == player.deck_recording(deck));
+    let near = player.position().as_secs_f64() - at.as_secs_f64();
+    if held.resuming.is_none()
+        && on_it
+        && player.state() == crate::audio::State::Paused
+        && near.abs() < 0.75
+    {
+        player.hand_back(deck);
+        held.handing_back = None;
     }
 }
 
@@ -1643,6 +1717,7 @@ mod tests {
             withdrawn: None,
             tempo: None,
             paused_decks: Vec::new(),
+            handing_back: None,
         };
 
         let first = a_cue(1);
@@ -1694,6 +1769,7 @@ mod tests {
             withdrawn: None,
             tempo: None,
             paused_decks: Vec::new(),
+            handing_back: None,
         };
         held.loaded(a_cue(1));
         held.spliced(a_cue(2));
@@ -1774,6 +1850,7 @@ mod tests {
             withdrawn: None,
             tempo: None,
             paused_decks: Vec::new(),
+            handing_back: None,
         };
         held.loaded(a_cue(7));
 
@@ -1831,6 +1908,7 @@ mod tests {
             withdrawn: None,
             tempo: None,
             paused_decks: Vec::new(),
+            handing_back: None,
         };
         let stale = Duration::from_secs(90);
         assert_eq!(
@@ -1876,6 +1954,7 @@ mod tests {
             withdrawn: None,
             tempo: None,
             paused_decks: Vec::new(),
+            handing_back: None,
         };
         assert!(
             held.splice_next().is_none(),
@@ -1967,12 +2046,13 @@ mod tests {
             withdrawn: None,
             tempo: None,
             paused_decks: Vec::new(),
+            handing_back: None,
         };
         // Nothing on the player: only the mode.
-        assert_eq!(enter(&player, &held, Mode::Dj), Ok(()));
+        assert_eq!(enter(&player, &mut held, Mode::Dj), Ok(()));
         assert_eq!(player.mode(), Mode::Dj);
         assert!(!player.deck_loaded(DeckId::A), "a deck loaded from nothing");
-        assert_eq!(enter(&player, &held, Mode::Listen), Ok(()));
+        assert_eq!(enter(&player, &mut held, Mode::Listen), Ok(()));
 
         let grid = crate::audio::deck::Grid {
             bpm_milli: 124_000,
@@ -1996,7 +2076,7 @@ mod tests {
         }
         held.sounding = Some((cue, false));
 
-        assert_eq!(enter(&player, &held, Mode::Dj), Ok(()));
+        assert_eq!(enter(&player, &mut held, Mode::Dj), Ok(()));
         assert_eq!(player.mode(), Mode::Dj);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         // The grid is said by the loader once the render step has the buffer, a tick after.
@@ -2018,12 +2098,12 @@ mod tests {
         );
 
         assert!(
-            enter(&player, &held, Mode::Listen).is_err(),
+            enter(&player, &mut held, Mode::Listen).is_err(),
             "left with a deck playing"
         );
         assert_eq!(player.mode(), Mode::Dj);
         player.deck_play(DeckId::A, false);
-        assert_eq!(enter(&player, &held, Mode::Listen), Ok(()));
+        assert_eq!(enter(&player, &mut held, Mode::Listen), Ok(()));
         assert_eq!(player.mode(), Mode::Listen);
 
         // **Loading onto a deck while listening starts a mix**, with what is playing on the
@@ -2099,6 +2179,121 @@ mod tests {
         );
         assert!(mixing_transport(&player, &mut held, Instruction::Next).is_err());
         assert!(!is_the_players(Instruction::Enter(Mode::Listen)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Leaving DJ mode hands the deck the mix was heading to back to the player** — #456.
+    /// Deck b starts first and deck a after it, both with their faders up: `listen` must
+    /// take deck a — the one started last — and stop deck b, carry deck a's speed to the
+    /// player, and ask for deck a's recording at its place. Once the player is paused there,
+    /// as the queue would leave it, the loop tells the render step, which swaps them: the
+    /// player plays and deck a does not. A deck holding a file the library was not asked
+    /// about is refused, said, as nothing could start a queue from it.
+    #[test]
+    fn leaving_dj_mode_hands_the_deck_back_to_the_player() {
+        use crate::audio::{Mode, PlayerConfig, State, deck::DeckId, deck::Known, null};
+        let dir = std::env::temp_dir().join(format!("gmuse-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        crate::audio::tests::wav(&track, 48_000 * 20);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let mut held = Held {
+            queue: super::super::queue::Playing::new(),
+            playing: None,
+            pending: None,
+            next_cue: None,
+            resuming: None,
+            sounding: None,
+            announced: 0,
+            folded: 0,
+            generation: 0,
+            prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
+            restarted: None,
+            withdrawn: None,
+            tempo: None,
+            paused_decks: Vec::new(),
+            handing_back: None,
+        };
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let cue = a_cue(7);
+        let load = |deck: DeckId, recording| {
+            player
+                .load_deck(
+                    deck,
+                    track.clone(),
+                    Known {
+                        recording,
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap();
+        };
+        player.set_mode(Mode::Dj);
+
+        // A deck holding a file the library was not asked about cannot be handed back.
+        load(DeckId::B, None);
+        wait("deck b never loaded", &|| player.deck_loaded(DeckId::B));
+        player.deck_play(DeckId::B, true);
+        wait("deck b never started", &|| {
+            player.deck_started(DeckId::B) > 0
+        });
+        assert!(
+            hand_back(&player, &mut held).is_err(),
+            "no recording, and handed back"
+        );
+        assert_eq!(player.mode(), Mode::Dj);
+
+        // Deck a, started after it: the track the mix was heading to.
+        load(DeckId::A, Some(cue.recording));
+        wait("deck a never loaded", &|| {
+            player.deck_recording(DeckId::A).is_some()
+        });
+        player.set_deck_rate(DeckId::A, 1.02);
+        player.deck_play(DeckId::A, true);
+        wait("deck a never started", &|| {
+            player.deck_started(DeckId::A) > player.deck_started(DeckId::B)
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(hand_back(&player, &mut held), Ok(()));
+        assert_eq!(player.mode(), Mode::Listen);
+        let (deck, at, _) = held.handing_back.expect("nothing is being handed back");
+        assert_eq!(deck, DeckId::A, "not the deck started last");
+        assert!(at >= Duration::from_millis(250), "asked for at {at:?}");
+        assert!(
+            !player.deck_playing(DeckId::B),
+            "the other deck still plays"
+        );
+        // The decoder takes the speed on its own thread, a moment after it is asked.
+        wait("the speed did not carry", &|| {
+            (player.speed() - 1.02).abs() < 1e-6
+        });
+        assert_eq!(held.resuming, Some(at));
+
+        // **The queue's load, as the tick does it**: the track, there, paused.
+        let mut cue = cue;
+        cue.path = track.clone();
+        player.load(source_of(&cue, None));
+        player.seek(crate::audio::SeekTo::Absolute(at));
+        player.pause();
+        held.resuming = None;
+        held.sounding = Some((cue, false));
+        wait("the player never paused there", &|| {
+            player.state() == State::Paused
+                && (player.position().as_secs_f64() - at.as_secs_f64()).abs() < 0.75
+        });
+        ready_to_hand_back(&player, &mut held);
+        assert!(held.handing_back.is_none(), "the loop did not hand it over");
+        wait("the render step never swapped them", &|| {
+            player.state() == State::Playing && !player.deck_playing(DeckId::A)
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 

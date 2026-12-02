@@ -15,8 +15,13 @@ listen mode nothing about decks is on screen.
 
 **Going into DJ mode takes what is playing with it.** The track moves onto deck a at the same moment — same place, same
 speed, same level and EQ — and the player stops underneath it, with no gap you can hear. So a mix starts from whatever
-you were listening to. Back to listening is refused while a deck plays, for now: pause the decks first. Handing the
-playing deck back to the player and its queue is the next thing the modes get (#456).
+you were listening to.
+
+**Going back to listening takes the mix's last track with it.** `:listen` hands the deck playing with its fader up — of
+two, the one started last, which is where the mix was heading — back to the player, at its place and speed, with its
+level and EQ; the queue goes on after it, and any other deck stops. The player loads the track first, then takes over in
+one buffer, the deck fading out as it fades in. A deck holding a file the library was not asked about cannot start a
+queue, and says so: pause it to leave.
 
 **While mixing, `<leader>x` does nothing** but say which keys play the decks: one slip stopping both decks would be a
 mix gone. The keyboard's play/pause key is the exception, kept on purpose — it is off to the side, and it is the one way

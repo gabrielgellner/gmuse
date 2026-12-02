@@ -186,6 +186,9 @@ pub struct DeckShared {
     pub eq_mid: AtomicU32,
     pub eq_high: AtomicU32,
     pub filter: AtomicU32,
+    /// **When it last started**, as a count of starts across both decks (#456) — so of two
+    /// decks sounding, the one started last is the one a mix was heading to.
+    pub started: AtomicU64,
 }
 
 impl DeckShared {
@@ -212,6 +215,7 @@ impl DeckShared {
             eq_mid: AtomicU32::new(1.0f32.to_bits()),
             eq_high: AtomicU32::new(1.0f32.to_bits()),
             filter: AtomicU32::new(0.0f32.to_bits()),
+            started: AtomicU64::new(0),
         }
     }
 
@@ -343,6 +347,7 @@ pub(super) fn rings() -> (Handoff, Decks) {
             scratch: Vec::new(),
             strips: Vec::new(),
             handing: None,
+            starts: 0,
         },
     )
 }
@@ -493,6 +498,8 @@ pub struct Decks {
     /// **A deck that has landed to take over from the player** (#453), waiting for the
     /// render step to read where the player is.
     handing: Option<usize>,
+    /// How many times a deck has started, for [`DeckShared::started`].
+    starts: u64,
 }
 
 impl Decks {
@@ -554,6 +561,14 @@ impl Decks {
             }
             to.loaded.store(id, Ordering::Release);
         }
+    }
+
+    /// **Where a deck's playhead is, in seconds into its track** — #456, for the player to
+    /// take back from; `None` with nothing on it.
+    pub(super) fn seconds(&self, i: usize) -> Option<f64> {
+        let deck = self.decks.get(i)?;
+        let buffer = deck.buffer.as_ref()?;
+        Some(deck.playhead / f64::from(buffer.rate.max(1)))
     }
 
     /// **Whether a deck is waiting to take over from the player** — #453.
@@ -629,6 +644,8 @@ impl Decks {
             // pulled down as play is pressed is down from the first frame.
             if sound == Sound::Starting {
                 mixer.deck_at_rest(i, fader, pfl, trim);
+                self.starts += 1;
+                shared[i].started.store(self.starts, Ordering::Relaxed);
             }
             // **Trim, then the strip, then the fader** (#452) — a DJ mixer's order: the cue
             // hears the trimmed, equalised channel, before its fader.
@@ -1615,6 +1632,94 @@ mod tests {
         assert!(
             shared.decks[0].playing.load(Ordering::Relaxed),
             "the deck is not"
+        );
+    }
+
+    /// **A deck hands back to the player without a gap** — #456. The player, paused, holds
+    /// the tone from its first frame in its ring, as a track loaded and paused there would;
+    /// the deck plays the same tone and has got a third of a second in. Handed back, the
+    /// output must stay the tone itself — from the formula — through the swap: the player
+    /// skipped on to exactly where the deck was. Then the player plays, the deck does not, and
+    /// the player is where the deck would have been. The instrument is the same swap with the player
+    /// started where it stood, which must miss the tone by far more.
+    #[test]
+    fn a_deck_hands_back_to_the_player_without_a_gap() {
+        let tone_at = |n: usize| {
+            (0.5 * (std::f64::consts::TAU * 440.0 * n as f64 / f64::from(DEVICE)).sin()) as f32
+        };
+        let worst = |skip: bool| -> (f64, Arc<Shared>) {
+            let (mut producer, consumer) = crate::audio::ring::new(DEVICE, BUS);
+            let shared = Arc::new(Shared::new());
+            let (mut handoff, decks) = rings();
+            let mut rt = Rt::new(consumer, Arc::clone(&shared), 2, DEVICE).with_decks(decks);
+            for n in 0..DEVICE as usize - 1 {
+                let s = tone_at(n);
+                let _ = producer.push(s);
+                let _ = producer.push(s);
+            }
+            shared
+                .state
+                .store(crate::audio::State::Paused as u8, Ordering::Relaxed);
+            put(
+                &mut handoff,
+                DeckId::A,
+                tone(440.0, DEVICE, DEVICE as usize * 2, 1),
+            );
+            let mut out = vec![0.0f32; PERIOD * 2];
+            process(&mut rt, &mut out, CLOCK);
+            shared.decks[0].playing.store(true, Ordering::Relaxed);
+            let mut heard: Vec<f32> = Vec::new();
+            for period in 0..40 {
+                if period == 30 {
+                    if skip {
+                        shared.handback.store(1, Ordering::Release);
+                    } else {
+                        shared
+                            .state
+                            .store(crate::audio::State::Playing as u8, Ordering::Relaxed);
+                        shared.decks[0].playing.store(false, Ordering::Relaxed);
+                    }
+                }
+                process(&mut rt, &mut out, CLOCK);
+                heard.extend(out.as_chunks::<2>().0.iter().map(|f| f[0]));
+            }
+            let worst = heard
+                .iter()
+                .enumerate()
+                .skip(FADED_IN)
+                .map(|(n, s)| (f64::from(*s) - f64::from(tone_at(n))).abs())
+                .fold(0.0f64, f64::max);
+            (worst, shared)
+        };
+        let (by_hand, _) = worst(false);
+        assert!(
+            by_hand > 0.1,
+            "a swap with no skip missed the tone by only {by_hand}"
+        );
+        let (worst, shared) = worst(true);
+        assert!(
+            worst < 1e-3,
+            "through the hand-back the output missed the tone by {worst}"
+        );
+        assert_eq!(
+            crate::audio::State::from_u8(shared.state.load(Ordering::Relaxed)),
+            crate::audio::State::Playing,
+            "the player did not take over"
+        );
+        assert!(
+            !shared.decks[0].playing.load(Ordering::Relaxed),
+            "the deck still plays"
+        );
+        assert_eq!(
+            shared.handback.load(Ordering::Relaxed),
+            0,
+            "the hand-back is still asked"
+        );
+        // Where the deck would be: forty periods of playing, thirty of them its own.
+        assert_eq!(
+            shared.position_frames.load(Ordering::Relaxed),
+            (40 * PERIOD) as u64,
+            "the player is not where the deck would have been"
         );
     }
 
