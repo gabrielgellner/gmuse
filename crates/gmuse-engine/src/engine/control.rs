@@ -126,6 +126,8 @@ pub enum Ask {
     /// **A deck's overview** — #426, for a view that attached after it was said.
     DeckOverview {
         deck: crate::audio::deck::DeckId,
+        /// The detail overview (#468) rather than the whole track's.
+        detail: bool,
         reply: Sender<Option<crate::audio::deck::Overview>>,
     },
 }
@@ -593,8 +595,16 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 held.queue.start(recording, within, order);
                 false
             }
-            Ok(Ask::DeckOverview { deck, reply }) => {
-                let _ = reply.send(player.deck_overview(deck));
+            Ok(Ask::DeckOverview {
+                deck,
+                detail,
+                reply,
+            }) => {
+                let _ = reply.send(if detail {
+                    player.deck_detail(deck)
+                } else {
+                    player.deck_overview(deck)
+                });
                 false
             }
             Ok(Ask::LoadDeck {

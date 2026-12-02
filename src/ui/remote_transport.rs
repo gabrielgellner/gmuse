@@ -78,6 +78,8 @@ struct Heard {
     /// a deck loads, or asked for once when the mixing says a deck holds a track of a length
     /// this has not asked about: a view that attached after the load has had no news.
     overviews: [Option<(Option<crate::audio::deck::Overview>, f64)>; 2],
+    /// **Each deck's detail, and the length it was asked for at** — #468, asked once a load.
+    details: [Option<(Option<crate::audio::deck::Overview>, f64)>; 2],
 }
 
 impl Default for Heard {
@@ -93,6 +95,7 @@ impl Default for Heard {
             mixing: None,
             meters: None,
             overviews: [None, None],
+            details: [None, None],
         }
     }
 }
@@ -638,6 +641,36 @@ impl Transport for Remote {
         asked
     }
 
+    /// **Asked once a load** (#468), as the overview is: the length it was asked at says
+    /// whether the deck still holds that track.
+    fn deck_detail(
+        &self,
+        deck: crate::audio::deck::DeckId,
+    ) -> Option<crate::audio::deck::Overview> {
+        let length = self.mixing()?.decks[deck.index()].length?;
+        if let Some((held, at)) = &self.heard.lock().expect("heard").details[deck.index()]
+            && (*at - length).abs() < 0.01
+        {
+            return held.clone();
+        }
+        let asked = self
+            .client
+            .call(
+                gmuse_proto::request::method::DECK_OVERVIEW,
+                Some(serde_json::json!({ "deck": deck.label(), "detail": true })),
+            )
+            .ok()
+            .and_then(|r| {
+                r["overview"].as_array().map(|bins| {
+                    bins.iter()
+                        .map(|b| b.as_u64().unwrap_or(0) as u8)
+                        .collect::<crate::audio::deck::Overview>()
+                })
+            });
+        self.heard.lock().expect("heard").details[deck.index()] = Some((asked.clone(), length));
+        asked
+    }
+
     fn want_meters(&self, on: bool) {
         let topics = [Topic::Meters];
         let _ = if on {
@@ -808,6 +841,7 @@ mod tests {
             mixing: None,
             meters: None,
             overviews: [None, None],
+            details: [None, None],
         };
 
         let running = Remote::extrapolated(&held(1.0));

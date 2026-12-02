@@ -348,6 +348,15 @@ pub trait Transport {
         None
     }
 
+    /// **The detail of what is on a deck** — #468: a peak each fiftieth of a second, for
+    /// the view that scrolls a deck past its playhead.
+    fn deck_detail(
+        &self,
+        _deck: crate::audio::deck::DeckId,
+    ) -> Option<crate::audio::deck::Overview> {
+        None
+    }
+
     /// Move the fader by `by`, resolved **where the value lives** — #366.
     ///
     /// Not `set_volume(volume() + by)` at the call site. That is D-8's read-modify-write:
@@ -527,6 +536,12 @@ impl Transport for crate::audio::PlayerHandle {
         deck: crate::audio::deck::DeckId,
     ) -> Option<crate::audio::deck::Overview> {
         crate::audio::PlayerHandle::deck_overview(self, deck)
+    }
+    fn deck_detail(
+        &self,
+        deck: crate::audio::deck::DeckId,
+    ) -> Option<crate::audio::deck::Overview> {
+        crate::audio::PlayerHandle::deck_detail(self, deck)
     }
     fn underruns(&self) -> u32 {
         crate::audio::PlayerHandle::underruns(self)

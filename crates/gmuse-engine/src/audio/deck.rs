@@ -243,9 +243,29 @@ impl DeckShared {
     }
 }
 
-/// **Each deck's overview, for asking** — #426. A lock, because it is the loader and whoever
-/// asks that share it, and the render step never sees it.
-pub type Overviews = Arc<std::sync::Mutex<[Option<Overview>; DECKS]>>;
+/// **Each deck's overviews, for asking** — #426: the whole track at a glance, and its detail
+/// at [`DETAIL_PER_SECOND`] (#468). A lock, because it is the loader and whoever asks that
+/// share it, and the render step never sees it.
+pub type Overviews = Arc<std::sync::Mutex<[Option<(Overview, Overview)>; DECKS]>>;
+
+/// **How finely the detail overview is cut**: peaks a second of the track — #468. Fifty is
+/// twenty milliseconds, about a twenty-fifth of a beat at 128: fine enough to see where a
+/// kick starts against a beat tick, and six minutes is eighteen thousand bytes.
+pub const DETAIL_PER_SECOND: usize = 50;
+
+/// **The detail overview** — #468: the peak of each fiftieth of a second, 255 full scale, for
+/// the view that scrolls a deck past a playhead to line two up by eye. On the loader thread,
+/// beside [`overview`].
+pub fn detail(samples: &[f32], rate: u32) -> Overview {
+    let per = (rate as usize / DETAIL_PER_SECOND).max(1);
+    samples
+        .chunks(per * BUS)
+        .map(|stretch| {
+            let peak = stretch.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            (peak.min(1.0) * 255.0).round() as u8
+        })
+        .collect()
+}
 
 /// **A file's beat grid** — #442, as the library measured it.
 pub use gmuse_ids::encoding::Grid;
@@ -345,9 +365,14 @@ pub(super) fn run(
 ) {
     let mut next_id = 1u64;
     // Decoded and waiting for room in the ring, in the order they were asked for.
-    let mut waiting: VecDeque<(Load, PathBuf, Overview, Landed)> = VecDeque::new();
+    let mut waiting: VecDeque<(Load, PathBuf, (Overview, Overview), Landed)> = VecDeque::new();
     // Handed over, and not yet seen on the deck.
-    let mut handed: Vec<(DeckId, u64, PathBuf, Duration, Overview, Landed)> = Vec::new();
+    #[allow(
+        clippy::type_complexity,
+        reason = "one load in flight, its parts named where it is taken apart"
+    )]
+    let mut handed: Vec<(DeckId, u64, PathBuf, Duration, (Overview, Overview), Landed)> =
+        Vec::new();
     let say = |deck: DeckId, news: DeckNews| {
         let _ = events.try_send(PlayerEvent::Deck { deck, news });
     };
@@ -362,7 +387,7 @@ pub(super) fn run(
                 recording,
             }) => match super::decode::whole(&path) {
                 Ok((samples, rate)) => {
-                    let glance = overview(&samples);
+                    let glance = (overview(&samples), detail(&samples, rate));
                     let buffer = Box::new(Buffer {
                         samples,
                         rate,
@@ -401,7 +426,7 @@ pub(super) fn run(
                 // **Kept where anyone may ask for it**, then said: a view that attaches later
                 // asks the handle rather than waiting for a load that has been and gone.
                 if let Ok(mut held) = overviews.lock() {
-                    held[deck.index()] = Some(Arc::clone(glance));
+                    held[deck.index()] = Some((Arc::clone(&glance.0), Arc::clone(&glance.1)));
                 }
                 // **And its grid, with it** (#442): a deck that has a new track has that
                 // track's grid, or none — never the last one's.
@@ -413,7 +438,7 @@ pub(super) fn run(
                     DeckNews::Loaded {
                         path: path.clone(),
                         duration: *duration,
-                        overview: Arc::clone(glance),
+                        overview: Arc::clone(&glance.0),
                     },
                 );
             }
@@ -1591,6 +1616,24 @@ mod tests {
             shared.decks[0].playing.load(Ordering::Relaxed),
             "the deck is not"
         );
+    }
+
+    /// **The detail is a peak each fiftieth of a second** — #468: a second at 48 kHz, loud
+    /// for its first half, is fifty bins — the first twenty-five at the level, worked out as
+    /// 0.5 × 255, the rest silent.
+    #[test]
+    fn the_detail_is_a_peak_each_fiftieth_of_a_second() {
+        let frames = 48_000;
+        let samples: Vec<f32> = (0..frames)
+            .flat_map(|f| {
+                let s = if f < frames / 2 { 0.5 } else { 0.0 };
+                [s, -s]
+            })
+            .collect();
+        let bins = detail(&samples, 48_000);
+        assert_eq!(bins.len(), DETAIL_PER_SECOND);
+        assert!(bins[..25].iter().all(|b| *b == 128), "{:?}", &bins[..25]);
+        assert!(bins[25..].iter().all(|b| *b == 0), "{:?}", &bins[25..]);
     }
 
     /// The interpolator is the file on a whole frame.

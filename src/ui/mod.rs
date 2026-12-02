@@ -9,6 +9,7 @@
 /// to be able to read it. Re-exported here because it was `ui::fold` for its whole life and a
 /// path is not worth churning.
 pub use gmuse_library::fold;
+mod align;
 pub mod graphics;
 pub mod holding;
 pub mod holding_remote;
@@ -15511,6 +15512,77 @@ mod tests {
     /// a track loud for its first half and is a tenth of the way in; deck b holds nothing.
     /// In text first, as every test terminal is; then as images, which are placeholders on
     /// screen and one transmission off it, and none the second frame.
+    /// **Two decks in time tick together** — #468. Deck a: a 120 grid at its own speed, on beat
+    /// 10 (5 s in). Deck b: a 125 grid slowed to 0.96 — 120 heard — on its own beat 10 (4.8 s
+    /// in). In the room's time both tick every half second from the playhead, so every tick of
+    /// one has a tick of the other within a column. The instrument is deck b half a beat on,
+    /// whose ticks must then fall between deck a's — so "together" is not two empty rows.
+    #[test]
+    fn two_decks_in_time_tick_together() {
+        let ticks = |b_at: f64| -> (Vec<usize>, Vec<usize>) {
+            let store = fixture();
+            let noted = Noted::default();
+            let mut mixing = a_mixing();
+            let grid = |bpm: u32| crate::audio::deck::Grid {
+                bpm_milli: bpm * 1000,
+                first_beat_us: 0,
+                bar_phase: 0,
+                analyser: 1,
+            };
+            mixing.decks[0].at = Some(5.0);
+            mixing.decks[0].grid = Some(grid(120));
+            mixing.decks[1].at = Some(b_at);
+            mixing.decks[1].length = Some(200.0);
+            mixing.decks[1].rate = 0.96;
+            mixing.decks[1].grid = Some(grid(125));
+            *noted.3.lock().unwrap() = Some(mixing);
+            for d in 0..2 {
+                noted.5.lock().unwrap()[d] = Some((0..20_000).map(|_| 128).collect());
+            }
+            let ctx = Context {
+                library: lib_of(&store),
+                player: Some(&noted),
+                gapless: None,
+            };
+            let mut ui = ui_of(&store, false);
+            press(&mut ui, &ctx, "<leader> 4");
+            follow_the_meters(&mut ui, &ctx);
+            let out = render(&ui, &ctx, 130, 40);
+            let rows: Vec<Vec<char>> = out
+                .lines()
+                .filter(|l| l.contains('╋'))
+                .map(|l| l.chars().collect())
+                .collect();
+            assert_eq!(rows.len(), 2, "two tick rows:\n{out}");
+            let of = |row: &Vec<char>| -> Vec<usize> {
+                (0..row.len())
+                    .filter(|i| matches!(row[*i], '│' | '┃'))
+                    .collect()
+            };
+            // Inside the view: drop its borders, the first and last of each row's ticks.
+            let inside = |mut t: Vec<usize>| {
+                t.retain(|c| *c > 0);
+                t.pop();
+                t.remove(0);
+                t
+            };
+            (inside(of(&rows[0])), inside(of(&rows[1])))
+        };
+        let near = |c: usize, others: &[usize]| others.iter().any(|o| o.abs_diff(c) <= 1);
+        let (a, b) = ticks(4.8);
+        assert!(a.len() >= 6, "deck a ticks: {a:?}");
+        assert!(
+            a.iter().all(|c| near(*c, &b)),
+            "in time, apart: {a:?} {b:?}"
+        );
+        let (a, b) = ticks(4.8 + 0.24);
+        assert!(a.len() >= 6 && b.len() >= 6, "{a:?} {b:?}");
+        assert!(
+            a.iter().all(|c| !b.contains(c)),
+            "half a beat apart, together: {a:?} {b:?}"
+        );
+    }
+
     /// **A hot cue is its letter on the ruler, where it is** — #467. Deck a is at 0:30 of 5:00
     /// with a mark `a` at 2:30: the playhead's `▲` a tenth of the way along the ruler and the
     /// `a` half way, so the `a` is four times as far past the `▲` as the `▲` is from the start.
@@ -15625,7 +15697,14 @@ mod tests {
         // Deck a's part of the row: the strips are boxes side by side, so between its borders
         // — the first box, mixing (#453).
         let lines: Vec<&str> = out.lines().collect();
-        let deck_a = lines[at - 1].split('│').nth(1).unwrap_or_default();
+        // Only the waveform's own columns: the fader beside it is drawn in blocks too (#465).
+        let deck_a: String = lines[at - 1]
+            .split('│')
+            .nth(1)
+            .unwrap_or_default()
+            .chars()
+            .take(columns + 2)
+            .collect();
         assert!(
             !deck_a.contains('█') && deck_a.contains(graphics::PLACEHOLDER),
             "the text waveform is still drawn where the image goes:\n{out}"
@@ -22920,6 +22999,14 @@ mod tests {
             self.note(if on { "meters on" } else { "meters off" });
         }
         fn deck_overview(
+            &self,
+            deck: crate::audio::deck::DeckId,
+        ) -> Option<crate::audio::deck::Overview> {
+            self.5.lock().expect("noted")[deck.index()].clone()
+        }
+        /// The same peaks stand for the detail: a test sets one list and reads it at the
+        /// detail's fifty a second.
+        fn deck_detail(
             &self,
             deck: crate::audio::deck::DeckId,
         ) -> Option<crate::audio::deck::Overview> {
