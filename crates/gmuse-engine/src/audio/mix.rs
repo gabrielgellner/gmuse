@@ -127,6 +127,9 @@ pub struct Mixer {
     player: Gains,
     /// Each deck's channel — #416.
     decks: [Gains; super::deck::DECKS],
+    /// **Each deck's trim** (#452), gliding as a fader does: a trim moved while the deck
+    /// plays must not click.
+    trims: [Glide; super::deck::DECKS],
     /// Combined routing's two blend gains.
     program: Glide,
     cue: Glide,
@@ -141,6 +144,7 @@ impl Mixer {
         Mixer {
             player: Gains::at_rest(rate),
             decks: [Gains::at_rest(rate), Gains::at_rest(rate)],
+            trims: [Glide::at(1.0, rate), Glide::at(1.0, rate)],
             program: Glide::at(1.0, rate),
             cue: Glide::at(0.0, rate),
             meters: [super::meter::Meter::default(); super::meter::METERS],
@@ -168,10 +172,33 @@ impl Mixer {
     /// **A silent deck's gains go straight to where they are asked to be** — #416. Nothing
     /// is sounding, so a jump cannot click; and a fader pulled down on a paused deck must be
     /// down from its first frame, or the start of it glides into the program and the recording.
-    pub fn deck_at_rest(&mut self, i: usize, fader: f32, pfl: bool) {
+    pub fn deck_at_rest(&mut self, i: usize, fader: f32, pfl: bool, trim: f32) {
         if let Some(gains) = self.decks.get_mut(i) {
             gains.fader.now = fader;
             gains.listen.now = if pfl { 1.0 } else { 0.0 };
+        }
+        if let Some(glide) = self.trims.get_mut(i) {
+            glide.now = trim;
+        }
+    }
+
+    /// **A deck's trim on its stretch** (#452): first, before the strip and the fader. The
+    /// glide's step is sized for 0 to 1, so a trim of several times unity takes longer to
+    /// arrive than a fader, and still never jumps.
+    pub fn trim(&mut self, i: usize, deck: &mut [f32], trim: f32) {
+        let Some(glide) = self.trims.get_mut(i) else {
+            return;
+        };
+        if glide.settled(trim) {
+            if trim != 1.0 {
+                deck.iter_mut().for_each(|s| *s *= trim);
+            }
+        } else {
+            for frame in deck.as_chunks_mut::<BUS>().0 {
+                let g = glide.next(trim);
+                frame[0] *= g;
+                frame[1] *= g;
+            }
         }
     }
 

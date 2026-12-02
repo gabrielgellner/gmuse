@@ -444,9 +444,20 @@ impl Transport for crate::audio::PlayerHandle {
         force: bool,
     ) -> Result<(), String> {
         // **No grid in a player of its own** (#442): `Loading` carries a path and not the
-        // encoding it is of. An attached engine resolves the copy itself and has it.
-        crate::audio::PlayerHandle::load_deck(self, deck, what.source.path, None, force)
-            .map_err(|e| e.to_string())
+        // encoding it is of. An attached engine resolves the copy itself and has it. **The
+        // trim is the gain the view already worked out** (#452), ReplayGain under its peak.
+        let trim_db = 20.0 * what.source.gain.max(1e-6).log10();
+        crate::audio::PlayerHandle::load_deck(
+            self,
+            deck,
+            what.source.path,
+            crate::audio::deck::Known {
+                grid: None,
+                trim_db,
+            },
+            force,
+        )
+        .map_err(|e| e.to_string())
     }
     fn record(&self, on: bool) {
         if on {

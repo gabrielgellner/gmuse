@@ -118,8 +118,8 @@ pub enum Ask {
     LoadDeck {
         deck: crate::audio::deck::DeckId,
         path: std::path::PathBuf,
-        /// Where its beats fall, if the library has measured the file (#442).
-        grid: Option<crate::audio::deck::Grid>,
+        /// What the library knows about the file: its grid (#442) and trim (#452).
+        known: crate::audio::deck::Known,
         force: bool,
         reply: Sender<Result<(), String>>,
     },
@@ -559,12 +559,12 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
             Ok(Ask::LoadDeck {
                 deck,
                 path,
-                grid,
+                known,
                 force,
                 reply,
             }) => {
                 let done = player
-                    .load_deck(deck, path, grid, force)
+                    .load_deck(deck, path, known, force)
                     .map_err(|e| e.to_string());
                 if let Err(why) = &done
                     && let Some(engine) = engine.get().and_then(|weak| weak.upgrade())

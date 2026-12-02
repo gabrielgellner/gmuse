@@ -164,6 +164,7 @@ impl Targets {
 }
 
 /// The strip for one stream, built when the stream is: its channel count and rate are fixed.
+#[derive(Debug)]
 pub struct Strip {
     rate: f32,
     channels: usize,

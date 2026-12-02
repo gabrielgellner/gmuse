@@ -103,6 +103,9 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                     DeckVerb::Pfl(to) => DeckOp::Pfl(switch(*to)),
                     DeckVerb::Sync(to) => DeckOp::Sync(switch(*to)),
                     DeckVerb::Jump(beats) => DeckOp::Jump(*beats),
+                    DeckVerb::Trim(db) => DeckOp::Trim(*db),
+                    DeckVerb::Eq(band, level) => DeckOp::Eq(*band, level.gain()),
+                    DeckVerb::Sweep(pct) => DeckOp::Filter(pct / 100.0),
                 },
             ))
         }
@@ -305,6 +308,19 @@ mod tests {
         );
         assert_eq!(deck("deck b sync"), (DeckId::B, DeckOp::Sync(Switch::Flip)));
         assert_eq!(deck("deck b jump -8"), (DeckId::B, DeckOp::Jump(-8.0)));
+        assert_eq!(deck("deck a trim -3"), (DeckId::A, DeckOp::Trim(-3.0)));
+        // The strip's arguments as the player's verbs resolve them, asked of those verbs.
+        let Ok(Instruction::Eq(band, kill)) = of("eq mid kill") else {
+            panic!()
+        };
+        assert_eq!(
+            deck("deck b eq mid kill"),
+            (DeckId::B, DeckOp::Eq(band, kill))
+        );
+        let Ok(Instruction::Filter(knob)) = of("sweep -40") else {
+            panic!()
+        };
+        assert_eq!(deck("deck a sweep -40"), (DeckId::A, DeckOp::Filter(knob)));
         assert_eq!(
             deck("deck a sync on"),
             (DeckId::A, DeckOp::Sync(Switch::On))

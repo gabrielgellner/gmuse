@@ -116,10 +116,21 @@ A **beatjump** moves the playhead by whole beats of the track's grid — four is
 beat after it. `:deck a jump -8` and `:deck a jump +16` take any number, a fraction included. It needs the track's beat
 grid, as sync does.
 
-## Fading over
+## Each deck's channel
 
-Each deck's **fader** is in its strip, with the same keys — `=` and `-` move it five percent — or `:deck a fader 80`.
-There is no crossfader yet: bring one deck's fader up as the other's comes down.
+A deck's strip in the mixer is a DJ mixer's channel, top to bottom:
+
+- **trim** — the gain before everything else, in dB. **A load sets it from the track's ReplayGain**, so a quiet master
+  and a loud one meet at the same level with both faders up; a track with no ReplayGain starts at 0 dB. Move it from
+  there by ear and by the meter. `:deck a trim -3.5`.
+- **high, mid, low** — the isolator, as the player's: each from a kill up to +6 dB. Killing the incoming track's bass is
+  the most-used move in a mix. `:deck b eq low kill`, `:deck b eq flat`.
+- **filter** — one knob, low-pass below zero and high-pass above. `:deck a sweep -40`.
+- **fader** — **all the way up is 0 dB**: the channel at its trimmed level, never louder. Push it to the top to have the
+  track at its level; trim is what changes the level. `=` and `-` move it five percent, or `:deck a fader 80`.
+
+The cue hears the channel after its trim and EQ and before its fader, as a DJ mixer's does. There is no crossfader yet:
+bring one deck's fader up as the other's comes down.
 
 ## Recording the mix
 

@@ -40,20 +40,7 @@ pub(super) fn now(ui: &Ui, ctx: &Context<'_>, knob: Knob) -> Option<Reading> {
         Knob::Volume => ctx.player.map(|p| percent(f64::from(p.volume()))),
         Knob::Speed => mixing().map(|m| percent(m.speed - 1.0)),
         Knob::Tempo => mixing().map(|m| m.tempo.map_or(Reading::Off, Reading::Number)),
-        Knob::Eq(band) => mixing().map(|m| {
-            let gain = match band {
-                crate::audio::Band::Low => m.eq.low,
-                crate::audio::Band::Mid => m.eq.mid,
-                crate::audio::Band::High => m.eq.high,
-            };
-            // A killed band is as far down as the knob goes.
-            let db = if gain > 0.0 {
-                20.0 * f64::from(gain).log10()
-            } else {
-                -24.0
-            };
-            Reading::Number((db * 10.0).round() / 10.0)
-        }),
+        Knob::Eq(band) => mixing().map(|m| band_db(&m.eq, band)),
         Knob::Filter => mixing().map(|m| percent(f64::from(m.filter))),
         Knob::Pfl => mixing().map(|m| Reading::Switch(m.pfl)),
         Knob::Deck(deck, k) => mixing().map(|m| {
@@ -63,7 +50,26 @@ pub(super) fn now(ui: &Ui, ctx: &Context<'_>, knob: Knob) -> Option<Reading> {
                 DeckKnob::Fader => percent(f64::from(d.fader)),
                 DeckKnob::Pfl => Reading::Switch(d.pfl),
                 DeckKnob::Sync => Reading::Switch(d.sync),
+                DeckKnob::Trim => Reading::Number((f64::from(d.trim) * 10.0).round() / 10.0),
+                DeckKnob::Eq(band) => band_db(&d.eq, band),
+                DeckKnob::Filter => percent(f64::from(d.filter)),
             }
         }),
     }
+}
+
+/// **A band of a strip, in dB** — the player's or a deck's (#452). A killed band is as far
+/// down as the knob goes.
+fn band_db(eq: &crate::audio::mixing::Eq, band: crate::audio::Band) -> Reading {
+    let gain = match band {
+        crate::audio::Band::Low => eq.low,
+        crate::audio::Band::Mid => eq.mid,
+        crate::audio::Band::High => eq.high,
+    };
+    let db = if gain > 0.0 {
+        20.0 * f64::from(gain).log10()
+    } else {
+        -24.0
+    };
+    Reading::Number((db * 10.0).round() / 10.0)
 }

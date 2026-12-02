@@ -41,6 +41,10 @@ pub enum DeckKnob {
     Pfl,
     /// Kept on the other deck's beat (#444).
     Sync,
+    /// Gain before everything else, in dB (#452).
+    Trim,
+    Eq(Band),
+    Filter,
 }
 
 /// What kind of value a knob takes.
@@ -109,6 +113,11 @@ impl Knob {
         for deck in DeckId::ALL {
             out.extend(
                 [
+                    DeckKnob::Trim,
+                    DeckKnob::Eq(Band::High),
+                    DeckKnob::Eq(Band::Mid),
+                    DeckKnob::Eq(Band::Low),
+                    DeckKnob::Filter,
                     DeckKnob::Speed,
                     DeckKnob::Fader,
                     DeckKnob::Pfl,
@@ -226,6 +235,28 @@ impl Knob {
                 ),
                 Knob::Deck(deck, k) => {
                     let (what, kind, default, meaning) = match k {
+                        DeckKnob::Trim => (
+                            "trim",
+                            number(-24.0, 12.0, 0.5, 3.0, "dB"),
+                            Some(Reading::Number(0.0)),
+                            "gain before the strip; a load sets it from ReplayGain",
+                        ),
+                        DeckKnob::Eq(band) => (
+                            match band {
+                                Band::Low => "eq low",
+                                Band::Mid => "eq mid",
+                                Band::High => "eq high",
+                            },
+                            number(-24.0, 6.0, 1.0, 6.0, "dB"),
+                            Some(Reading::Number(0.0)),
+                            "one band of the deck's strip",
+                        ),
+                        DeckKnob::Filter => (
+                            "filter",
+                            number(-100.0, 100.0, 5.0, 25.0, "%"),
+                            Some(Reading::Number(0.0)),
+                            "low-pass below zero, high-pass above",
+                        ),
                         DeckKnob::Speed => (
                             "speed",
                             number(-16.0, 16.0, 0.1, 1.0, "%"),
@@ -234,9 +265,9 @@ impl Knob {
                         ),
                         DeckKnob::Fader => (
                             "fader",
-                            number(0.0, 110.0, 5.0, 20.0, "%"),
+                            number(0.0, 100.0, 5.0, 20.0, "%"),
                             Some(Reading::Number(100.0)),
-                            "the deck's fader",
+                            "the deck's fader; the top is unity",
                         ),
                         DeckKnob::Pfl => ("pfl", Kind::Switch, on(false), "the deck in the cue"),
                         DeckKnob::Sync => (
@@ -296,6 +327,9 @@ impl Knob {
                 }
                 DeckKnob::Pfl => format!("deck {} pfl {text}", deck.label()),
                 DeckKnob::Sync => format!("deck {} sync {text}", deck.label()),
+                DeckKnob::Trim => format!("deck {} trim {text}", deck.label()),
+                DeckKnob::Eq(band) => format!("deck {} eq {} {text}", deck.label(), band.label()),
+                DeckKnob::Filter => format!("deck {} sweep {text}", deck.label()),
             },
         };
         parse::command(&line)

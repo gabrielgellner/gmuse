@@ -48,6 +48,17 @@ pub struct Eq {
     pub high: f32,
 }
 
+impl Eq {
+    /// Every band at unity.
+    pub fn flat() -> Self {
+        Eq {
+            low: 1.0,
+            mid: 1.0,
+            high: 1.0,
+        }
+    }
+}
+
 /// One deck, as the engine has it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Deck {
@@ -73,6 +84,14 @@ pub struct Deck {
     /// **Waiting for the other deck's beat to start** — #445.
     #[serde(default)]
     pub armed: bool,
+    /// **The trim, in dB** — #452.
+    #[serde(default)]
+    pub trim: f32,
+    /// **The deck's strip** — #452: each band a linear gain, and the filter knob.
+    #[serde(default = "Eq::flat")]
+    pub eq: Eq,
+    #[serde(default)]
+    pub filter: f32,
 }
 
 /// **How far a deck may stray from where it should be** before that is news.
@@ -141,6 +160,9 @@ mod tests {
             grid: None,
             sync: false,
             armed: false,
+            trim: 0.0,
+            eq: Eq::flat(),
+            filter: 0.0,
         };
         Mixing {
             speed: 1.0,

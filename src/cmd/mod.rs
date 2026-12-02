@@ -199,6 +199,12 @@ pub enum DeckVerb {
     Sync(Option<bool>),
     /// **Beatjump** — #445: `jump -8` is eight beats back, `jump +4` a bar on.
     Jump(f64),
+    /// **The trim, in dB** — #452: `trim -3.5`.
+    Trim(f32),
+    /// **The deck's isolator** — #452, spelled as the player's `eq`: `eq low kill`.
+    Eq(Option<crate::audio::Band>, EqLevel),
+    /// **The deck's filter** — #452, spelled as `sweep`: percent, −100 to 100.
+    Sweep(f32),
 }
 
 /// `vol +10%`, `vol 50%`, `vol -5`.
