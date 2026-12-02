@@ -34,7 +34,16 @@ better, and the mixer showed three strips whether you were listening or mixing. 
 - **DJ mode** is two decks and a two-deck mixer. The player is silent and not shown; the queue stands still.
 - **The mode is the engine's**, said on `params` with the mixing, so every view, `gmuse ctl` and the media keys agree on
   what play addresses. `:dj` and `:listen` switch it; loading a deck from listen mode switches too, since that is the
-  gesture that means "I am mixing now".
+  gesture that means "I am mixing now". The status line's badge says `DJ` while it is; listen mode looks as it always
+  has, and nothing about decks appears until one is loaded.
+- **The media keys follow the mode**: in listen mode they are the player's; in DJ mode play/pause pauses and resumes
+  whatever is sounding, so the key on the keyboard silences what you hear.
+
+**Mostly this program is a player**, and DJ mode is something to practise in. So the way in is one gesture from
+listening, and it starts from the music already playing: select a track to mix into and load it onto a deck. **In listen
+mode the playing track goes to the other deck** — `<leader>b l` puts the selection on b and what was playing on a;
+`<leader>a l` the reverse — so the named deck always gets the selection and nothing collides. Because the handover is
+gapless, a load that switches modes by accident costs nothing audible.
 
 **The handover is what makes the modes one program.** Entering DJ mode while the player plays loads what it is playing
 onto deck a and, when the buffer lands, starts the deck **at the player's position, in the render step that stops the
@@ -44,8 +53,12 @@ the speed carries over as the deck's rate. Until the buffer lands the player kee
 second of waiting, not a gap.
 
 **Leaving DJ mode hands back.** The deck that is playing with its fader up becomes the player's track at its position
-and rate, and the queue continues after it. The player has to decode and seek first, so this one waits for the player to
-be ready and then crossfades the same way; nothing stops until something else is sounding.
+and rate, and the queue continues after it. **With both up — mid-transition — the one started most recently goes**: that
+is the track the mix was heading to. With neither sounding, the player is left paused on its last track. The player has
+to decode and seek first, so this one waits for the player to be ready and then crossfades the same way; nothing stops
+until something else is sounding.
+
+**Later**: in DJ mode, a key that loads the queue's next track onto the free deck, so practice can follow the queue.
 
 The engine keeps three channels inside: the mixer, routing and recorder are unchanged, and a mode decides which channels
 are live. What this revises is what the player _is_ to someone using it.
