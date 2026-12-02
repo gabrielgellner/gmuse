@@ -205,6 +205,8 @@ pub fn describe(cmd: &Command) -> String {
         .into(),
         Command::Reset => "back to the default".into(),
         Command::Nothing => "to nothing: its middle, or its lowest".into(),
+        Command::MarkHere(_) => "a hot cue here, by letter".into(),
+        Command::RecallHere(_) => "to a hot cue, by letter".into(),
         Command::Choose => "pick a value".into(),
         Command::TypeValue => "type a value".into(),
         Command::Quit => "quit".into(),

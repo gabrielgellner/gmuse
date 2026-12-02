@@ -406,6 +406,10 @@ pub const DEFAULTS: &[&str] = &[
     "bind mixer K choose",
     "bind mixer enter type",
     "bind mixer i type",
+    // **Hot cues are marks** (#467): `m` then a letter sets one on the deck under the
+    // cursor, `'` then the letter goes there, as vim's marks do.
+    "bind mixer m mark",
+    "bind mixer ' recall",
     "bind mixer h pane-left",
     "bind mixer l pane-right",
 ];

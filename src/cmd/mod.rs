@@ -205,6 +205,12 @@ pub enum DeckVerb {
     Eq(Option<crate::audio::Band>, EqLevel),
     /// **The deck's filter** — #452, spelled as `sweep`: percent, −100 to 100.
     Sweep(f32),
+    /// **Jog** — #467: `jog +1` is a beat on with a grid, a second without.
+    Jog(f64),
+    /// **A hot cue, as a vim mark** — #467: `mark a` sets it at the playhead.
+    Mark(char),
+    /// `recall a` goes to it.
+    Recall(char),
 }
 
 /// `vol +10%`, `vol 50%`, `vol -5`.
@@ -1128,6 +1134,11 @@ pub enum Command {
     },
     /// `x`: the field under the cursor back to its default.
     Reset,
+    /// **`m`, then a letter: a hot cue on the deck under the cursor** — #467, vim's mark.
+    /// With the letter, as `mark a`, it is set at once.
+    MarkHere(Option<char>),
+    /// **`'`, then a letter: that deck to its mark** — #467.
+    RecallHere(Option<char>),
     /// **`dd`: the field under the cursor to nothing** — #460, vimtracker's: the middle of a
     /// value either side of none, else its lowest — off, silent, its first choice.
     Nothing,

@@ -43,17 +43,23 @@ pub(super) fn now(ui: &Ui, ctx: &Context<'_>, knob: Knob) -> Option<Reading> {
         Knob::Eq(band) => mixing().map(|m| band_db(&m.eq, band)),
         Knob::Filter => mixing().map(|m| percent(f64::from(m.filter))),
         Knob::Pfl => mixing().map(|m| Reading::Switch(m.pfl)),
-        Knob::Deck(deck, k) => mixing().map(|m| {
+        Knob::Deck(deck, k) => mixing().and_then(|m| {
             let d = m.decks[deck.index()];
-            match k {
+            Some(match k {
                 DeckKnob::Speed => percent(d.rate - 1.0),
                 DeckKnob::Fader => percent(f64::from(d.fader)),
                 DeckKnob::Pfl => Reading::Switch(d.pfl),
                 DeckKnob::Sync => Reading::Switch(d.sync),
+                DeckKnob::Position => match (d.at, d.length) {
+                    (Some(at), Some(length)) if length > 0.0 => {
+                        Reading::Number((at / length * 1000.0).round() / 10.0)
+                    }
+                    _ => return None,
+                },
                 DeckKnob::Trim => Reading::Number((f64::from(d.trim) * 10.0).round() / 10.0),
                 DeckKnob::Eq(band) => band_db(&d.eq, band),
                 DeckKnob::Filter => percent(f64::from(d.filter)),
-            }
+            })
         }),
     }
 }

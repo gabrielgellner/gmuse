@@ -77,6 +77,8 @@ pub const VERBS: &[&str] = &[
     "step",
     "reset",
     "nothing",
+    "mark",
+    "recall",
     "choose",
     "type",
     "back",
@@ -440,6 +442,8 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "step" => step_spec(rest)?,
         "reset" => Command::Reset,
         "nothing" => Command::Nothing,
+        "mark" => Command::MarkHere(letter_spec(rest)?),
+        "recall" => Command::RecallHere(letter_spec(rest)?),
         "choose" => Command::Choose,
         "type" => Command::TypeValue,
         "quit" | "q" => Command::Quit,
@@ -730,7 +734,7 @@ fn record_spec(rest: &str) -> Result<bool, ParseError> {
 /// the verb's argument spelled as the player's own verb spells it.
 fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::DeckVerb), ParseError> {
     use crate::cmd::DeckVerb;
-    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync, jump, trim, eq or sweep";
+    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync, jump, trim, eq, sweep, jog, mark or recall";
     let rest = rest.trim();
     let (which, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     if which.is_empty() {
@@ -793,6 +797,24 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
             _ => return Err(ParseError::Bad(arg.into(), "eq, a band and a level")),
         },
         "sweep" => DeckVerb::Sweep(sweep_spec(arg)?),
+        "jog" => {
+            let text = arg.trim();
+            match text.trim_start_matches('+').parse::<f64>() {
+                Ok(by) if by.is_finite() && by != 0.0 => DeckVerb::Jog(by),
+                _ => {
+                    return Err(ParseError::Bad(
+                        text.into(),
+                        "jog and a number of steps, like -1 or +4",
+                    ));
+                }
+            }
+        }
+        "mark" => DeckVerb::Mark(
+            letter_spec(arg)?.ok_or(ParseError::Bad(arg.into(), "mark and a letter"))?,
+        ),
+        "recall" => DeckVerb::Recall(
+            letter_spec(arg)?.ok_or(ParseError::Bad(arg.into(), "recall and a letter"))?,
+        ),
         "trim" => {
             let text = arg.trim().trim_end_matches("dB").trim();
             match text.trim_start_matches('+').parse::<f32>() {
@@ -836,6 +858,17 @@ fn step_spec(rest: &str) -> Result<Command, ParseError> {
 }
 
 /// `pfl`, `pfl on`, `pfl off` — #412. Bare flips it.
+/// **A mark's letter** — #467: none, or one of `a` to `z`.
+fn letter_spec(rest: &str) -> Result<Option<char>, ParseError> {
+    let text = rest.trim();
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (None, _) => Ok(None),
+        (Some(c), None) if c.is_ascii_lowercase() => Ok(Some(c)),
+        _ => Err(ParseError::Bad(text.into(), "a letter, a to z")),
+    }
+}
+
 fn pfl_spec(rest: &str) -> Result<Option<bool>, ParseError> {
     match rest.trim() {
         "" => Ok(None),
@@ -1285,6 +1318,10 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Trim(db) => format!("trim {db}"),
                 DeckVerb::Eq(band, level) => format(&Command::Eq(*band, *level)),
                 DeckVerb::Sweep(pct) => format(&Command::Sweep(*pct)),
+                DeckVerb::Jog(by) if *by > 0.0 => format!("jog +{by}"),
+                DeckVerb::Jog(by) => format!("jog {by}"),
+                DeckVerb::Mark(c) => format!("mark {c}"),
+                DeckVerb::Recall(c) => format!("recall {c}"),
             };
             format!("deck {} {said}", deck.label())
         }
@@ -1444,6 +1481,10 @@ pub fn format(cmd: &Command) -> String {
         ),
         Command::Reset => "reset".into(),
         Command::Nothing => "nothing".into(),
+        Command::MarkHere(None) => "mark".into(),
+        Command::MarkHere(Some(c)) => format!("mark {c}"),
+        Command::RecallHere(None) => "recall".into(),
+        Command::RecallHere(Some(c)) => format!("recall {c}"),
         Command::Choose => "choose".into(),
         Command::TypeValue => "type".into(),
         Command::Quit => "quit".into(),

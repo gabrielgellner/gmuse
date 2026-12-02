@@ -908,6 +908,8 @@ pub struct Ui {
     /// **A value being typed into a field, in place** — #466, vimtracker's Insert on a
     /// field: the knob, and what has been typed so far.
     pub typing: Option<(crate::cmd::param::Knob, String)>,
+    /// **`m` or `'` pressed, waiting for its letter** — #467, as vim's are.
+    pub awaiting: Option<Awaiting>,
     /// **Listening or mixing, as last heard** — #453: which strips the mixer draws and its
     /// cursor walks. Kept here because the cursor is moved where there is no player to ask.
     pub live: crate::audio::Mode,
@@ -1045,6 +1047,7 @@ impl Ui {
             live: crate::audio::Mode::Listen,
             deck_names: [None, None],
             typing: None,
+            awaiting: None,
             meter_at: None,
             graphics: false,
             pictures: std::cell::RefCell::default(),
@@ -3209,6 +3212,21 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
         typing_key(key, ui, ctx);
         return;
     }
+    // **The letter a mark waits for** (#467): any other key ends the wait and is swallowed,
+    // as vim's `m` does.
+    if let Some(waiting) = ui.awaiting.take() {
+        if let KeyCode::Char(c) = key.code {
+            execute(
+                ui,
+                ctx,
+                match waiting {
+                    Awaiting::Mark => Command::MarkHere(Some(c)),
+                    Awaiting::Recall => Command::RecallHere(Some(c)),
+                },
+            );
+        }
+        return;
+    }
 
     // Opening a prompt is a UI mode, not a command: there is nothing for it to
     // do until a line has been typed.
@@ -3389,6 +3407,13 @@ fn type_value(ui: &mut Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) {
         menu: None,
         selected: 0,
     });
+}
+
+/// **What a pressed `m` or `'` is waiting for a letter to do** — #467.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Awaiting {
+    Mark,
+    Recall,
 }
 
 /// **A key while typing into a field** — #466. Digits, a sign and a point are the value;
@@ -4610,6 +4635,35 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                         knob.param().name
                     )),
                 }
+            }
+        }
+        // **Hot cues as marks** (#467): on the deck the cursor is on, as vim's `m` and `'`.
+        Command::MarkHere(letter) | Command::RecallHere(letter) => {
+            let marking = matches!(cmd, Command::MarkHere(_));
+            let Some(crate::cmd::param::Knob::Deck(deck, _)) = field_here(ui) else {
+                ui.notify("hot cues are a deck's: put the cursor on one in the mixer");
+                return;
+            };
+            match letter {
+                None => {
+                    ui.awaiting = Some(if marking {
+                        Awaiting::Mark
+                    } else {
+                        Awaiting::Recall
+                    })
+                }
+                Some(c) => execute(
+                    ui,
+                    ctx,
+                    Command::Deck(
+                        deck,
+                        if marking {
+                            crate::cmd::DeckVerb::Mark(c)
+                        } else {
+                            crate::cmd::DeckVerb::Recall(c)
+                        },
+                    ),
+                ),
             }
         }
         Command::Nothing => {
@@ -14849,6 +14903,7 @@ mod tests {
             sync: false,
             armed: false,
             recording: None,
+            marks: Default::default(),
             trim: 0.0,
             eq: crate::audio::mixing::Eq::flat(),
             filter: 0.0,
@@ -15110,6 +15165,7 @@ mod tests {
             sync: false,
             armed: false,
             recording: None,
+            marks: Default::default(),
             trim: 0.0,
             eq: crate::audio::mixing::Eq::flat(),
             filter: 0.0,
@@ -15455,6 +15511,51 @@ mod tests {
     /// a track loud for its first half and is a tenth of the way in; deck b holds nothing.
     /// In text first, as every test terminal is; then as images, which are placeholders on
     /// screen and one transmission off it, and none the second frame.
+    /// **A hot cue is its letter on the ruler, where it is** — #467. Deck a is at 0:30 of 5:00
+    /// with a mark `a` at 2:30: the playhead's `▲` a tenth of the way along the ruler and the
+    /// `a` half way, so the `a` is four times as far past the `▲` as the `▲` is from the start.
+    #[test]
+    fn a_hot_cue_is_its_letter_on_the_ruler() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.decks[0].marks[0] = Some(150.0);
+        *noted.3.lock().unwrap() = Some(mixing);
+        noted.5.lock().unwrap()[0] = Some((0..512).map(|_| 128).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        press(&mut ui, &ctx, "<leader> 4");
+        follow_the_meters(&mut ui, &ctx);
+        let out = render(&ui, &ctx, 130, 34);
+        let ruler: Vec<char> = out
+            .lines()
+            .find(|l| l.contains('▲'))
+            .unwrap()
+            .chars()
+            .collect();
+        let start = ruler.iter().position(|c| *c == '·').unwrap();
+        let mark = ruler.iter().position(|c| *c == '▲').unwrap();
+        let cue = ruler
+            .iter()
+            .position(|c| *c == 'a')
+            .unwrap_or_else(|| panic!("no hot cue on the ruler:\n{out}"));
+        // The ruler's length, counted along it, and the column half of it is.
+        let columns = ruler[start..]
+            .iter()
+            .take_while(|c| **c == '·' || **c == '▲' || c.is_ascii_lowercase())
+            .count();
+        assert_eq!(
+            mark - start,
+            columns / 10,
+            "the playhead is not a tenth of the way"
+        );
+        assert_eq!(cue - start, columns / 2, "the cue is not half way:\n{out}");
+    }
+
     #[test]
     fn a_decks_waveform_is_on_its_strip_with_the_playhead_under_it() {
         let store = fixture();
@@ -15622,25 +15723,46 @@ mod tests {
         let mut ui = ui_of(&store, true);
         follow_the_meters(&mut ui, &ctx);
         press(&mut ui, &ctx, "<leader> 4 g g");
-        // Mixing (#453), so the first strip is deck a, and its first field the trim (#452).
+        // Mixing (#453), so the first strip is deck a, and its first field where it is (#467).
+        let a = crate::audio::deck::DeckId::A;
         assert_eq!(
             mixer::knob_at(ui.live, ui.mixer_sel),
             Some(crate::cmd::param::Knob::Deck(
-                crate::audio::deck::DeckId::A,
-                crate::cmd::param::DeckKnob::Trim
+                a,
+                crate::cmd::param::DeckKnob::Position
             ))
         );
+        // **The waveform's field jogs** (#467): a beat a nudge, a bar a jump, from the engine.
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "= _");
+        assert_eq!(
+            noted.asked()[before..],
+            [
+                "deck a Jog(1.0)".to_string(),
+                "deck a Jog(-4.0)".to_string()
+            ]
+        );
+        // **And hot cues are marks on it**: `m a` sets one, `' a` goes there, on this deck.
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "m a ' a");
+        assert_eq!(
+            noted.asked()[before..],
+            [
+                "deck a Mark('a')".to_string(),
+                "deck a Recall('a')".to_string()
+            ]
+        );
 
-        // One strip right is deck b, on its first row; its fader is the sixth.
+        // One strip right is deck b, on its first row; its fader is the seventh.
         press(&mut ui, &ctx, "l");
         assert_eq!(
             mixer::knob_at(ui.live, ui.mixer_sel),
             Some(crate::cmd::param::Knob::Deck(
                 crate::audio::deck::DeckId::B,
-                crate::cmd::param::DeckKnob::Trim
+                crate::cmd::param::DeckKnob::Position
             ))
         );
-        press(&mut ui, &ctx, "j j j j j");
+        press(&mut ui, &ctx, "j j j j j j");
         assert_eq!(
             mixer::knob_at(ui.live, ui.mixer_sel),
             Some(crate::cmd::param::Knob::Deck(

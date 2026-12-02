@@ -90,6 +90,9 @@ pub struct Deck {
     /// **Which recording it holds** — #464, for a view to name from its own library.
     #[serde(default)]
     pub recording: Option<super::deck::Recording>,
+    /// **Its hot cues** — #467: seconds into the track, by letter.
+    #[serde(default)]
+    pub marks: super::Marks,
     /// **The trim, in dB** — #452.
     #[serde(default)]
     pub trim: f32,
@@ -167,6 +170,7 @@ mod tests {
             sync: false,
             armed: false,
             recording: None,
+            marks: Default::default(),
             trim: 0.0,
             eq: Eq::flat(),
             filter: 0.0,

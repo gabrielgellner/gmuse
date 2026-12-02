@@ -60,6 +60,8 @@ impl Strip {
                 Knob::Pfl,
             ],
             Strip::Deck(d) => vec![
+                // **Where it is, first** (#467): the waveform's field, beside the waveform.
+                Knob::Deck(d, DeckKnob::Position),
                 // **A DJ mixer's channel, top to bottom** (#452): trim, the three bands, the
                 // filter, then the fader — and the deck's own speed, cue and sync after.
                 Knob::Deck(d, DeckKnob::Trim),
@@ -123,6 +125,7 @@ fn label(knob: Knob) -> &'static str {
         Knob::Eq(Band::Low) | Knob::Deck(_, DeckKnob::Eq(Band::Low)) => "low",
         Knob::Filter | Knob::Deck(_, DeckKnob::Filter) => "filter",
         Knob::Deck(_, DeckKnob::Trim) => "trim",
+        Knob::Deck(_, DeckKnob::Position) => "position",
         Knob::Pfl | Knob::Deck(_, DeckKnob::Pfl) => "pfl",
         Knob::Deck(_, DeckKnob::Sync) => "sync",
         Knob::Setting(crate::cmd::SettingKey::Routing) => "routing",
@@ -303,7 +306,19 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                     );
                 }
                 lines.push(beat_line(theme, &mixing.decks[d.index()]));
-                lines.extend(waveform_lines(ui, ctx, theme, d, &mixing, fields_width));
+                let jogging = all
+                    .get(selected)
+                    .is_some_and(|(s, k)| *s == strip && *k == Knob::Deck(d, DeckKnob::Position))
+                    && focused;
+                lines.extend(waveform_lines(
+                    ui,
+                    ctx,
+                    theme,
+                    d,
+                    &mixing,
+                    fields_width,
+                    jogging,
+                ));
             }
             lines.push(Line::from(""));
         }
@@ -328,8 +343,16 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                 .as_ref()
                 .filter(|(k, _)| here && k == knob)
                 .map(|(_, text)| format!("{text}_"));
+            // **Where a deck is reads as a time** (#467); its bar is how far through it is.
+            let clock = match knob {
+                Knob::Deck(d, DeckKnob::Position) => mixing.decks[d.index()].at.map(|at| {
+                    super::list::fmt_duration(std::time::Duration::from_secs_f64(at.max(0.0)))
+                }),
+                _ => None,
+            };
             let (value, unit) = match (&now, &param.kind) {
                 _ if typing.is_some() => (typing.clone().unwrap_or_default(), ""),
+                _ if clock.is_some() => (clock.clone().unwrap_or_default(), ""),
                 (Some(r @ Reading::Number(n)), Kind::Number(range)) => match knob.shown(r) {
                     Some(said) => (said, ""),
                     None => (written_reading(&Reading::Number(*n)), range.unit),
@@ -395,6 +418,7 @@ fn waveform_lines(
     deck: DeckId,
     mixing: &crate::audio::mixing::Mixing,
     width: u16,
+    jogging: bool,
 ) -> Vec<Line<'static>> {
     use super::waveform::{self, ROWS};
     let Some(glance) = ctx.player.and_then(|p| p.deck_overview(deck)) else {
@@ -427,13 +451,40 @@ fn waveform_lines(
         }
     }
     let d = mixing.decks[deck.index()];
-    let ruler = waveform::ruler(d.at.unwrap_or(0.0), d.length.unwrap_or(0.0), columns);
+    let length = d.length.unwrap_or(0.0);
+    let mut ruler: Vec<char> = waveform::ruler(d.at.unwrap_or(0.0), length, columns)
+        .chars()
+        .collect();
+    // **The hot cues, by letter, where they are** (#467) — under the playhead's mark, which
+    // stays the one thing on its column.
+    for (slot, at) in d.marks.iter().enumerate() {
+        if let Some(at) = at
+            && length > 0.0
+        {
+            let column = ((f64::from(*at) / length) * columns as f64) as usize;
+            let column = column.min(columns.saturating_sub(1));
+            if ruler.get(column).is_some_and(|c| *c != '▲') {
+                ruler[column] = char::from(b'a' + slot as u8);
+            }
+        }
+    }
     let dim = theme.get(theme::Role::StatusDim);
+    // **The waveform's field under the cursor lights its ruler** (#467): it is what `=` and
+    // `-` move.
+    let rest = if jogging {
+        theme.get(theme::Role::SelectionFocused)
+    } else {
+        dim
+    };
     let mut spans = vec![Span::raw("  ")];
-    for c in ruler.chars() {
+    for c in ruler {
         spans.push(Span::styled(
             c.to_string(),
-            if c == '▲' { style } else { dim },
+            if c == '▲' || c.is_ascii_lowercase() {
+                style
+            } else {
+                rest
+            },
         ));
     }
     lines.push(Line::from(spans));
