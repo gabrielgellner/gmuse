@@ -78,6 +78,9 @@ pub enum Instruction {
     CueMix(f32),
     /// **Record the program bus**, or stop — #412. Where it goes is the engine's to know.
     Record(bool),
+    /// **Into DJ mode, or back to listening** — #453. Entering hands what is playing to a
+    /// deck without a gap.
+    Enter(crate::audio::Mode),
     /// **Something done to a deck** — #416. Loading one is not here: it names a recording,
     /// which an `Instruction` cannot carry, and goes as `deck.load`.
     Deck(crate::audio::deck::DeckId, DeckOp),

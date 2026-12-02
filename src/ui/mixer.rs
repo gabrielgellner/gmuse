@@ -19,6 +19,7 @@ use crate::audio::deck::DeckId;
 use crate::cmd::param::{DeckKnob, Kind, Knob, Reading, written_reading};
 
 use super::{Context, Ui, pane_block, reading, theme};
+use crate::audio::Mode;
 
 /// A strip: the player, a deck, or what is shared by all of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,12 +30,18 @@ pub(super) enum Strip {
 }
 
 impl Strip {
-    const ALL: [Strip; 4] = [
-        Strip::Player,
-        Strip::Deck(DeckId::A),
-        Strip::Deck(DeckId::B),
-        Strip::Master,
-    ];
+    /// **The strips a mode makes live** — #453: listening is the player; mixing is the two
+    /// decks. The outputs are shared by both, last.
+    fn of(mode: Mode) -> &'static [Strip] {
+        match mode {
+            Mode::Listen => &[Strip::Player, Strip::Master],
+            Mode::Dj => &[
+                Strip::Deck(DeckId::A),
+                Strip::Deck(DeckId::B),
+                Strip::Master,
+            ],
+        }
+    }
 
     fn title(self) -> String {
         match self {
@@ -80,36 +87,37 @@ impl Strip {
 
 /// **Every field, strip after strip** — the order `j` walks, so the cursor is one index the
 /// way every other view's is.
-pub(super) fn fields() -> Vec<(Strip, Knob)> {
-    Strip::ALL
+pub(super) fn fields(mode: Mode) -> Vec<(Strip, Knob)> {
+    Strip::of(mode)
         .iter()
         .flat_map(|s| s.knobs().into_iter().map(move |k| (*s, k)))
         .collect()
 }
 
 /// The field under the cursor.
-pub(super) fn knob_at(selected: usize) -> Option<Knob> {
-    fields().get(selected).map(|(_, k)| *k)
+pub(super) fn knob_at(mode: Mode, selected: usize) -> Option<Knob> {
+    fields(mode).get(selected).map(|(_, k)| *k)
 }
 
 /// **`h` and `l`: the same row in the next strip over**, or its last row if it is shorter.
-pub(super) fn across(selected: usize, right: bool) -> usize {
-    let all = fields();
+pub(super) fn across(mode: Mode, selected: usize, right: bool) -> usize {
+    let strips = Strip::of(mode);
+    let all = fields(mode);
     let Some((strip, _)) = all.get(selected) else {
         return selected;
     };
-    let starts: Vec<usize> = Strip::ALL
+    let starts: Vec<usize> = strips
         .iter()
         .map(|s| all.iter().position(|(x, _)| x == s).unwrap_or(0))
         .collect();
-    let here = Strip::ALL.iter().position(|s| s == strip).unwrap_or(0);
+    let here = strips.iter().position(|s| s == strip).unwrap_or(0);
     let row = selected - starts[here];
     let to = if right {
-        (here + 1).min(Strip::ALL.len() - 1)
+        (here + 1).min(strips.len() - 1)
     } else {
         here.saturating_sub(1)
     };
-    let len = Strip::ALL[to].knobs().len();
+    let len = strips[to].knobs().len();
     starts[to] + row.min(len - 1)
 }
 
@@ -194,19 +202,28 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
     }
     let [strips, master] =
         Layout::vertical([Constraint::Min(8), Constraint::Length(4)]).areas(area);
-    let columns = Layout::horizontal([Constraint::Ratio(1, 3); 3]).split(strips);
+    // **One column a live strip** (#453): the player alone, or the two decks.
+    let mode = ui.live;
+    let live: Vec<Strip> = Strip::of(mode)
+        .iter()
+        .copied()
+        .filter(|s| *s != Strip::Master)
+        .collect();
+    let columns =
+        Layout::horizontal(vec![Constraint::Ratio(1, live.len() as u32); live.len()]).split(strips);
     let selected = ui.mixer_sel;
-    let all = fields();
+    let all = fields(mode);
     let text = theme.get(theme::Role::StatusText);
     let dim = theme.get(theme::Role::StatusDim);
     let playing = theme.get(theme::Role::StatusPlaying);
 
-    for (place, strip) in [
-        (columns[0], Strip::Player),
-        (columns[1], Strip::Deck(DeckId::A)),
-        (columns[2], Strip::Deck(DeckId::B)),
-        (master, Strip::Master),
-    ] {
+    let placed: Vec<(Rect, Strip)> = live
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (columns[i], *s))
+        .chain([(master, Strip::Master)])
+        .collect();
+    for (place, strip) in placed {
         // **What is on it, and where** — read-only, above the fields.
         let mut lines: Vec<Line> = Vec::new();
         let head = match strip {
@@ -510,35 +527,48 @@ mod tests {
         assert_eq!(in_bar(&grid, 3.0), (0, 2));
     }
 
+    /// **`h` and `l` keep the row and stop at the ends**, over the strips the mode makes live
+    /// (#453): the player and the outputs when listening, the two decks and the outputs
+    /// when mixing.
     #[test]
     fn h_and_l_keep_the_row_and_stop_at_the_ends() {
-        let all = fields();
+        for mode in [Mode::Listen, Mode::Dj] {
+            let all = fields(mode);
+            let at = |strip: Strip, row: usize| {
+                all.iter()
+                    .position(|(s, _)| *s == strip)
+                    .unwrap_or_else(|| panic!("{strip:?} is not live in {mode:?}"))
+                    + row
+            };
+            let first = Strip::of(mode)[0];
+            assert_eq!(
+                across(mode, at(first, 1), false),
+                at(first, 1),
+                "past the left"
+            );
+            assert_eq!(
+                across(mode, at(Strip::Master, 0), true),
+                at(Strip::Master, 0),
+                "past the right"
+            );
+            // The outputs have two rows, so a deeper row lands on their last.
+            let last_live = Strip::of(mode)[Strip::of(mode).len() - 2];
+            assert_eq!(across(mode, at(last_live, 5), true), at(Strip::Master, 1));
+        }
+        // Deck to deck, the same row — sync, the ninth.
+        let all = fields(Mode::Dj);
         let at =
             |strip: Strip, row: usize| all.iter().position(|(s, _)| *s == strip).unwrap() + row;
-        // The row is kept: the player's second is deck a's second.
         assert_eq!(
-            across(at(Strip::Player, 1), true),
-            at(Strip::Deck(DeckId::A), 1)
-        );
-        // Deck to deck, the same row — sync, the ninth.
-        assert_eq!(
-            across(at(Strip::Deck(DeckId::A), 8), true),
+            across(Mode::Dj, at(Strip::Deck(DeckId::A), 8), true),
             at(Strip::Deck(DeckId::B), 8)
         );
-        // The master has two rows, so deck b's ninth lands on its last.
-        assert_eq!(
-            across(at(Strip::Deck(DeckId::B), 8), true),
-            at(Strip::Master, 1)
+        // **And each mode is only its own**: no deck while listening, no player while mixing.
+        assert!(
+            !fields(Mode::Listen)
+                .iter()
+                .any(|(s, _)| matches!(s, Strip::Deck(_)))
         );
-        assert_eq!(
-            across(at(Strip::Player, 1), false),
-            at(Strip::Player, 1),
-            "past the left"
-        );
-        assert_eq!(
-            across(at(Strip::Master, 0), true),
-            at(Strip::Master, 0),
-            "past the right"
-        );
+        assert!(!fields(Mode::Dj).iter().any(|(s, _)| *s == Strip::Player));
     }
 }

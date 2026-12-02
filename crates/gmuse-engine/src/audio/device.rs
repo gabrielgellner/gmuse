@@ -425,6 +425,23 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
     // **What the loader finished**, swapped onto the decks once per callback (#416).
     if let Some(decks) = rt.decks.as_mut() {
         decks.take_loads(&rt.shared.decks);
+        // **A deck taking over from the player** (#453): at the player's position before
+        // this callback renders anything, so the deck's first frame is the player's next.
+        // A segment mid-update is read next callback rather than waited on.
+        if decks.handing()
+            && let Some(segment) = rt.shared.try_segment()
+        {
+            let heard = rt.shared.position_frames.load(Ordering::Relaxed);
+            let at = segment.track_at(heard) as f64 / f64::from(rt.rate.max(1));
+            let playing = State::from_u8(rt.shared.state.load(Ordering::Relaxed)) == State::Playing;
+            decks.hand_over(&rt.shared.decks, at, playing);
+            if playing {
+                // The player's transport fades out across this buffer as the deck's fades in.
+                rt.shared
+                    .state
+                    .store(State::Paused as u8, Ordering::Relaxed);
+            }
+        }
     }
     // **A fresh meter window if the reader took the last** (#426): a load and a compare.
     rt.shared

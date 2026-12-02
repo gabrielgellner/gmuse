@@ -19,6 +19,9 @@ use super::Routing;
 /// Every knob, as the engine has it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mixing {
+    /// **Listening or mixing** — #453.
+    #[serde(default)]
+    pub mode: super::Mode,
     /// The player's speed, 1.0 as recorded.
     pub speed: f64,
     /// The tempo every track is brought to, in BPM, or `None` for the pitch fader (#407).
@@ -165,6 +168,7 @@ mod tests {
             filter: 0.0,
         };
         Mixing {
+            mode: crate::audio::Mode::Listen,
             speed: 1.0,
             tempo: None,
             eq: Eq {

@@ -1301,6 +1301,9 @@ pub struct Cued {
     /// **The track's tempo, in beats per minute**, for a tempo target to match (#407). The
     /// library's answer: a person over an analyser over a tag.
     pub tempo: Option<f64>,
+    /// **Where this copy's beats fall** (#442), so the track can be handed to a deck with its
+    /// grid (#453) without asking the library again.
+    pub grid: Option<gmuse_ids::encoding::Grid>,
 }
 
 /// One entry, for a surface that draws the programme rather than plays it.

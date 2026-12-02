@@ -81,6 +81,34 @@ impl OnDeviceGone {
 
 /// **How the program and cue buses reach the outputs** — #412, `decks.md` §2.
 ///
+/// **Listening or mixing** — #453, `decks.md` §1 as revised 2026-12-01. Listen mode is the
+/// player alone; DJ mode is two decks. The engine keeps all three channels; the mode says
+/// which are live, and every client reads it, so they agree on what play addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Listen,
+    Dj,
+}
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Listen => "listen",
+            Mode::Dj => "dj",
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        if v == Mode::Dj as u8 {
+            Mode::Dj
+        } else {
+            Mode::Listen
+        }
+    }
+}
+
 /// A setting over one bus graph, not three mixers: the program bus, which the recorder hears,
 /// is the same in all three, and only what the device is handed differs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -579,6 +607,9 @@ pub struct Shared {
     pub cue_mix: AtomicU32,
     /// A [`Routing`], as `u8`.
     pub routing: AtomicU8,
+    /// A [`Mode`], as `u8` — #453. Not read by the render step: a mode is which channels are
+    /// played, and that is done by playing and pausing them.
+    pub mode: AtomicU8,
     /// **The recorder's tap is open** — #412. Set by the writer once its file exists, cleared
     /// to stop; the render step copies the program bus only while it is up.
     pub recording: AtomicBool,
@@ -758,6 +789,21 @@ impl Shared {
         }
     }
 
+    /// **The segment, if it can be read in one go** — #453, for the render step, which may
+    /// not spin. `None` while a writer is mid-update; the caller tries again next buffer.
+    pub fn try_segment(&self) -> Option<Segment> {
+        let before = self.segment_seq.load(Ordering::Acquire);
+        if before % 2 == 1 {
+            return None;
+        }
+        let segment = Segment {
+            device: self.segment_device.load(Ordering::Relaxed),
+            track: self.segment_track.load(Ordering::Relaxed),
+            speed: f64::from_bits(self.segment_speed.load(Ordering::Relaxed)),
+        };
+        (self.segment_seq.load(Ordering::Acquire) == before).then_some(segment)
+    }
+
     /// **The track frame the given device frame stands at** — what `track_base` used to be
     /// subtracted for, now with the speed in it (#405).
     pub fn track_frames(&self, device_frames: u64) -> u64 {
@@ -783,6 +829,7 @@ impl Shared {
             pfl: AtomicBool::new(false),
             cue_mix: AtomicU32::new(0.5f32.to_bits()),
             routing: AtomicU8::new(Routing::Combined as u8),
+            mode: AtomicU8::new(Mode::Listen as u8),
             recording: AtomicBool::new(false),
             meters: meter::MeterShared::default(),
             record_heard: AtomicBool::new(false),
@@ -1100,6 +1147,7 @@ impl PlayerHandle {
                 path,
                 grid: known.grid,
                 trim_db: known.trim_db,
+                handover: false,
             });
         }
         Ok(())
@@ -1213,6 +1261,56 @@ impl PlayerHandle {
         } else {
             d.playing.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// **Listening or mixing** — #453.
+    pub fn mode(&self) -> Mode {
+        Mode::from_u8(self.shared.mode.load(Ordering::Relaxed))
+    }
+
+    pub fn set_mode(&self, mode: Mode) {
+        self.shared.mode.store(mode as u8, Ordering::Relaxed);
+    }
+
+    /// **Hand what the player is playing to a deck, without a gap** — #453, the way into DJ
+    /// mode. The deck takes the player's channel as it is — its speed, its level, its strip
+    /// — and loads `path` with `known`'s grid and trim; when the buffer lands, the render
+    /// step starts it at the player's position and pauses the player in the same buffer,
+    /// the two transport fades crossing. Until then the player plays on. The deck is loaded
+    /// over whatever it held: this is the gesture that starts a mix.
+    pub fn hand_over(&self, deck: deck::DeckId, path: PathBuf, known: deck::Known) {
+        let d = self.deck(deck);
+        d.armed.store(false, Ordering::Relaxed);
+        d.pfl.store(false, Ordering::Relaxed);
+        self.set_deck_rate(deck, self.speed());
+        // **The level carries**: the fader where the player's was, and what the deck's
+        // fader cannot reach — it stops at unity, the player's volume does not — in the trim.
+        let volume = self.volume();
+        self.set_deck_fader(deck, volume.min(1.0));
+        let above = if volume > 1.0 {
+            20.0 * gain_for(volume).log10()
+        } else {
+            0.0
+        };
+        let player = &self.shared;
+        for (from, to) in [
+            (&player.eq_low, &d.eq_low),
+            (&player.eq_mid, &d.eq_mid),
+            (&player.eq_high, &d.eq_high),
+            (&player.filter, &d.filter),
+        ] {
+            to.store(from.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        if let Some(tx) = &self.deck_loads {
+            let _ = tx.try_send(deck::LoadCmd::Load {
+                deck,
+                path,
+                grid: known.grid,
+                trim_db: known.trim_db + above,
+                handover: true,
+            });
+        }
+        self.set_mode(Mode::Dj);
     }
 
     /// **A deck's trim, in dB** — #452, within [`deck::TRIM_DB`].
@@ -1662,6 +1760,7 @@ impl PlayerHandle {
                 },
                 filter: band(&self.deck(d).filter),
             }),
+            mode: self.mode(),
         }
     }
 

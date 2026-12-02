@@ -533,6 +533,19 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 }
                 false
             }
+            // **A mode, here too** (#453): leaving can be refused, and is said on `engine`.
+            Ok(Ask::Do(Instruction::Enter(to))) => {
+                held.resuming = None;
+                if let Err(why) = enter(player, held, to)
+                    && let Some(engine) = engine.get().and_then(|weak| weak.upgrade())
+                {
+                    engine.publish(&Event::new(
+                        Topic::Engine,
+                        serde_json::json!({ "mode": to.label(), "refused": why }),
+                    ));
+                }
+                false
+            }
             Ok(Ask::Do(instruction)) => {
                 // Somebody is driving, so a resume still waiting for its track is over.
                 held.resuming = None;
@@ -563,9 +576,7 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 force,
                 reply,
             }) => {
-                let done = player
-                    .load_deck(deck, path, known, force)
-                    .map_err(|e| e.to_string());
+                let done = load_deck(player, held, deck, path, known, force);
                 if let Err(why) = &done
                     && let Some(engine) = engine.get().and_then(|weak| weak.upgrade())
                 {
@@ -1040,6 +1051,75 @@ fn source_of(cue: &super::window::Cue, tempo: Option<f64>) -> crate::audio::Trac
     }
 }
 
+/// **Into DJ mode or back** — #453. Entering hands what the player has — playing or paused
+/// — to deck a at its position, at the gain the player gives it, with its grid; with nothing
+/// on the player it is only the mode. Leaving is refused while a deck plays, until handing
+/// back (#456) is built.
+fn enter(player: &PlayerHandle, held: &Held, to: crate::audio::Mode) -> Result<(), String> {
+    use crate::audio::{Mode, deck};
+    match to {
+        Mode::Dj if player.mode() == Mode::Dj => Ok(()),
+        Mode::Dj => {
+            start_mix(player, held, deck::DeckId::A);
+            Ok(())
+        }
+        Mode::Listen => {
+            if deck::DeckId::ALL.iter().any(|d| player.deck_playing(*d)) {
+                return Err(
+                    "a deck is playing — pause it to go back to listening; handing it back is #456"
+                        .into(),
+                );
+            }
+            player.set_mode(Mode::Listen);
+            Ok(())
+        }
+    }
+}
+
+/// **A track onto a deck** — #416. **Loading while listening starts a mix** (#453): what the
+/// player has goes to the other deck, without a gap, and the load to the one named, so the
+/// two never collide.
+fn load_deck(
+    player: &PlayerHandle,
+    held: &Held,
+    deck: crate::audio::deck::DeckId,
+    path: std::path::PathBuf,
+    known: crate::audio::deck::Known,
+    force: bool,
+) -> Result<(), String> {
+    if player.mode() == crate::audio::Mode::Listen {
+        start_mix(
+            player,
+            held,
+            crate::audio::deck::DeckId::ALL[1 - deck.index()],
+        );
+    }
+    player
+        .load_deck(deck, path, known, force)
+        .map_err(|e| e.to_string())
+}
+
+/// **Into DJ mode, taking what the player has onto `deck`** — #453. Playing or paused, the
+/// player's track goes with its grid and at the gain the player gives it; with nothing on
+/// the player it is only the mode.
+fn start_mix(player: &PlayerHandle, held: &Held, onto: crate::audio::deck::DeckId) {
+    use crate::audio::{Mode, State, deck};
+    match &held.sounding {
+        Some((cue, _)) if player.state() != State::Stopped => {
+            let gain = source_of(cue, held.tempo).gain;
+            player.hand_over(
+                onto,
+                cue.path.clone(),
+                deck::Known {
+                    grid: cue.grid,
+                    trim_db: 20.0 * gain.max(1e-6).log10(),
+                },
+            );
+        }
+        _ => player.set_mode(Mode::Dj),
+    }
+}
+
 /// Apply one text-language command. Returns whether it was a discontinuity.
 fn apply(
     player: &PlayerHandle,
@@ -1132,6 +1212,11 @@ fn apply(
         }
         Instruction::CueMix(mix) => {
             player.set_cue_mix(mix);
+            false
+        }
+        Instruction::Enter(to) => {
+            // The loop above takes modes first, to say a refusal; this is for any other caller.
+            let _ = enter(player, held, to);
             false
         }
         Instruction::Record(on) => {
@@ -1740,10 +1825,143 @@ mod tests {
             album_db: None,
             album_peak: None,
             tempo: None,
+            grid: None,
         }
     }
 
     use super::*;
+
+    /// **Entering DJ mode hands the player's track to deck a, and leaving waits for the decks**
+    /// — #453. A real file plays on a headless engine; `dj` must put that file on deck a with
+    /// the cue's grid and the player's gain as its trim (−6 dB of ReplayGain, so −6 dB),
+    /// playing, not from its top, with the player paused. `listen` is then refused
+    /// while the deck plays, and taken once it is paused. With nothing on the player, `dj`
+    /// is only the mode.
+    #[test]
+    fn entering_dj_mode_hands_the_track_to_a_deck() {
+        use crate::audio::{Mode, PlayerConfig, State, deck::DeckId, null};
+        let dir = std::env::temp_dir().join(format!("gmuse-dj-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        crate::audio::tests::wav(&track, 48_000 * 10);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let mut held = Held {
+            queue: super::super::queue::Playing::new(),
+            playing: None,
+            pending: None,
+            next_cue: None,
+            resuming: None,
+            sounding: None,
+            announced: 0,
+            folded: 0,
+            generation: 0,
+            prev_restarts_after: crate::audio::PREV_RESTARTS_AFTER,
+            restarted: None,
+            withdrawn: None,
+            tempo: None,
+        };
+        // Nothing on the player: only the mode.
+        assert_eq!(enter(&player, &held, Mode::Dj), Ok(()));
+        assert_eq!(player.mode(), Mode::Dj);
+        assert!(!player.deck_loaded(DeckId::A), "a deck loaded from nothing");
+        assert_eq!(enter(&player, &held, Mode::Listen), Ok(()));
+
+        let grid = crate::audio::deck::Grid {
+            bpm_milli: 124_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        };
+        let mut cue = a_cue(1);
+        cue.path = track.clone();
+        cue.track_db = Some(-6.0);
+        cue.grid = Some(grid);
+        player.load(source_of(&cue, None));
+        player.play();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while player.position() < Duration::from_millis(300) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the player never played"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        held.sounding = Some((cue, false));
+
+        assert_eq!(enter(&player, &held, Mode::Dj), Ok(()));
+        assert_eq!(player.mode(), Mode::Dj);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        // The grid is said by the loader once the render step has the buffer, a tick after.
+        while !player.deck_playing(DeckId::A) || player.deck_grid(DeckId::A).is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the deck never took over"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(player.state(), State::Paused, "the player is still playing");
+        assert_eq!(player.deck_grid(DeckId::A), Some(grid));
+        let trim = player.deck_trim(DeckId::A);
+        assert!((trim + 6.0).abs() < 0.01, "the trim is {trim}");
+        let at = player.deck_position(DeckId::A).unwrap();
+        assert!(
+            at >= Duration::from_millis(300),
+            "the deck started from {at:?}"
+        );
+
+        assert!(
+            enter(&player, &held, Mode::Listen).is_err(),
+            "left with a deck playing"
+        );
+        assert_eq!(player.mode(), Mode::Dj);
+        player.deck_play(DeckId::A, false);
+        assert_eq!(enter(&player, &held, Mode::Listen), Ok(()));
+        assert_eq!(player.mode(), Mode::Listen);
+
+        // **Loading onto a deck while listening starts a mix**, with what is playing on the
+        // other deck: a load onto a puts the player's track on b.
+        player.play();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while player.state() != State::Playing {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the player never resumed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !player.deck_loaded(DeckId::B),
+            "deck b held something already"
+        );
+        load_deck(
+            &player,
+            &held,
+            DeckId::A,
+            track.clone(),
+            crate::audio::deck::Known::default(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            player.mode(),
+            Mode::Dj,
+            "a load while listening is not a mix"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !player.deck_playing(DeckId::B) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "what was playing never went to deck b"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !player.deck_playing(DeckId::A),
+            "the load onto a is playing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// **The retry honours the config that opened the first stream, and gives up only
     /// when asked to stop** — #241.

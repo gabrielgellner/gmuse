@@ -142,6 +142,12 @@ fn notice_of(body: &serde_json::Value) -> Option<Notice> {
         };
         return Some(Notice::Deck(said));
     }
+    // **A refused mode** (#453): already a sentence.
+    if body["mode"].is_string()
+        && let Some(why) = body["refused"].as_str()
+    {
+        return Some(Notice::Deck(why.to_string()));
+    }
     let left = body["device_gone"].as_str()?;
     Some(Notice::DeviceGone {
         left: left.to_string(),
@@ -545,6 +551,12 @@ impl Transport for Remote {
     /// The engine's recorder — #412. Where the file goes is the engine's to know.
     fn record(&self, on: bool) {
         self.line(if on { "record" } else { "record stop" });
+    }
+
+    /// **The engine's mode** — #453. A refusal comes back on `engine`.
+    fn enter(&self, mode: crate::audio::Mode) -> Result<(), String> {
+        self.line(mode.label());
+        Ok(())
     }
 
     /// The engine's mixer, so the engine's `pfl` — #412.

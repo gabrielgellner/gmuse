@@ -280,6 +280,12 @@ pub trait Transport {
     /// event from a player in this process, a notice from an engine.
     fn record(&self, on: bool);
 
+    /// **Into DJ mode, or back** — #453. `Err` is why not, as a sentence. A default that
+    /// does nothing, for the doubles in tests that have no mixer.
+    fn enter(&self, _mode: crate::audio::Mode) -> Result<(), String> {
+        Ok(())
+    }
+
     /// **Something done to a deck** — #416. Not a load, which takes [`Transport::load_deck`].
     /// `Err` is why not, as a sentence — a sync that cannot be kept (#444). An attached
     /// engine says that as news instead, because the line is sent without waiting.
@@ -447,6 +453,11 @@ impl Transport for crate::audio::PlayerHandle {
         // encoding it is of. An attached engine resolves the copy itself and has it. **The
         // trim is the gain the view already worked out** (#452), ReplayGain under its peak.
         let trim_db = 20.0 * what.source.gain.max(1e-6).log10();
+        // **A load is a mix starting** (#453), here without the handover: this side holds no
+        // cue to hand a deck, so the player pauses, as `enter` does.
+        if crate::audio::PlayerHandle::mode(self) == crate::audio::Mode::Listen {
+            let _ = Transport::enter(self, crate::audio::Mode::Dj);
+        }
         crate::audio::PlayerHandle::load_deck(
             self,
             deck,
@@ -465,6 +476,24 @@ impl Transport for crate::audio::PlayerHandle {
         } else {
             crate::audio::PlayerHandle::stop_recording(self);
         }
+    }
+    /// **A player of its own has no handover** (#453): it holds no cue to hand a deck, so
+    /// entering DJ mode pauses the player, and leaving is refused while a deck plays, as the
+    /// engine's is.
+    fn enter(&self, mode: crate::audio::Mode) -> Result<(), String> {
+        use crate::audio::{Mode, PlayerHandle, deck::DeckId};
+        if mode == Mode::Listen
+            && DeckId::ALL
+                .iter()
+                .any(|d| PlayerHandle::deck_playing(self, *d))
+        {
+            return Err("a deck is playing — pause it to go back to listening".into());
+        }
+        if mode == Mode::Dj {
+            PlayerHandle::pause(self);
+        }
+        PlayerHandle::set_mode(self, mode);
+        Ok(())
     }
     fn set_pfl(&self, to: Option<bool>) {
         let on = to.unwrap_or(!crate::audio::PlayerHandle::pfl(self));

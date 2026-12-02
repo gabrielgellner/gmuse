@@ -121,6 +121,9 @@ pub struct Buffer {
     /// **The trim it arrives with**, in dB — #452: its ReplayGain, so a quiet master and a
     /// loud one meet at the fader. Set on the deck when the buffer is, and not before.
     pub trim_db: f32,
+    /// **Taking over from the player** (#453): when it lands it starts at the player's
+    /// position, in the buffer that stops the player, rather than paused at its top.
+    pub handover: bool,
 }
 
 impl Buffer {
@@ -286,6 +289,8 @@ pub enum LoadCmd {
         grid: Option<Grid>,
         /// The trim to start it at, in dB (#452): its ReplayGain, or 0.
         trim_db: f32,
+        /// Taking over from the player (#453).
+        handover: bool,
     },
 }
 
@@ -301,6 +306,7 @@ pub(super) fn rings() -> (Handoff, Decks) {
             retire,
             scratch: Vec::new(),
             strips: Vec::new(),
+            handing: None,
         },
     )
 }
@@ -336,6 +342,7 @@ pub(super) fn run(
                 path,
                 grid,
                 trim_db,
+                handover,
             }) => match super::decode::whole(&path) {
                 Ok((samples, rate)) => {
                     let glance = overview(&samples);
@@ -345,6 +352,7 @@ pub(super) fn run(
                         id: next_id,
                         grid,
                         trim_db,
+                        handover,
                     });
                     next_id += 1;
                     waiting.push_back((Load { deck, buffer }, path, glance, grid));
@@ -439,6 +447,9 @@ pub struct Decks {
     /// **Each deck's strip** (#452), built by [`Decks::sized`] at the device's rate: the
     /// player's isolator and filter, one per deck.
     strips: Vec<super::strip::Strip>,
+    /// **A deck that has landed to take over from the player** (#453), waiting for the
+    /// render step to read where the player is.
+    handing: Option<usize>,
 }
 
 impl Decks {
@@ -489,12 +500,41 @@ impl Decks {
                 fade.cut();
             }
             let id = buffer.id;
+            self.handing = if buffer.handover {
+                Some(deck.index())
+            } else {
+                self.handing.filter(|i| *i != deck.index())
+            };
             if let Some(old) = slot.buffer.replace(buffer) {
                 // Room was checked above; the push cannot fail.
                 let _ = self.retire.push(old);
             }
             to.loaded.store(id, Ordering::Release);
         }
+    }
+
+    /// **Whether a deck is waiting to take over from the player** — #453.
+    pub(super) fn handing(&self) -> bool {
+        self.handing.is_some()
+    }
+
+    /// **Take over from the player** — #453: the waiting deck's playhead to `at` seconds into
+    /// its track, which is where the player is, and playing if the player was. Its fade is
+    /// at silence, as a track that has just landed's is, so it fades in over the same eight
+    /// milliseconds the player fades out over, and the two cross.
+    pub(super) fn hand_over(&mut self, shared: &[DeckShared; DECKS], at: f64, playing: bool) {
+        let Some(i) = self.handing.take() else {
+            return;
+        };
+        let (deck, to) = (&mut self.decks[i], &shared[i]);
+        let Some(buffer) = deck.buffer.as_ref() else {
+            return;
+        };
+        let frame = (at * f64::from(buffer.rate)).clamp(0.0, buffer.frames() as f64);
+        deck.playhead = frame;
+        deck.serviced = to.seek_seq.load(Ordering::Acquire);
+        to.playhead.store(frame.to_bits(), Ordering::Relaxed);
+        to.playing.store(playing, Ordering::Relaxed);
     }
 
     /// **Every deck onto the buses** for one stretch: each rendered at its playhead into the
@@ -857,6 +897,7 @@ mod tests {
             id,
             grid: None,
             trim_db: 0.0,
+            handover: false,
         })
     }
 
@@ -1453,6 +1494,84 @@ mod tests {
         let up = trim_for(&levels(Some(600), Some(8000), None));
         assert!((up - 1.9382).abs() < 1e-3, "{up}");
         assert_eq!(trim_for(&levels(Some(-3000), None, None)), TRIM_DB.0);
+    }
+
+    /// **A deck takes over from the player without a gap** — #453. The player streams a
+    /// tone at 0.5 from its ring; the same tone, from its first frame, lands on deck a to
+    /// take over. Through the switch the output must stay the tone itself — computed from
+    /// the formula, not from either channel — to within a rounding: the deck began where
+    /// the player was, and the two fades crossed to a constant. Afterwards the player is
+    /// paused and the deck playing. The instrument is the same switch done by hand with no
+    /// handover — the player paused, the deck started from its top — which must miss the
+    /// tone by far more, so "the tone throughout" is not the measure reading nothing.
+    #[test]
+    fn a_deck_takes_over_from_the_player_without_a_gap() {
+        let tone_at = |n: usize| {
+            (0.5 * (std::f64::consts::TAU * 440.0 * n as f64 / f64::from(DEVICE)).sin()) as f32
+        };
+        let worst = |handover: bool| -> (f64, Arc<Shared>) {
+            let (mut producer, consumer) = crate::audio::ring::new(DEVICE, BUS);
+            let shared = Arc::new(Shared::new());
+            let (mut handoff, decks) = rings();
+            let mut rt = Rt::new(consumer, Arc::clone(&shared), 2, DEVICE).with_decks(decks);
+            let mut fed = 0usize;
+            let mut feed = |producer: &mut rtrb::Producer<f32>, upto: usize| {
+                while fed < upto && producer.slots() >= BUS {
+                    let s = tone_at(fed);
+                    let _ = producer.push(s);
+                    let _ = producer.push(s);
+                    fed += 1;
+                }
+            };
+            shared
+                .state
+                .store(crate::audio::State::Playing as u8, Ordering::Relaxed);
+            let mut heard: Vec<f32> = Vec::new();
+            let mut out = vec![0.0f32; PERIOD * 2];
+            for period in 0..40 {
+                feed(&mut producer, (period + 4) * PERIOD);
+                if period == 10 {
+                    let mut track = tone(440.0, DEVICE, DEVICE as usize * 2, 1);
+                    track.handover = handover;
+                    put(&mut handoff, DeckId::A, track);
+                    if !handover {
+                        // By hand: the player stops and the deck starts from its top.
+                        shared
+                            .state
+                            .store(crate::audio::State::Paused as u8, Ordering::Relaxed);
+                        shared.decks[0].playing.store(true, Ordering::Relaxed);
+                    }
+                }
+                process(&mut rt, &mut out, CLOCK);
+                heard.extend(out.as_chunks::<2>().0.iter().map(|f| f[0]));
+            }
+            let worst = heard
+                .iter()
+                .enumerate()
+                .skip(FADED_IN)
+                .map(|(n, s)| (f64::from(*s) - f64::from(tone_at(n))).abs())
+                .fold(0.0f64, f64::max);
+            (worst, shared)
+        };
+        let (by_hand, _) = worst(false);
+        assert!(
+            by_hand > 0.1,
+            "a switch with no handover missed the tone by only {by_hand}"
+        );
+        let (worst, shared) = worst(true);
+        assert!(
+            worst < 1e-3,
+            "through the handover the output missed the tone by {worst}"
+        );
+        assert_eq!(
+            crate::audio::State::from_u8(shared.state.load(Ordering::Relaxed)),
+            crate::audio::State::Paused,
+            "the player is still playing"
+        );
+        assert!(
+            shared.decks[0].playing.load(Ordering::Relaxed),
+            "the deck is not"
+        );
     }
 
     /// The interpolator is the file on a whole frame.

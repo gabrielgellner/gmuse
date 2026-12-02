@@ -455,6 +455,7 @@ fn cues_for(
                     .describe(entry.row)
                     .and_then(|l| l.bpm)
                     .map(|b| f64::from(b.hundredths()) / 100.0),
+                grid: encoding.grid,
             })
         })
         .collect()

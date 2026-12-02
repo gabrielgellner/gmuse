@@ -63,6 +63,8 @@ pub const VERBS: &[&str] = &[
     "other-pane",
     "pfl",
     "record",
+    "dj",
+    "listen",
     "deck",
     "split",
     "sweep",
@@ -260,6 +262,8 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "sweep" => Command::Sweep(sweep_spec(rest)?),
         "pfl" => Command::Pfl(pfl_spec(rest)?),
         "record" => Command::Record(record_spec(rest)?),
+        "dj" => Command::Enter(crate::audio::Mode::Dj),
+        "listen" => Command::Enter(crate::audio::Mode::Listen),
         "deck" => {
             let (deck, verb) = deck_spec(rest)?;
             Command::Deck(deck, verb)
@@ -1282,6 +1286,7 @@ pub fn format(cmd: &Command) -> String {
             };
             format!("deck {} {said}", deck.label())
         }
+        Command::Enter(mode) => mode.label().into(),
         Command::Record(true) => "record".into(),
         Command::Record(false) => "record stop".into(),
         Command::Pfl(None) => "pfl".into(),
@@ -1739,6 +1744,19 @@ mod tests {
 
     use super::*;
     use ratatui::crossterm::event::KeyCode;
+
+    /// **`dj` and `listen` are the mode, and write themselves back** — #453.
+    #[test]
+    fn dj_and_listen_are_the_mode() {
+        for (line, mode) in [
+            ("dj", crate::audio::Mode::Dj),
+            ("listen", crate::audio::Mode::Listen),
+        ] {
+            let got = command(line).expect(line);
+            assert_eq!(got, Command::Enter(mode));
+            assert_eq!(format(&got), line);
+        }
+    }
 
     #[test]
     fn blank_lines_and_comments_are_not_errors() {

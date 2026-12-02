@@ -65,8 +65,33 @@ pub fn status<'a>(ui: &'a Ui, ctx: &Context<'_>) -> Paragraph<'a> {
     };
     spans.push(Span::styled(badge, theme.get(role)));
     spans.push(Span::raw(" "));
-    // **A notice no longer hides what is playing** — #425. It is the second row's now.
-    if let Some(id) = ui.playback.current
+    // **Mixing says so, beside it** — #453. And what is playing is the decks, not the
+    // player, which is paused on whatever it handed over.
+    // (A notice no longer hides what is playing — #425. It is the second row's now.)
+    if ui.live == crate::audio::Mode::Dj {
+        spans.push(Span::styled(" DJ ", theme.get(Role::BadgeDj)));
+        spans.push(Span::raw(" "));
+        if let Some(mixing) = ctx.player.and_then(|p| p.mixing()) {
+            for (deck, d) in crate::audio::deck::DeckId::ALL.iter().zip(mixing.decks) {
+                let clock = match (d.at, d.length) {
+                    (Some(at), Some(length)) => format!(
+                        "{} / {}",
+                        fmt_duration(Duration::from_secs_f64(at.max(0.0))),
+                        fmt_duration(Duration::from_secs_f64(length))
+                    ),
+                    _ => "empty".into(),
+                };
+                spans.push(Span::styled(
+                    format!("{} {} ", deck.label(), if d.playing { "▶" } else { "⏸" }),
+                    theme.get(Role::StatusPlaying),
+                ));
+                spans.push(Span::styled(
+                    format!("{clock}   "),
+                    theme.get(Role::StatusDim),
+                ));
+            }
+        }
+    } else if let Some(id) = ui.playback.current
         && let Some(track) = {
             let files: &dyn crate::model::rows::Listing = ctx.library;
             files.listed(id)

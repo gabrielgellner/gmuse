@@ -902,6 +902,9 @@ pub struct Ui {
     /// **The meters as they move** — #426: the fall, the hold and the average, a frame at a
     /// time, from the windows the engine sends.
     pub meter_board: meter::Meterboard,
+    /// **Listening or mixing, as last heard** — #453: which strips the mixer draws and its
+    /// cursor walks. Kept here because the cursor is moved where there is no player to ask.
+    pub live: crate::audio::Mode,
     /// When the meters last moved on, so each frame moves them by the time it took.
     pub meter_at: Option<Instant>,
     /// **Whether this terminal draws images** — #426, asked once at start. Off, a waveform is
@@ -1033,6 +1036,7 @@ impl Ui {
             mixer_sel: 0,
             metering: false,
             meter_board: meter::Meterboard::default(),
+            live: crate::audio::Mode::Listen,
             meter_at: None,
             graphics: false,
             pictures: std::cell::RefCell::default(),
@@ -1606,6 +1610,13 @@ where
 
 /// **Ask for the meters while the mixer is on screen, and stop when it is not** — #426.
 pub fn follow_the_meters(ui: &mut Ui, ctx: &Context<'_>) {
+    // **The mode, once a frame** (#453), before anything draws or moves the mixer's cursor.
+    if let Some(mixing) = ctx.player.and_then(|p| p.mixing()) {
+        if mixing.mode != ui.live {
+            ui.mixer_sel = 0;
+        }
+        ui.live = mixing.mode;
+    }
     let want = ui.view() == View::Mixer;
     if want != ui.metering {
         if let Some(p) = ctx.player {
@@ -3287,7 +3298,7 @@ fn refilter(ui: &mut Ui) {
 fn field_here(ui: &mut Ui) -> Option<crate::cmd::param::Knob> {
     let here = match ui.view() {
         View::Settings => settings::knob_at(ui.settings_sel),
-        View::Mixer => mixer::knob_at(ui.mixer_sel),
+        View::Mixer => mixer::knob_at(ui.live, ui.mixer_sel),
         _ => None,
     };
     if here.is_none() {
@@ -3805,13 +3816,13 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
             View::Playlist => ui.playlist_pane = Pane::Tree,
             View::Guide => ui.guide_pane = Pane::Tree,
             // **The strip to the left, on the same row** — #424.
-            View::Mixer => ui.mixer_sel = mixer::across(ui.mixer_sel, false),
+            View::Mixer => ui.mixer_sel = mixer::across(ui.live, ui.mixer_sel, false),
             _ => {}
         },
         Command::PaneRight => match ui.view() {
             View::Playlist => ui.playlist_pane = Pane::Tracks,
             View::Guide => ui.guide_pane = Pane::Tracks,
-            View::Mixer => ui.mixer_sel = mixer::across(ui.mixer_sel, true),
+            View::Mixer => ui.mixer_sel = mixer::across(ui.live, ui.mixer_sel, true),
             _ => {}
         },
         // Run a command as though the named pane had focus, then put focus
@@ -4063,6 +4074,14 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         Command::Sweep(pct) => {
             if let Some(p) = ctx.player {
                 p.set_filter(pct / 100.0);
+            }
+        }
+        // **The mode** — #453, whoever has the mixer has it.
+        Command::Enter(mode) => {
+            if let Some(p) = ctx.player
+                && let Err(why) = p.enter(mode)
+            {
+                ui.notify(why);
             }
         }
         // **The recorder** — #412, whoever has the mixer has it.
@@ -7768,7 +7787,7 @@ fn current_len(ui: &Ui, ctx: &Context<'_>) -> usize {
             }
         },
         View::Settings => settings::KNOBS.len(),
-        View::Mixer => mixer::fields().len(),
+        View::Mixer => mixer::fields(ui.live).len(),
         // Counted, not built: the lines are a `Vec` of every row every call, and this is
         // asked on every motion.
         View::Info => info_about(ui, ctx).map_or(0, |a| {
@@ -14709,6 +14728,7 @@ mod tests {
         };
         let noted = Noted::default();
         *noted.3.lock().unwrap() = Some(Mixing {
+            mode: crate::audio::Mode::Listen,
             speed: 1.04,
             tempo: None,
             eq: Eq {
@@ -14945,6 +14965,8 @@ mod tests {
             filter: 0.0,
         };
         Mixing {
+            // **Mixing**, since most of what these tests draw is a deck (#453).
+            mode: crate::audio::Mode::Dj,
             speed: 1.04,
             tempo: None,
             eq: Eq {
@@ -14984,23 +15006,49 @@ mod tests {
         let mut ui = ui_of(&store, true);
         press(&mut ui, &ctx, "<leader> 4");
         assert_eq!(ui.view(), View::Mixer);
+        let line = |out: &str, label: &str, value: &str| {
+            out.lines().any(|l| {
+                let words: Vec<&str> = l.split_whitespace().collect();
+                words.windows(2).any(|w| w[0] == label && w[1] == value)
+            })
+        };
 
+        // **Listening: the player and the outputs, and no deck** (#453).
+        noted.3.lock().unwrap().as_mut().unwrap().mode = crate::audio::Mode::Listen;
+        follow_the_meters(&mut ui, &ctx);
         let out = render(&ui, &ctx, 130, 30);
         for want in [
             "4:mixer",
             "player",
+            "out · 2 outputs",
+            "● recording the program",
+        ] {
+            assert!(out.contains(want), "{want:?} missing:\n{out}");
+        }
+        assert!(!out.contains("deck a") && !out.contains(" DJ "), "{out}");
+        assert!(line(&out, "speed", "4%"), "the player's speed:\n{out}");
+        assert!(line(&out, "mid", "-24dB"), "a killed mid:\n{out}");
+
+        // **Mixing: the two decks and the outputs, and no player**, the badge saying so.
+        noted.3.lock().unwrap().as_mut().unwrap().mode = crate::audio::Mode::Dj;
+        follow_the_meters(&mut ui, &ctx);
+        let out = render(&ui, &ctx, 130, 30);
+        for want in [
             "deck a",
             "deck b",
             "out · 2 outputs",
             "▶ 0:30 / 5:00",
             "· empty",
-            "● recording the program",
+            " DJ ",
         ] {
             assert!(out.contains(want), "{want:?} missing:\n{out}");
         }
+        assert!(
+            !out.contains("player"),
+            "the player strip while mixing:\n{out}"
+        );
         // **Deck a's clock is on deck a's strip, and only there** — by column, because a
-        // strip drawing the wrong deck draws the same text.
-        assert_eq!(out.matches("▶ 0:30 / 5:00").count(), 1, "{out}");
+        // strip drawing the wrong deck draws the same text. (The status line has it too.)
         let column = |needle: &str| {
             out.lines()
                 .find_map(|l| l.find(needle).map(|at| l[..at].chars().count()))
@@ -15011,16 +15059,7 @@ mod tests {
             column("deck a") < clock && clock < column("deck b"),
             "deck a's clock is not under deck a:\n{out}"
         );
-        // Each number in its own unit, on the strip it belongs to.
-        let line = |label: &str, value: &str| {
-            out.lines().any(|l| {
-                let words: Vec<&str> = l.split_whitespace().collect();
-                words.windows(2).any(|w| w[0] == label && w[1] == value)
-            })
-        };
-        assert!(line("speed", "4%"), "the player's speed:\n{out}");
-        assert!(line("mid", "-24dB"), "a killed mid:\n{out}");
-        assert!(line("fader", "30%"), "deck b's fader:\n{out}");
+        assert!(line(&out, "fader", "30%"), "deck b's fader:\n{out}");
 
         // **And with nothing said**, it says so rather than drawing zeros.
         let silent = Noted::default();
@@ -15062,6 +15101,7 @@ mod tests {
         };
         let mut ui = ui_of(&store, true);
         press(&mut ui, &ctx, "<leader> 4");
+        follow_the_meters(&mut ui, &ctx);
         let out = render(&ui, &ctx, 150, 30);
         let column = |needle: &str| {
             out.lines()
@@ -15105,6 +15145,7 @@ mod tests {
         };
         let mut ui = ui_of(&store, true);
         press(&mut ui, &ctx, "<leader> 4");
+        follow_the_meters(&mut ui, &ctx);
         let read = Meters {
             decks: [
                 Level {
@@ -15183,6 +15224,7 @@ mod tests {
         };
         let mut ui = ui_of(&store, true);
         press(&mut ui, &ctx, "<leader> 4");
+        follow_the_meters(&mut ui, &ctx);
 
         let out = render(&ui, &ctx, 130, 34);
         assert_eq!(out.matches('▲').count(), 1, "one ruler, on deck a:\n{out}");
@@ -15233,9 +15275,10 @@ mod tests {
             out.contains(graphics::PLACEHOLDER),
             "no placeholders:\n{out}"
         );
-        // Deck a's part of the row: the strips are boxes side by side, so between its borders.
+        // Deck a's part of the row: the strips are boxes side by side, so between its borders
+        // — the first box, mixing (#453).
         let lines: Vec<&str> = out.lines().collect();
-        let deck_a = lines[at - 1].split('│').nth(3).unwrap_or_default();
+        let deck_a = lines[at - 1].split('│').nth(1).unwrap_or_default();
         assert!(
             !deck_a.contains('█') && deck_a.contains(graphics::PLACEHOLDER),
             "the text waveform is still drawn where the image goes:\n{out}"
@@ -15331,16 +15374,21 @@ mod tests {
             gapless: None,
         };
         let mut ui = ui_of(&store, true);
+        follow_the_meters(&mut ui, &ctx);
         press(&mut ui, &ctx, "<leader> 4 g g");
+        // Mixing (#453), so the first strip is deck a, and its first field the trim (#452).
         assert_eq!(
-            mixer::knob_at(ui.mixer_sel),
-            Some(crate::cmd::param::Knob::Volume)
+            mixer::knob_at(ui.live, ui.mixer_sel),
+            Some(crate::cmd::param::Knob::Deck(
+                crate::audio::deck::DeckId::A,
+                crate::cmd::param::DeckKnob::Trim
+            ))
         );
 
-        // Two strips right is deck b, on its first row; its fader is the sixth (#452).
-        press(&mut ui, &ctx, "l l");
+        // One strip right is deck b, on its first row; its fader is the sixth.
+        press(&mut ui, &ctx, "l");
         assert_eq!(
-            mixer::knob_at(ui.mixer_sel),
+            mixer::knob_at(ui.live, ui.mixer_sel),
             Some(crate::cmd::param::Knob::Deck(
                 crate::audio::deck::DeckId::B,
                 crate::cmd::param::DeckKnob::Trim
@@ -15348,7 +15396,7 @@ mod tests {
         );
         press(&mut ui, &ctx, "j j j j j");
         assert_eq!(
-            mixer::knob_at(ui.mixer_sel),
+            mixer::knob_at(ui.live, ui.mixer_sel),
             Some(crate::cmd::param::Knob::Deck(
                 crate::audio::deck::DeckId::B,
                 crate::cmd::param::DeckKnob::Fader
@@ -15366,7 +15414,7 @@ mod tests {
         press(&mut ui, &ctx, "h");
         // (Its fader, the sixth row of each deck.)
         assert_eq!(
-            mixer::knob_at(ui.mixer_sel),
+            mixer::knob_at(ui.live, ui.mixer_sel),
             Some(crate::cmd::param::Knob::Deck(
                 crate::audio::deck::DeckId::A,
                 crate::cmd::param::DeckKnob::Fader
