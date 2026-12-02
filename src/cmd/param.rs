@@ -217,9 +217,9 @@ impl Knob {
                 ),
                 Knob::Eq(band) => (
                     format!("eq {}", band.label()),
-                    number(-24.0, 6.0, 1.0, 6.0, "dB"),
+                    taper::KIND,
                     Some(Reading::Number(0.0)),
-                    "one band of the strip",
+                    "one band of the strip: centre is flat, left cuts to a kill, right boosts",
                 ),
                 Knob::Filter => (
                     "filter".into(),
@@ -237,7 +237,7 @@ impl Knob {
                     let (what, kind, default, meaning) = match k {
                         DeckKnob::Trim => (
                             "trim",
-                            number(-24.0, 12.0, 0.5, 3.0, "dB"),
+                            number(-12.0, 12.0, 0.5, 3.0, "dB"),
                             Some(Reading::Number(0.0)),
                             "gain before the strip; a load sets it from ReplayGain",
                         ),
@@ -247,9 +247,9 @@ impl Knob {
                                 Band::Mid => "eq mid",
                                 Band::High => "eq high",
                             },
-                            number(-24.0, 6.0, 1.0, 6.0, "dB"),
+                            taper::KIND,
                             Some(Reading::Number(0.0)),
-                            "one band of the deck's strip",
+                            "one band of the deck's strip: centre is flat, left kills, right boosts",
                         ),
                         DeckKnob::Filter => (
                             "filter",
@@ -297,7 +297,33 @@ impl Knob {
     /// **The command that sets it to `to`** — written as the line would write it and
     /// parsed, so it is the line's own command.
     pub fn set(self, to: &Reading) -> Result<Command, parse::ParseError> {
+        // **A band's reading is where its knob is** (#458); the line says dB, so it is
+        // turned into what the knob there means before it is written.
+        if let (true, Reading::Number(at)) = (self.is_band(), to) {
+            return self.typed(&match taper::db(*at) {
+                None => "kill".into(),
+                Some(db) => written(db),
+            });
+        }
         self.typed(&written_reading(to))
+    }
+
+    /// Whether this is a band of an isolator, the player's or a deck's — #458.
+    fn is_band(self) -> bool {
+        matches!(self, Knob::Eq(_) | Knob::Deck(_, DeckKnob::Eq(_)))
+    }
+
+    /// **How a reading is shown**, where that is not the number itself — #458: a band is
+    /// read as a knob position and shown as what it does, `+3dB`, `-6.5dB` or `kill`.
+    pub fn shown(self, reading: &Reading) -> Option<String> {
+        match (self.is_band(), reading) {
+            (true, Reading::Number(at)) => Some(match taper::db(*at) {
+                None => "kill".into(),
+                Some(db) if db > 0.0 => format!("+{}dB", written((db * 10.0).round() / 10.0)),
+                Some(db) => format!("{}dB", written((db * 10.0).round() / 10.0)),
+            }),
+            _ => None,
+        }
     }
 
     /// **What typing `text` into it means** — the knob's own verb with `text` after it.
@@ -406,6 +432,55 @@ pub fn written_reading(r: &Reading) -> String {
     }
 }
 
+/// **The isolator's knob, as a DJ mixer's** — #458. Its position runs −100 to +100 with the
+/// centre flat. The right half is up to [`taper::BOOST_DB`], even in dB; the left half cuts
+/// to [`taper::CUT_DB`] along a square, so most of its travel is the first few dB and the
+/// last of it falls away fast, as a hardware isolator's does; fully left is the kill.
+/// Lopsided in dB, as every DJ isolator is (Pioneer −26/+6, Xone kill/+6), and even in
+/// travel, which is what a hand on it feels.
+pub mod taper {
+    use super::{Kind, Range};
+
+    pub const BOOST_DB: f64 = 6.0;
+    pub const CUT_DB: f64 = 26.0;
+
+    /// The knob: a twentieth of its travel a nudge, a quarter a jump, either way.
+    pub const KIND: Kind = Kind::Number(Range {
+        min: -100.0,
+        max: 100.0,
+        nudge: 5.0,
+        jump: 25.0,
+        unit: "",
+    });
+
+    /// **What a position does**, in dB; `None` is the kill.
+    pub fn db(position: f64) -> Option<f64> {
+        let p = position.clamp(-100.0, 100.0) / 100.0;
+        if p <= -1.0 {
+            None
+        } else if p >= 0.0 {
+            Some(BOOST_DB * p)
+        } else {
+            Some(-CUT_DB * p * p)
+        }
+    }
+
+    /// **Where the knob is for a gain** — the inverse, to a tenth: silence is the kill, and
+    /// a cut deeper than the knob's last step short of it reads as that step.
+    pub fn position(gain: f32) -> f64 {
+        if gain <= 0.0 {
+            return -100.0;
+        }
+        let db = 20.0 * f64::from(gain).log10();
+        let at = if db >= 0.0 {
+            (db / BOOST_DB * 100.0).min(100.0)
+        } else {
+            -((-db / CUT_DB).sqrt() * 100.0).min(99.9)
+        };
+        (at * 10.0).round() / 10.0
+    }
+}
+
 /// A number as the line writes it: no trailing `.0`, and **no float noise from a step** —
 /// three nudges of 0.1 is written `0.3`, not `0.30000000000000004`.
 fn written(n: f64) -> String {
@@ -420,6 +495,74 @@ fn written(n: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The isolator's knob, by hand** — #458. Centre flat; halfway right is +3 dB, full
+    /// right +6; halfway left is 26 × ½² = −6.5 dB, three quarters 26 × ¾² = −14.625, full
+    /// left the kill. And back: a gain reads as where the knob would be for it.
+    #[test]
+    fn the_isolators_knob_is_centred_and_even_in_travel() {
+        assert_eq!(taper::db(0.0), Some(0.0));
+        assert_eq!(taper::db(50.0), Some(3.0));
+        assert_eq!(taper::db(100.0), Some(6.0));
+        assert_eq!(taper::db(-50.0), Some(-6.5));
+        assert_eq!(taper::db(-75.0), Some(-14.625));
+        assert_eq!(taper::db(-100.0), None, "fully left is the kill");
+        let gain = |db: f64| 10f32.powf(db as f32 / 20.0);
+        assert_eq!(taper::position(1.0), 0.0);
+        assert_eq!(taper::position(gain(3.0)), 50.0);
+        assert_eq!(taper::position(gain(-6.5)), -50.0);
+        assert_eq!(taper::position(0.0), -100.0);
+        assert_eq!(
+            taper::position(gain(-40.0)),
+            -99.9,
+            "deep, and not the kill"
+        );
+    }
+
+    /// **A nudge is a twentieth of the travel either way**, said in dB as the line takes it,
+    /// and the last one left is the kill — #458. The commands are compared with the line's
+    /// own parse of what they should be, not built here.
+    #[test]
+    fn a_band_is_stepped_by_its_travel_and_said_in_db() {
+        let low = Knob::Deck(DeckId::A, DeckKnob::Eq(Band::Low));
+        let line = |text: &str| parse::command(text).unwrap();
+        assert_eq!(
+            low.step(&Reading::Number(0.0), true, false, 1),
+            Some(line("deck a eq low 0.3"))
+        );
+        assert_eq!(
+            low.step(&Reading::Number(0.0), false, false, 1),
+            Some(line("deck a eq low -0.065"))
+        );
+        assert_eq!(
+            low.step(&Reading::Number(-95.0), false, false, 1),
+            Some(line("deck a eq low kill"))
+        );
+        assert_eq!(low.reset(), Some(line("deck a eq low 0")));
+        assert_eq!(low.shown(&Reading::Number(50.0)).as_deref(), Some("+3dB"));
+        assert_eq!(
+            low.shown(&Reading::Number(-50.0)).as_deref(),
+            Some("-6.5dB")
+        );
+        assert_eq!(low.shown(&Reading::Number(-100.0)).as_deref(), Some("kill"));
+        assert_eq!(
+            Knob::Filter.shown(&Reading::Number(-50.0)),
+            None,
+            "the filter is a number"
+        );
+        // **The trim is centred too**: as far up as down, and the engine's range is the knob's.
+        let Kind::Number(trim) = Knob::Deck(DeckId::B, DeckKnob::Trim).param().kind else {
+            panic!("the trim is a number")
+        };
+        assert_eq!(trim.min, -trim.max, "{trim:?}");
+        assert_eq!(
+            (trim.min, trim.max),
+            (
+                f64::from(crate::audio::deck::TRIM_DB.0),
+                f64::from(crate::audio::deck::TRIM_DB.1)
+            )
+        );
+    }
     use crate::cmd::{DeckVerb, SettingValue, VolSpec};
 
     /// **Every knob's default, every choice and every step parses** — a description that

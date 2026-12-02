@@ -14773,13 +14773,15 @@ mod tests {
             now(Knob::Eq(crate::audio::Band::Low)),
             Some(Reading::Number(0.0))
         );
+        // **A band reads as where its knob is** (#458): killed is fully left, and half the
+        // gain — −6.02 dB — is −√(6.02/26) of the way, −48.1, worked out by hand.
         assert_eq!(
             now(Knob::Eq(crate::audio::Band::Mid)),
-            Some(Reading::Number(-24.0))
+            Some(Reading::Number(-100.0))
         );
         assert_eq!(
             now(Knob::Eq(crate::audio::Band::High)),
-            Some(Reading::Number(-6.0))
+            Some(Reading::Number(-48.1))
         );
         assert_eq!(now(Knob::Filter), Some(Reading::Number(-25.0)));
         assert_eq!(now(Knob::Pfl), Some(Reading::Switch(true)));
@@ -15027,7 +15029,7 @@ mod tests {
         }
         assert!(!out.contains("deck a") && !out.contains(" DJ "), "{out}");
         assert!(line(&out, "speed", "4%"), "the player's speed:\n{out}");
-        assert!(line(&out, "mid", "-24dB"), "a killed mid:\n{out}");
+        assert!(line(&out, "mid", "kill"), "a killed mid:\n{out}");
 
         // **Mixing: the two decks and the outputs, and no player**, the badge saying so.
         noted.3.lock().unwrap().as_mut().unwrap().mode = crate::audio::Mode::Dj;
