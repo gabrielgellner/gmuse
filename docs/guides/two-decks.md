@@ -146,7 +146,10 @@ While mixing, the top of the mixer is **in time**: both decks' waveforms close u
 middle — the `╋` — with each one's beats ticked from its grid, `│` for a beat and `┃` for a bar. Deck a is above the
 middle and deck b below it, so their two tick rows meet. Both are drawn in the room's time, not each track's, so a deck
 playing faster is drawn tighter, and **two decks in time have their ticks one above the other**: a slip is a gap between
-them that can be seen before it is heard. Three seconds either side of now; a track with no grid has no ticks.
+them that can be seen before it is heard. Three seconds either side of now; a track with no grid has no ticks. The
+waveform moves a whole column at a time, so its peaks keep their height as they go by; the ticks are placed from the
+playhead itself, so the picture can sit up to a column off its own ticks while the two decks' ticks stay exact against
+each other.
 
 ## Moving through a track, and hot cues
 
@@ -161,6 +164,12 @@ the field you are on.
 **Hot cues are vim's marks**: `m` and a letter sets one, `'` and the letter goes there — a seek, so a synced deck lands
 back on the beat by itself. They show as their letters on the ruler, under where they are, and they belong to the track:
 loading another clears them. On the line, `:deck a mark a`, `:deck a recall a` and `:deck b jog -4`.
+
+**A deck can go before its top** — up to ten seconds of silence ahead of the first frame, with the grid carried on back
+into it. Jog or jump back past the start and the time reads `-0:02`; started there, the deck plays silence until it
+reaches the music. That is the lead-in DJ software gives you: a track whose music opens on its first beat can still be
+started a beat or a bar early and come in on the other deck's downbeat, and a hot cue can be set in the lead-in like
+anywhere else.
 
 ## Jumping by beats
 

@@ -284,6 +284,14 @@ Every step is bounded, allocation-free and lock-free (I2). The buffers are read,
   ticks on the waveform: it is the whole track, a column is twenty beats, and a tick per beat would be a grey bar. Two
   counters stepping together is what sync working looks like.
 
+### A lead-in (#475)
+
+- **A playhead may be negative**, down to ten seconds before the first frame. The render step reads silence there — the
+  interpolator already did for a frame before zero — and the grid needs nothing, being a line with no start. Seek, jog,
+  beatjump and hot cues all reach it; sync's jump wraps forward only past the lead-in's start, not the top.
+- **`position` stays a duration**, clamped to the top, for the player's side (hand-back, the remembered place); a deck's
+  `seconds` and the mixing's `at` are signed, and the view writes `-0:02`.
+
 ## 7. Loading a deck
 
 `deck.load { deck, recording }` names a **recording** (I17); the librarian resolves which file on this device, as it

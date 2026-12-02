@@ -1213,26 +1213,12 @@ impl PlayerHandle {
             // so a track nothing measured still moves.
             DeckOp::Jog(by) => match self.deck_grid(deck) {
                 Some(_) => return self.deck_jump(deck, by),
-                None => {
-                    if let Some(at) = self.deck_position(deck) {
-                        self.deck_seek(
-                            deck,
-                            Duration::from_secs_f64((at.as_secs_f64() + by).max(0.0)),
-                        );
-                    }
-                }
+                None => self.deck_seek_by(deck, by),
             },
             DeckOp::Mark(letter) => return self.set_deck_mark(deck, letter),
             DeckOp::Recall(letter) => return self.recall_deck_mark(deck, letter),
             DeckOp::Seek(SeekTo::Absolute(to)) => self.deck_seek(deck, to),
-            DeckOp::Seek(SeekTo::Relative(by)) => {
-                if let Some(at) = self.deck_position(deck) {
-                    self.deck_seek(
-                        deck,
-                        Duration::from_secs_f64((at.as_secs_f64() + by).max(0.0)),
-                    );
-                }
-            }
+            DeckOp::Seek(SeekTo::Relative(by)) => self.deck_seek_by(deck, by),
             DeckOp::Speed(rate) => self.set_deck_rate(deck, rate),
             DeckOp::Fader(Fader::To(at)) => self.set_deck_fader(deck, at),
             DeckOp::Fader(Fader::By(by)) => self.set_deck_fader(deck, self.deck_fader(deck) + by),
@@ -1370,10 +1356,7 @@ impl PlayerHandle {
     /// **Set a hot cue at the playhead**, as vim's `m` sets a mark — #467.
     pub fn set_deck_mark(&self, deck: deck::DeckId, letter: char) -> Result<(), DeckRefused> {
         let slot = mark_slot(letter)?;
-        let at = self
-            .deck_position(deck)
-            .ok_or(DeckRefused::Empty(deck))?
-            .as_secs_f32();
+        let at = self.deck_seconds(deck).ok_or(DeckRefused::Empty(deck))? as f32;
         let on = self.deck(deck).loaded.load(Ordering::Acquire);
         if let Ok(mut held) = self.marks.lock() {
             let (load, marks) = &mut held[deck.index()];
@@ -1391,7 +1374,9 @@ impl PlayerHandle {
     pub fn recall_deck_mark(&self, deck: deck::DeckId, letter: char) -> Result<(), DeckRefused> {
         let slot = mark_slot(letter)?;
         let at = self.deck_marks(deck)[slot].ok_or(DeckRefused::NoMark(deck, letter))?;
-        self.deck_seek(deck, Duration::from_secs_f32(at));
+        // A mark in the lead-in (#475) is a moment before the top, and a seek is in frames.
+        let d = self.deck(deck);
+        d.seek(f64::from(at) * f64::from(d.source_rate.load(Ordering::Relaxed)));
         Ok(())
     }
 
@@ -1538,6 +1523,21 @@ impl PlayerHandle {
     /// Where a deck's playhead is, and how long its track is; `None` with nothing loaded.
     pub fn deck_position(&self, deck: deck::DeckId) -> Option<Duration> {
         self.deck(deck).position()
+    }
+
+    /// **Where a deck's playhead is, in seconds** — negative in its lead-in (#475).
+    pub fn deck_seconds(&self, deck: deck::DeckId) -> Option<f64> {
+        self.deck(deck).seconds()
+    }
+
+    /// **Move a deck by seconds**, from wherever it is — into the lead-in if it goes back
+    /// past the top (#475).
+    fn deck_seek_by(&self, deck: deck::DeckId, by: f64) {
+        let d = self.deck(deck);
+        let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+        if rate > 0.0 {
+            d.seek(d.playhead() + by * rate);
+        }
     }
 
     pub fn deck_duration(&self, deck: deck::DeckId) -> Option<Duration> {
@@ -1862,7 +1862,7 @@ impl PlayerHandle {
             recording: self.recording(),
             decks: deck::DeckId::ALL.map(|d| mixing::Deck {
                 playing: self.deck_playing(d),
-                at: secs(self.deck_position(d)),
+                at: self.deck_seconds(d),
                 length: secs(self.deck_duration(d)),
                 rate: self.deck_rate(d),
                 fader: self.deck_fader(d),
@@ -2356,6 +2356,36 @@ pub(crate) mod tests {
             (at(&player) - 2.5).abs() < 1e-3,
             "a beat on is {}",
             at(&player)
+        );
+
+        // **Back past the top is the lead-in** (#475): two beats back from the top is a
+        // second before it, said negative, and a mark set there comes back there.
+        let seconds = |p: &PlayerHandle| p.deck_seconds(a).unwrap();
+        player
+            .deck_do(a, DeckOp::Seek(SeekTo::Absolute(Duration::ZERO)))
+            .unwrap();
+        settle();
+        player.deck_do(a, DeckOp::Jog(-2.0)).unwrap();
+        settle();
+        assert!(
+            (seconds(&player) + 1.0).abs() < 1e-3,
+            "two beats before the top is {}",
+            seconds(&player)
+        );
+        assert!(
+            player.mixing().decks[0].at.is_some_and(|at| at < 0.0),
+            "the mixing does not say the deck is before its top"
+        );
+        player.deck_do(a, DeckOp::Mark('c')).unwrap();
+        player.deck_do(a, DeckOp::Jog(8.0)).unwrap();
+        settle();
+        assert!(seconds(&player) > 2.0, "the jog on did not move it");
+        player.deck_do(a, DeckOp::Recall('c')).unwrap();
+        settle();
+        assert!(
+            (seconds(&player) + 1.0).abs() < 1e-3,
+            "the mark in the lead-in recalled to {}",
+            seconds(&player)
         );
 
         // **A new track has no marks**, and its jog is a second, having no grid.
