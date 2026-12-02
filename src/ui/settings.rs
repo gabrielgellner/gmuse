@@ -79,11 +79,19 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
         // **A value left at its default is dim**, vimtracker's rule: what you changed is
         // what stands out. Unknown — the resampler's quality is fixed when a stream opens
         // and nothing reports it — is a dash, not a guess.
-        let (value, at_default) = match &now {
-            Some(r) => (written_reading(r), param.default.as_ref() == Some(r)),
-            None => ("—".to_string(), true),
+        // **Being typed into** (#466): what has been typed so far, and a cursor, with no unit.
+        let typing = ui
+            .typing
+            .as_ref()
+            .filter(|(k, _)| at == selected && *k == knob)
+            .map(|(_, text)| format!("{text}_"));
+        let (value, at_default) = match (&typing, &now) {
+            (Some(text), _) => (text.clone(), false),
+            (None, Some(r)) => (written_reading(r), param.default.as_ref() == Some(r)),
+            (None, None) => ("—".to_string(), true),
         };
         let unit = match (&param.kind, &now) {
+            _ if typing.is_some() => "",
             (crate::cmd::param::Kind::Number(range), Some(Reading::Number(_))) => range.unit,
             _ => "",
         };

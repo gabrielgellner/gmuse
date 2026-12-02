@@ -322,7 +322,14 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
             let param = knob.param();
             let now = reading::now(ui, ctx, *knob);
             let at_default = now.is_some() && param.default == now;
+            // **Being typed into** (#466): what has been typed so far, and a cursor.
+            let typing = ui
+                .typing
+                .as_ref()
+                .filter(|(k, _)| here && k == knob)
+                .map(|(_, text)| format!("{text}_"));
             let (value, unit) = match (&now, &param.kind) {
+                _ if typing.is_some() => (typing.clone().unwrap_or_default(), ""),
                 (Some(r @ Reading::Number(n)), Kind::Number(range)) => match knob.shown(r) {
                     Some(said) => (said, ""),
                     None => (written_reading(&Reading::Number(*n)), range.unit),

@@ -905,6 +905,9 @@ pub struct Ui {
     /// **What each deck holds, named** — #464: the recording and the line its strip draws,
     /// looked up once when the deck's track changes rather than every frame.
     pub deck_names: [Option<(crate::audio::deck::Recording, String)>; 2],
+    /// **A value being typed into a field, in place** — #466, vimtracker's Insert on a
+    /// field: the knob, and what has been typed so far.
+    pub typing: Option<(crate::cmd::param::Knob, String)>,
     /// **Listening or mixing, as last heard** — #453: which strips the mixer draws and its
     /// cursor walks. Kept here because the cursor is moved where there is no player to ask.
     pub live: crate::audio::Mode,
@@ -1041,6 +1044,7 @@ impl Ui {
             meter_board: meter::Meterboard::default(),
             live: crate::audio::Mode::Listen,
             deck_names: [None, None],
+            typing: None,
             meter_at: None,
             graphics: false,
             pictures: std::cell::RefCell::default(),
@@ -3199,6 +3203,12 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
         handle_prompt_key(key, ui, ctx);
         return;
     }
+    // **A value being typed owns the keyboard too** (#466), as the prompt does: digits go
+    // into the field, and nothing falls through to a binding until it is ended.
+    if ui.typing.is_some() {
+        typing_key(key, ui, ctx);
+        return;
+    }
 
     // Opening a prompt is a UI mode, not a command: there is nothing for it to
     // do until a line has been typed.
@@ -3352,6 +3362,19 @@ fn field_here(ui: &mut Ui) -> Option<crate::cmd::param::Knob> {
 }
 
 /// **The line, opened on a knob's value** — `enter` on a field, and `:set` on a number.
+/// **Type a value into the field under the cursor, in place** — #466, vimtracker's Insert
+/// on a field, and what `i` and `enter` do there. A number is typed where it is drawn; a
+/// switch or a list has nothing to type, so it is picked.
+fn type_in_place(ui: &mut Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) {
+    if !matches!(knob.param().kind, crate::cmd::param::Kind::Number(_)) {
+        open_picker(ui, ctx, crate::ui::picker::Source::Values(knob));
+        return;
+    }
+    ui.typing = Some((knob, String::new()));
+}
+
+/// **Open the `:` line on a setting**, with what it is now — #422, for `:set key` with no
+/// value, where there is no field on screen to type into.
 fn type_value(ui: &mut Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) {
     let now = reading::now(ui, ctx, knob)
         .map(|r| crate::cmd::param::written_reading(&r))
@@ -3368,9 +3391,44 @@ fn type_value(ui: &mut Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) {
     });
 }
 
+/// **A key while typing into a field** — #466. Digits, a sign and a point are the value;
+/// Backspace takes the last back; Enter runs the field's own command for what was typed,
+/// as the `:` line would; Escape leaves the value as it was. Anything else is ignored, so a
+/// stray letter cannot become a binding half-way through a number.
+fn typing_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
+    let Some((knob, text)) = ui.typing.as_mut() else {
+        return;
+    };
+    let knob = *knob;
+    match key.code {
+        KeyCode::Esc => ui.typing = None,
+        KeyCode::Backspace => {
+            text.pop();
+        }
+        KeyCode::Char(c) if c.is_ascii_digit() || matches!(c, '.' | '-' | '+') => {
+            if text.len() < 12 {
+                text.push(c);
+            }
+        }
+        KeyCode::Enter => {
+            let typed = std::mem::take(text);
+            ui.typing = None;
+            if typed.is_empty() {
+                return;
+            }
+            match knob.typed(&typed) {
+                Ok(cmd) => execute(ui, ctx, cmd),
+                Err(e) => ui.notify(format!("{}: {e}", knob.param().name)),
+            }
+        }
+        _ => {}
+    }
+}
+
 fn open_picker(ui: &mut Ui, ctx: &Context<'_>, source: crate::ui::picker::Source) {
     // **A number has no list to pick from, so it is typed** — #422. The line opens with
-    // the setting and what it is now, as vim's `:set scrolloff=` completes to the value.
+    // the setting and what it is now, as vim's `:set scrolloff=` completes to the value. (On
+    // a field under the cursor `K` types in place instead, #466: see `Command::Choose`.)
     if let crate::ui::picker::Source::Values(knob) = source
         && knob.choices().is_empty()
     {
@@ -4570,14 +4628,15 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 }
             }
         }
+        // `K` on a number has nothing to pick, so it types, in place (#466).
         Command::Choose => {
             if let Some(knob) = field_here(ui) {
-                open_picker(ui, ctx, crate::ui::picker::Source::Values(knob));
+                type_in_place(ui, ctx, knob);
             }
         }
         Command::TypeValue => {
             if let Some(knob) = field_here(ui) {
-                type_value(ui, ctx, knob);
+                type_in_place(ui, ctx, knob);
             }
         }
         Command::Quit => ui.quit = true,
@@ -14960,12 +15019,32 @@ mod tests {
                 crate::cmd::param::Knob::Setting(SettingKey::ReplayGain)
             ))
         );
+        // `enter` on a list has nothing to type, so it picks too (#466).
         press(&mut ui, &ctx, "escape enter");
-        assert_eq!(
-            ui.prompt.as_ref().map(|p| p.buffer.as_str()),
-            Some("set replaygain=auto")
-        );
+        assert!(ui.picker.is_some(), "enter on a list did not pick");
+        assert!(ui.prompt.is_none(), "enter on a list opened the line");
         press(&mut ui, &ctx, "escape");
+
+        // **`i` types a number in place** (#466): digits into the field, shown there with a
+        // cursor, `enter` sets it as `:set` would, and `escape` leaves it as it was.
+        onto_setting(&mut ui, &ctx, SettingKey::WhichKeyDelay);
+        press(&mut ui, &ctx, "i 4");
+        let out = render(&ui, &ctx, 120, 30);
+        assert!(
+            out.contains("4_"),
+            "what is typed is not in the field:\n{out}"
+        );
+        assert!(ui.prompt.is_none(), "`i` opened the line");
+        press(&mut ui, &ctx, "x 5 0 enter");
+        assert_eq!(
+            delay(&ui),
+            450,
+            "`i 4 5 0 enter` is 450 — and `x` is not a binding here"
+        );
+        press(&mut ui, &ctx, "i 7 escape");
+        assert_eq!(delay(&ui), 450, "escape kept what was typed");
+        press(&mut ui, &ctx, "i 1 2 backspace 5 enter");
+        assert_eq!(delay(&ui), 15, "backspace did not take the 2 back");
 
         // What this view cannot read has nothing to step from, and says so.
         onto_setting(&mut ui, &ctx, SettingKey::ResampleQuality);
@@ -15576,6 +15655,14 @@ mod tests {
             asked[before..],
             ["deck b Fader(Absolute(0.31))".to_string()],
             "`=` on deck b's fader at 30% is not 31%"
+        );
+        // **`i` types into it** (#466): `75` and enter is three quarters, the deck's own verb.
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "i 7 5 enter");
+        assert_eq!(
+            noted.asked()[before..],
+            ["deck b Fader(Absolute(0.75))".to_string()],
+            "`i 75 enter` on deck b's fader"
         );
         // **`dd` takes it to nothing** (#460): a fader, to silence — not `x`'s unity.
         let before = noted.asked().len();
