@@ -1,0 +1,19 @@
+# **Key lock: a deck's speed moved without its pitch** — #482.
+#
+# Signalsmith Stretch (MIT, C++ headers in `cpp/`, with their licences), built with `cc` through
+# a small C interface, and the live stretcher over it, taken from vimtracker's `vt-stretch`. The
+# second C dependency after libopus, and the one crate with `unsafe` for a foreign call: both are
+# the Decision Log entry of 2026-12-02. Optional in `gmuse-engine` (`keylock`), as Opus is, so
+# `--no-default-features` still builds without a C or C++ compiler.
+[package]
+name = "gmuse-stretch"
+version = "0.3.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Signalsmith Stretch, live, for gmuse's key lock"
+links = "gmuse_signalsmith_stretch"
+
+[dependencies]
+
+[build-dependencies]
+cc = "1.4.4"
