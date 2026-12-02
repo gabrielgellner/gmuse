@@ -6957,6 +6957,16 @@ Read these for the audio plumbing. None of them implement cmus's library model �
     is the nearest guess, and a theme that gives exact colours is exact.
   - **Without the protocol it is text**, eighth-blocks rising from the bottom, and every test terminal is that. The
     question is asked before the screen is taken, like the keyboard's, and `GMUSE_GRAPHICS=0` skips it.
+- **2026-12-01** **Listen mode and DJ mode, with a handover (#453).** Revises 2026-11-30's "the player keeps playing
+  when a deck loads". The player as a third mixer channel beside two decks was a precedent-free idea, and in use it was
+  a strip with no job: DJ software has no player because a deck does everything a player does in a mix, and the mixer
+  showed three strips whether one was listening or mixing. The author chose two modes — listen is the player alone, DJ
+  is two decks — joined by a **handover**: entering DJ mode moves what is playing onto deck a at its position without a
+  gap, and leaving hands the playing deck back to the player and the queue (`decks.md` §1, revised). The mode is engine
+  state, so every client agrees on what play addresses. The engine keeps all three channels inside; the change is in
+  what is live and what is shown. The auto-DJ use the old entry named — the queue playing while a deck is beatmatched in
+  — is given up; loading the queue's next track onto a deck is the DJ-software way to have it.
+
 - **2026-12-01** **A beat grid is a fact, not an artifact (#442).** `decks.md` §4 and the engine's §11.4 said beat grids
   are analysis artifacts in a cache keyed by the audio hash. Asked before building, the author chose a fact:
   `Fact::EncodingGridMeasured { encoding, grid }`, kept as `EncodingMeasured` is. CLAUDE.md's rule decided it — **the

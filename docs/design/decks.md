@@ -23,6 +23,33 @@ source, and the difference is the whole of what a deck is:
 player's stream enters the same summing stage as a deck, with the same fader. So "DJ mode" is not a second engine you
 switch to: it is the mixer showing two more channels. Nothing pauses the player implicitly when a deck loads.
 
+### Revised 2026-12-01: two modes, and a handover (#453)
+
+The paragraph above made the player a third channel that plays beside the decks, and it read well on paper. In use it
+did not: DJ software has no player, so a third strip with no grid, no sync and no beatjump had no job a deck did not do
+better, and the mixer showed three strips whether you were listening or mixing. Decided with the author: **two modes**.
+
+- **Listen mode** is the player and nothing else: the queue, gapless, streamed, the media keys. No decks on screen, and
+  the mixer is the player's strip.
+- **DJ mode** is two decks and a two-deck mixer. The player is silent and not shown; the queue stands still.
+- **The mode is the engine's**, said on `params` with the mixing, so every view, `gmuse ctl` and the media keys agree on
+  what play addresses. `:dj` and `:listen` switch it; loading a deck from listen mode switches too, since that is the
+  gesture that means "I am mixing now".
+
+**The handover is what makes the modes one program.** Entering DJ mode while the player plays loads what it is playing
+onto deck a and, when the buffer lands, starts the deck **at the player's position, in the render step that stops the
+player** — the position is already there (`Shared::track_frames`), in track time, at whatever speed. The two paths are
+the same audio a resampler's delay apart, so the switch is a short equal-power crossfade (~10 ms) rather than a splice;
+the speed carries over as the deck's rate. Until the buffer lands the player keeps playing, so a long FLAC costs a
+second of waiting, not a gap.
+
+**Leaving DJ mode hands back.** The deck that is playing with its fader up becomes the player's track at its position
+and rate, and the queue continues after it. The player has to decode and seek first, so this one waits for the player to
+be ready and then crossfades the same way; nothing stops until something else is sounding.
+
+The engine keeps three channels inside: the mixer, routing and recorder are unchanged, and a mode decides which channels
+are live. What this revises is what the player _is_ to someone using it.
+
 **Ordinary playback never becomes full decode.** §11.2 is explicit and this keeps it: one song at a time, streamed, is
 what the program is for. A deck is a second way to get frames to the mixer, chosen per channel.
 
