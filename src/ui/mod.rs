@@ -8238,6 +8238,10 @@ pub fn draw(frame: &mut Frame, ui: &Ui, ctx: &Context<'_>) {
     }
 
     frame.render_widget(statusline::tabs(&ui.theme, ui.view()), tabs);
+    // **The CPU figure in the corner** (#486), over the tab row's right end.
+    if let Some(load) = ctx.player.and_then(|p| p.cpu_load()) {
+        frame.render_widget(Paragraph::new(statusline::system(&ui.theme, load)), tabs);
+    }
     frame.render_widget(statusline::status(ui, ctx), status);
     match &ui.prompt {
         Some(prompt) => {
@@ -10301,6 +10305,56 @@ mod tests {
         }));
 
         store
+    }
+
+    /// **The CPU figure sits at the right of the tab row** — #486, vimtracker's corner: what
+    /// the engine says, at the row's right edge, with the tabs still drawn to its left; the
+    /// late callbacks and underruns only once there are any. And with nothing measured,
+    /// nothing — so the figure is the engine's and not drawn regardless.
+    #[test]
+    fn the_cpu_figure_sits_at_the_right_of_the_tab_row() {
+        let store = fixture();
+        let noted = Noted::default();
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let ui = ui_of(&store, false);
+        let top = |ctx: &Context<'_>| {
+            render(&ui, ctx, 100, 20)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string()
+        };
+        assert!(
+            !top(&ctx).contains("CPU"),
+            "a figure with nothing measured: {}",
+            top(&ctx)
+        );
+        *noted.6.lock().unwrap() = Some(crate::audio::Load {
+            cpu: 12.4,
+            late: 0,
+            underruns: 0,
+        });
+        let row = top(&ctx);
+        assert!(row.contains("1:library"), "the tabs were drawn over: {row}");
+        assert!(
+            row.trim_end().ends_with("CPU 12%"),
+            "not at the right edge: {row:?}"
+        );
+        assert!(!row.contains("late") && !row.contains("underruns"), "{row}");
+        *noted.6.lock().unwrap() = Some(crate::audio::Load {
+            cpu: 97.0,
+            late: 2,
+            underruns: 3,
+        });
+        let row = top(&ctx);
+        assert!(
+            row.trim_end().ends_with("CPU 97%  late 2  underruns 3"),
+            "the trouble is not said: {row:?}"
+        );
     }
 
     pub(super) fn render(ui: &Ui, ctx: &Context<'_>, w: u16, h: u16) -> String {
@@ -22990,6 +23044,8 @@ mod tests {
         std::sync::Mutex<Option<crate::audio::meter::Meters>>,
         /// What `deck_overview` answers for each deck — #426.
         std::sync::Mutex<[Option<crate::audio::deck::Overview>; 2]>,
+        /// What `cpu_load` answers, nothing when unset — #486.
+        std::sync::Mutex<Option<crate::audio::Load>>,
     );
 
     impl Noted {
@@ -23007,6 +23063,9 @@ mod tests {
         }
         fn meters(&self) -> Option<crate::audio::meter::Meters> {
             *self.4.lock().expect("noted")
+        }
+        fn cpu_load(&self) -> Option<crate::audio::Load> {
+            *self.6.lock().expect("noted")
         }
         fn want_meters(&self, on: bool) {
             self.note(if on { "meters on" } else { "meters off" });

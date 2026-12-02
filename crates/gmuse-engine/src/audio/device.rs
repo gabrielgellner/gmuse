@@ -274,7 +274,7 @@ const BUS_FRAMES: usize = 4096;
 
 pub struct Rt {
     consumer: rtrb::Consumer<f32>,
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
     /// **The device's channels**, which the bus is laid onto at the very end — #412.
     /// Everything before that, the ring included, is [`super::BUS_CHANNELS`] wide.
     device_channels: usize,
@@ -646,6 +646,8 @@ pub(super) fn build_stream(
     shared: Arc<Shared>,
 ) -> Result<cpal::Stream, AudioError> {
     let err_shared = Arc::clone(&shared);
+    let busy = Arc::clone(&shared);
+    let (channels, rate) = (usize::from(config.channels), config.sample_rate);
     let mut rt = Rt::new(
         consumer,
         shared,
@@ -667,12 +669,19 @@ pub(super) fn build_stream(
             // so it cannot overflow a `u64` in any run this will see; the
             // saturating cast is there so that a backend reporting nonsense
             // yields a clamped instant rather than a wrapped one.
+            // **What this callback costs** (#486), the CPU figure in the corner. A clock read
+            // is not a syscall here: `Instant::now` is `mach_absolute_time` on macOS, read
+            // from the commpage, and `clock_gettime(CLOCK_MONOTONIC)` through the vDSO on
+            // Linux — neither enters the kernel. vimtracker's callback reads it the same way.
+            let started = std::time::Instant::now();
             let stamp = info.timestamp();
             let clock = RenderClock {
                 callback_nanos: u64::try_from(stamp.callback.as_nanos()).unwrap_or(u64::MAX),
                 playback_nanos: u64::try_from(stamp.playback.as_nanos()).unwrap_or(u64::MAX),
             };
             process(&mut rt, out, clock);
+            let spent = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            busy.account(spent, out.len() / channels.max(1), rate);
         },
         move |err| {
             // **Never print from here.** The TUI owns the alternate screen, so

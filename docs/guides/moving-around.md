@@ -349,6 +349,13 @@ of the program's is its highest recent peak in dB. The program's meter is what a
 setting edit these too — `=` on the player's speed nudges it by 0.1%, `x` on a band puts it back to flat — and what a
 control is set to is what the engine says, so another view's change shows here as soon as it is made.
 
+## How hard the audio is working
+
+The right end of the tab row says `CPU 3%`: how much of its deadline the audio callback spends, twice a second. It is
+vimtracker's figure, and it is what a deck, its EQ and its key lock cost — the callback is where they run. Near 100% the
+device is fed late; if that happens, `late 2` and `underruns 1` appear beside it in the colour for something gone wrong,
+and stay, counted since the engine started.
+
 ## The settings
 
 View 5 lists every setting with its value and what it does. A value left at its default is dim, so what you changed
