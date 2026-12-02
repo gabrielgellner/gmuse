@@ -318,9 +318,10 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
             let now = reading::now(ui, ctx, *knob);
             let at_default = now.is_some() && param.default == now;
             let (value, unit) = match (&now, &param.kind) {
-                (Some(Reading::Number(n)), Kind::Number(range)) => {
-                    (written_reading(&Reading::Number(*n)), range.unit)
-                }
+                (Some(r @ Reading::Number(n)), Kind::Number(range)) => match knob.shown(r) {
+                    Some(said) => (said, ""),
+                    None => (written_reading(&Reading::Number(*n)), range.unit),
+                },
                 (Some(r), _) => (written_reading(r), ""),
                 (None, _) => ("—".into(), ""),
             };

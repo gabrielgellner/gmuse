@@ -58,18 +58,13 @@ pub(super) fn now(ui: &Ui, ctx: &Context<'_>, knob: Knob) -> Option<Reading> {
     }
 }
 
-/// **A band of a strip, in dB** — the player's or a deck's (#452). A killed band is as far
-/// down as the knob goes.
+/// **A band of a strip, as where its knob is** — the player's or a deck's (#458): −100 the
+/// kill, 0 flat, +100 the most boost. `Knob::shown` says it in dB.
 fn band_db(eq: &crate::audio::mixing::Eq, band: crate::audio::Band) -> Reading {
     let gain = match band {
         crate::audio::Band::Low => eq.low,
         crate::audio::Band::Mid => eq.mid,
         crate::audio::Band::High => eq.high,
     };
-    let db = if gain > 0.0 {
-        20.0 * f64::from(gain).log10()
-    } else {
-        -24.0
-    };
-    Reading::Number((db * 10.0).round() / 10.0)
+    Reading::Number(crate::cmd::param::taper::position(gain))
 }

@@ -140,11 +140,14 @@ grid, as sync does.
 
 A deck's strip in the mixer is a DJ mixer's channel, top to bottom:
 
-- **trim** — the gain before everything else, in dB. **A load sets it from the track's ReplayGain**, so a quiet master
-  and a loud one meet at the same level with both faders up; a track with no ReplayGain starts at 0 dB. Move it from
-  there by ear and by the meter. `:deck a trim -3.5`.
-- **high, mid, low** — the isolator, as the player's: each from a kill up to +6 dB. Killing the incoming track's bass is
-  the most-used move in a mix. `:deck b eq low kill`, `:deck b eq flat`.
+- **trim** — the gain before everything else, ±12 dB with 0 in the middle. **A load sets it from the track's
+  ReplayGain**, so a quiet master and a loud one meet at the same level with both faders up; a track with no ReplayGain
+  starts at 0 dB. Move it from there by ear and by the meter. `:deck a trim -3.5`.
+- **high, mid, low** — the isolator, as the player's, and turned like a DJ mixer's knob: **the middle is flat**, the
+  right half boosts up to +6 dB, and the left half cuts — gently at first, then quickly — to −26 dB and, fully left, the
+  kill. `=` and `-` turn it a twentieth of the way, `+` and `_` a quarter, the same either side; the field says what it
+  does in dB. Killing the incoming track's bass is the most-used move in a mix. `:deck b eq low kill`,
+  `:deck b eq low -6`, `:deck b eq flat`.
 - **filter** — one knob, low-pass below zero and high-pass above. `:deck a sweep -40`.
 - **fader** — **all the way up is 0 dB**: the channel at its trimmed level, never louder. Push it to the top to have the
   track at its level; trim is what changes the level. `=` and `-` move it five percent, or `:deck a fader 80`.

@@ -763,9 +763,10 @@ pub fn trim_for(levels: &gmuse_ids::encoding::Levels) -> f32 {
     db.min(headroom).clamp(TRIM_DB.0, TRIM_DB.1)
 }
 
-/// **How far a trim goes**, in dB: down far enough for a loud master's ReplayGain, up far
-/// enough for a quiet one, and no further — past +12 the meter is the problem, not the trim.
-pub const TRIM_DB: (f32, f32) = (-24.0, 12.0);
+/// **How far a trim goes**, in dB: ±12, centred on unity as a DJ mixer's trim is (#458).
+/// Far enough down for nearly every loud master's ReplayGain, and the rare one past it is
+/// left a dB or two hot, for the meter to show.
+pub const TRIM_DB: (f32, f32) = (-12.0, 12.0);
 
 /// What a deck's stretch sounded like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
