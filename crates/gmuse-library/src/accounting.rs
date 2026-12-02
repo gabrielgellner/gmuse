@@ -109,6 +109,48 @@ pub fn measure<R>(f: impl FnOnce() -> R) -> (R, usize, usize) {
     )
 }
 
+/// **Run a measuring test in a process of its own** — #479.
+///
+/// The counters are the whole process's, and `cargo test` runs tests on threads side by
+/// side: another test freeing a hundred megabytes inside the window reads as this one
+/// keeping nothing, and one allocating reads as this one's peak. Seen twice in a day as
+/// "a copy of 97,700 records is only 0 MB". So the test runs itself again, as the only
+/// test in a child of the same binary, and the body runs only there.
+///
+/// `test` is the test's path as `module_path!()` gives it plus its name; the crate's own
+/// name is taken off, since the harness names tests without it. **The child must say it
+/// ran one test**, or a name that matched nothing would pass here having measured nothing.
+pub fn alone(test: &str, body: impl FnOnce()) {
+    const ALONE: &str = "GMUSE_MEASURED_ALONE";
+    let name = test.split_once("::").map_or(test, |(_, rest)| rest);
+    match std::env::var(ALONE) {
+        Ok(alone) if alone == name => {
+            body();
+            return;
+        }
+        // **A child never starts another**: under any other name it would, and that one
+        // another, without end.
+        Ok(other) => panic!("measuring {name} in a process started for {other}"),
+        Err(_) => {}
+    }
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let out = std::process::Command::new(exe)
+        .args([name, "--exact", "--test-threads=1"])
+        .env(ALONE, name)
+        .output()
+        .expect("the test binary runs again");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let errs = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "{name}, alone in its own process, failed:\n{said}\n{errs}"
+    );
+    assert!(
+        said.contains("1 passed"),
+        "{name} did not run in its own process — the name matched no test:\n{said}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,40 +163,45 @@ mod tests {
     /// meaningless.
     #[test]
     fn a_known_allocation_is_accounted_for() {
-        let (_, kept, high) = measure(|| {
-            let v: Vec<u8> = vec![7; 1024 * 1024];
-            // Returned, so it is still live when `measure` reads the total.
-            v
-        });
-        // **A window, not an equality, because the counter is global** — it is a
-        // `GlobalAlloc`, so every other test thread in this binary is adding to and
-        // subtracting from the same two atomics while this one runs. `measure` reads `live()`
-        // before and after, and a neighbouring thread freeing in between makes the difference
-        // *smaller*: seen failing at 1,048,552, which is twenty-four bytes short of the
-        // megabyte and is a `Vec` somewhere else being dropped.
-        //
-        // The window is still three orders of magnitude tighter than "more than nothing",
-        // which is the claim that would be worthless — an allocator that counted only the
-        // `Vec`'s header would fail this, and so would one that counted nothing.
-        let slack = 64 * 1024;
-        assert!(
-            kept >= 1024 * 1024 - slack,
-            "a megabyte allocated and {kept} bytes counted"
-        );
-        assert!(high >= kept, "the peak cannot be below what was kept");
+        crate::accounting::alone(
+            concat!(module_path!(), "::a_known_allocation_is_accounted_for"),
+            || {
+                let (_, kept, high) = measure(|| {
+                    let v: Vec<u8> = vec![7; 1024 * 1024];
+                    // Returned, so it is still live when `measure` reads the total.
+                    v
+                });
+                // **A window, not an equality, because the counter is global** — it is a
+                // `GlobalAlloc`, so every other test thread in this binary is adding to and
+                // subtracting from the same two atomics while this one runs. `measure` reads `live()`
+                // before and after, and a neighbouring thread freeing in between makes the difference
+                // *smaller*: seen failing at 1,048,552, which is twenty-four bytes short of the
+                // megabyte and is a `Vec` somewhere else being dropped.
+                //
+                // The window is still three orders of magnitude tighter than "more than nothing",
+                // which is the claim that would be worthless — an allocator that counted only the
+                // `Vec`'s header would fail this, and so would one that counted nothing.
+                let slack = 64 * 1024;
+                assert!(
+                    kept >= 1024 * 1024 - slack,
+                    "a megabyte allocated and {kept} bytes counted"
+                );
+                assert!(high >= kept, "the peak cannot be below what was kept");
 
-        // **And it is released.** Without this the allocator could be counting `alloc`
-        // and ignoring `dealloc`, which would make every "live" figure a running total
-        // of everything the test binary had ever touched.
-        let (_, kept, _) = measure(|| {
-            let v: Vec<u8> = vec![7; 1024 * 1024];
-            v.len()
-        });
-        // The same noise, in the other direction: a neighbouring thread allocating between the
-        // two reads makes this larger. The megabyte is the signal either way.
-        assert!(
-            kept < 1024 * 1024 - slack,
-            "a megabyte was dropped and {kept} bytes stayed accounted for"
+                // **And it is released.** Without this the allocator could be counting `alloc`
+                // and ignoring `dealloc`, which would make every "live" figure a running total
+                // of everything the test binary had ever touched.
+                let (_, kept, _) = measure(|| {
+                    let v: Vec<u8> = vec![7; 1024 * 1024];
+                    v.len()
+                });
+                // The same noise, in the other direction: a neighbouring thread allocating between the
+                // two reads makes this larger. The megabyte is the signal either way.
+                assert!(
+                    kept < 1024 * 1024 - slack,
+                    "a megabyte was dropped and {kept} bytes stayed accounted for"
+                );
+            },
         );
     }
 
@@ -164,17 +211,25 @@ mod tests {
     /// one too, and a fold grows a great many vectors.
     #[test]
     fn growing_a_vector_does_not_double_count_it() {
-        let (_, kept, _) = measure(|| {
-            let mut v: Vec<u8> = Vec::new();
-            for _ in 0..20 {
-                v.extend(std::iter::repeat_n(0u8, 50_000));
-            }
-            v
-        });
-        let held = 20 * 50_000;
-        assert!(
-            kept < held * 2,
-            "{kept} bytes accounted for {held} bytes held — the growth was counted twice"
+        crate::accounting::alone(
+            concat!(
+                module_path!(),
+                "::growing_a_vector_does_not_double_count_it"
+            ),
+            || {
+                let (_, kept, _) = measure(|| {
+                    let mut v: Vec<u8> = Vec::new();
+                    for _ in 0..20 {
+                        v.extend(std::iter::repeat_n(0u8, 50_000));
+                    }
+                    v
+                });
+                let held = 20 * 50_000;
+                assert!(
+                    kept < held * 2,
+                    "{kept} bytes accounted for {held} bytes held — the growth was counted twice"
+                );
+            },
         );
     }
 }
