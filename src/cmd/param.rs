@@ -43,6 +43,9 @@ pub enum DeckKnob {
     Sync,
     /// Gain before everything else, in dB (#452).
     Trim,
+    /// **Where the playhead is** — #467: the waveform as a field, stepped by beats and typed
+    /// as a time.
+    Position,
     Eq(Band),
     Filter,
 }
@@ -276,6 +279,12 @@ impl Knob {
                             on(false),
                             "kept on the other deck's beat",
                         ),
+                        DeckKnob::Position => (
+                            "position",
+                            number(0.0, 100.0, 1.0, 4.0, "%"),
+                            None,
+                            "where it is: = - a beat, + _ a bar, a time typed; m and ' set and go to hot cues",
+                        ),
                     };
                     (
                         format!("deck {} {what}", deck.label()),
@@ -356,6 +365,7 @@ impl Knob {
                 DeckKnob::Trim => format!("deck {} trim {text}", deck.label()),
                 DeckKnob::Eq(band) => format!("deck {} eq {} {text}", deck.label(), band.label()),
                 DeckKnob::Filter => format!("deck {} sweep {text}", deck.label()),
+                DeckKnob::Position => format!("deck {} seek {text}", deck.label()),
             },
         };
         parse::command(&line)
@@ -388,6 +398,15 @@ impl Knob {
     /// jump and stops at its range. A tempo that is off starts from the middle of its range.
     pub fn step(self, now: &Reading, up: bool, large: bool, count: usize) -> Option<Command> {
         let count = count.max(1);
+        // **The playhead is jogged, not set** (#467): a beat a nudge and a bar a jump, from
+        // wherever it is now — which is the engine's to know, as it plays.
+        if let Knob::Deck(deck, DeckKnob::Position) = self {
+            let by = if large { 4.0 } else { 1.0 } * count as f64;
+            return Some(Command::Deck(
+                deck,
+                crate::cmd::DeckVerb::Jog(if up { by } else { -by }),
+            ));
+        }
         let to = match (self.param().kind, now) {
             (Kind::Switch, Reading::Switch(on)) => Reading::Switch(!on),
             (Kind::Listed(words), Reading::Choice(word)) => {

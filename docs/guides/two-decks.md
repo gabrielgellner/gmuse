@@ -135,6 +135,20 @@ pitch fader at half, as is or double. Some rules it keeps:
 Sync is also a field in each deck's strip in the mixer, and `:deck b sync`, `:deck b sync on` and `:deck b sync off` on
 the line.
 
+## Moving through a track, and hot cues
+
+A deck's first field in the mixer is its **position** — the waveform's own row. On it, the keys that turn a value move
+the playhead: `=` and `-` a beat on and back, `+` and `_` a bar, by its grid (a second and ten seconds on a track with
+no grid); `i` types a time to go to, `1:30`; `dd` goes back to the top. The ruler under the waveform lights while it is
+the field you are on.
+
+    m a      a hot cue called a, at the playhead, on the deck under the cursor
+    ' a      that deck back to its hot cue a
+
+**Hot cues are vim's marks**: `m` and a letter sets one, `'` and the letter goes there — a seek, so a synced deck lands
+back on the beat by itself. They show as their letters on the ruler, under where they are, and they belong to the track:
+loading another clears them. On the line, `:deck a mark a`, `:deck a recall a` and `:deck b jog -4`.
+
 ## Jumping by beats
 
     <leader>a z      deck a a bar back

@@ -131,6 +131,13 @@ pub enum DeckOp {
     Eq(Option<crate::audio::Band>, f32),
     /// **The deck's filter knob**, −1 low-pass to +1 high-pass — #452.
     Filter(f32),
+    /// **Move by a step of the track**: beats with a grid, seconds without — #467, the
+    /// waveform's jog. Forward when positive.
+    Jog(f64),
+    /// **A hot cue, as a vim mark** — #467: set the letter at the playhead.
+    Mark(char),
+    /// Go to the letter's mark — refused if this track has none.
+    Recall(char),
 }
 
 /// Where to put the fader.

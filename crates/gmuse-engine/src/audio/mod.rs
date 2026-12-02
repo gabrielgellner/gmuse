@@ -904,6 +904,10 @@ pub struct PlayerHandle {
     overviews: deck::Overviews,
     /// **Each deck's beat grid** — #442, kept the same way.
     grids: deck::Grids,
+    /// **Each deck's hot cues, as marks** — #467: a seconds-into-the-track for each letter,
+    /// kept against the load they were set on, so a new track's marks start empty without
+    /// anyone clearing them.
+    marks: std::sync::Mutex<[(u64, Marks); deck::DECKS]>,
 }
 
 /// **A load refused**, because the deck is playing and the load was not forced — #416,
@@ -911,6 +915,18 @@ pub struct PlayerHandle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("deck {} is playing; load it with force to replace what is playing", .0.label())]
 pub struct DeckPlaying(pub deck::DeckId);
+
+/// **A deck's hot cues**: seconds into its track, by letter, `a` to `z` — #467.
+pub type Marks = [Option<f32>; 26];
+
+/// Which of the 26 a letter is, or why it is none of them.
+fn mark_slot(letter: char) -> Result<usize, DeckRefused> {
+    if letter.is_ascii_lowercase() {
+        Ok(usize::from(letter as u8 - b'a'))
+    } else {
+        Err(DeckRefused::NotAMark(letter))
+    }
+}
 
 /// **Why a deck cannot do what it was asked** — a sync (#444) or a beatjump (#445). Said,
 /// never guessed around: a sync that silently did nothing would leave two decks drifting
@@ -923,6 +939,10 @@ pub enum DeckRefused {
     NoGrid(deck::DeckId),
     #[error("deck {}'s tempo is out of the pitch fader's reach of deck {}'s", .0.label(), .1.label())]
     OutOfReach(deck::DeckId, deck::DeckId),
+    #[error("deck {} has no mark {}", .0.label(), .1)]
+    NoMark(deck::DeckId, char),
+    #[error("{0:?} is not a mark: a to z")]
+    NotAMark(char),
 }
 
 impl PlayerHandle {
@@ -1007,6 +1027,7 @@ impl PlayerHandle {
             loader: Some(loader),
             overviews,
             grids,
+            marks: std::sync::Mutex::new([(0, Marks::default()); deck::DECKS]),
         })
     }
 
@@ -1090,6 +1111,7 @@ impl PlayerHandle {
             loader: Some(loader),
             overviews,
             grids,
+            marks: std::sync::Mutex::new([(0, Marks::default()); deck::DECKS]),
         })
     }
 
@@ -1182,6 +1204,21 @@ impl PlayerHandle {
                 .deck(deck)
                 .filter
                 .store(knob.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed),
+            // **A jog is beats with a grid, seconds without** (#467): the waveform's step,
+            // so a track nothing measured still moves.
+            DeckOp::Jog(by) => match self.deck_grid(deck) {
+                Some(_) => return self.deck_jump(deck, by),
+                None => {
+                    if let Some(at) = self.deck_position(deck) {
+                        self.deck_seek(
+                            deck,
+                            Duration::from_secs_f64((at.as_secs_f64() + by).max(0.0)),
+                        );
+                    }
+                }
+            },
+            DeckOp::Mark(letter) => return self.set_deck_mark(deck, letter),
+            DeckOp::Recall(letter) => return self.recall_deck_mark(deck, letter),
             DeckOp::Seek(SeekTo::Absolute(to)) => self.deck_seek(deck, to),
             DeckOp::Seek(SeekTo::Relative(by)) => {
                 if let Some(at) = self.deck_position(deck) {
@@ -1313,6 +1350,44 @@ impl PlayerHandle {
             });
         }
         self.set_mode(Mode::Dj);
+    }
+
+    /// **A deck's marks, for the track on it now** — #467: empty for a track that has had
+    /// none set, whatever the last one had.
+    pub fn deck_marks(&self, deck: deck::DeckId) -> Marks {
+        let on = self.deck(deck).loaded.load(Ordering::Acquire);
+        match self.marks.lock() {
+            Ok(held) if held[deck.index()].0 == on => held[deck.index()].1,
+            _ => Marks::default(),
+        }
+    }
+
+    /// **Set a hot cue at the playhead**, as vim's `m` sets a mark — #467.
+    pub fn set_deck_mark(&self, deck: deck::DeckId, letter: char) -> Result<(), DeckRefused> {
+        let slot = mark_slot(letter)?;
+        let at = self
+            .deck_position(deck)
+            .ok_or(DeckRefused::Empty(deck))?
+            .as_secs_f32();
+        let on = self.deck(deck).loaded.load(Ordering::Acquire);
+        if let Ok(mut held) = self.marks.lock() {
+            let (load, marks) = &mut held[deck.index()];
+            if *load != on {
+                *load = on;
+                *marks = Marks::default();
+            }
+            marks[slot] = Some(at);
+        }
+        Ok(())
+    }
+
+    /// **Go to a hot cue**, as vim's `'` goes to a mark — #467. A seek, under the deck's
+    /// declick; refused, and said, for a letter this track has no mark for.
+    pub fn recall_deck_mark(&self, deck: deck::DeckId, letter: char) -> Result<(), DeckRefused> {
+        let slot = mark_slot(letter)?;
+        let at = self.deck_marks(deck)[slot].ok_or(DeckRefused::NoMark(deck, letter))?;
+        self.deck_seek(deck, Duration::from_secs_f32(at));
+        Ok(())
     }
 
     /// **A deck's trim, in dB** — #452, within [`deck::TRIM_DB`].
@@ -1761,6 +1836,7 @@ impl PlayerHandle {
                 sync: self.deck_sync(d),
                 armed: self.deck_armed(d),
                 recording: self.deck_recording(d),
+                marks: self.deck_marks(d),
                 trim: self.deck_trim(d),
                 eq: mixing::Eq {
                     low: band(&self.deck(d).eq_low),
@@ -2152,6 +2228,110 @@ pub(crate) mod tests {
         assert!(
             player.deck_position(DeckId::B).unwrap() < at,
             "a load starts at the top"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Hot cues are marks, and a jog is a beat** — #467. A mark set at 2 s comes back to
+    /// 2 s after the deck has moved; a letter with none is refused and named; a new load
+    /// starts with no marks at all. A jog moves a beat (half a second at 120) with a grid
+    /// and a second without one — each measured from where the deck was.
+    #[test]
+    fn hot_cues_are_marks_and_a_jog_is_a_beat() {
+        use crate::instruction::DeckOp;
+        use deck::{DeckId, DeckNews, Grid, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-marks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 10);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let load = |grid: Option<Grid>| {
+            player
+                .load_deck(
+                    DeckId::A,
+                    track.clone(),
+                    Known {
+                        grid,
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "never loaded");
+                if let Ok(PlayerEvent::Deck {
+                    news: DeckNews::Loaded { .. },
+                    ..
+                }) = player.events().recv_timeout(Duration::from_millis(100))
+                {
+                    break;
+                }
+            }
+        };
+        let a = DeckId::A;
+        let at = |p: &PlayerHandle| p.deck_position(a).unwrap().as_secs_f64();
+        let settle = || std::thread::sleep(Duration::from_millis(60));
+        let grid = Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        };
+        load(Some(grid));
+        player
+            .deck_do(a, DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(2))))
+            .unwrap();
+        settle();
+        player.deck_do(a, DeckOp::Mark('a')).unwrap();
+        assert_eq!(
+            player.mixing().decks[0].marks[0],
+            Some(2.0),
+            "the mark is not said"
+        );
+        player
+            .deck_do(a, DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(5))))
+            .unwrap();
+        settle();
+        player.deck_do(a, DeckOp::Recall('a')).unwrap();
+        settle();
+        assert!(
+            (at(&player) - 2.0).abs() < 1e-3,
+            "recalled to {}",
+            at(&player)
+        );
+        assert_eq!(
+            player.deck_do(a, DeckOp::Recall('b')),
+            Err(DeckRefused::NoMark(a, 'b'))
+        );
+
+        // A jog: a beat with the grid — half a second at 120 — from where it was.
+        player.deck_do(a, DeckOp::Jog(1.0)).unwrap();
+        settle();
+        assert!(
+            (at(&player) - 2.5).abs() < 1e-3,
+            "a beat on is {}",
+            at(&player)
+        );
+
+        // **A new track has no marks**, and its jog is a second, having no grid.
+        load(None);
+        assert_eq!(
+            player.deck_marks(a),
+            Marks::default(),
+            "the last track's marks stayed"
+        );
+        assert_eq!(
+            player.deck_do(a, DeckOp::Recall('a')),
+            Err(DeckRefused::NoMark(a, 'a'))
+        );
+        player.deck_do(a, DeckOp::Jog(1.0)).unwrap();
+        settle();
+        assert!(
+            (at(&player) - 1.0).abs() < 1e-3,
+            "a jog with no grid is {}",
+            at(&player)
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
