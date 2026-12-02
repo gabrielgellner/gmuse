@@ -71,12 +71,22 @@ pub fn tick_in(grid: &Grid, from: f64, to: f64) -> Tick {
 }
 
 /// **The two rows of one deck's waveform** around its playhead, bottom-up in eighths.
+///
+/// **Its columns are fixed in the track, not to the playhead** (#475): column `k` is always
+/// the same stretch of track, and the playhead's column is the one it is in. Cut from the
+/// playhead instead, each column's edges slid across the fiftieths a little every frame and
+/// took a different loudest one, so every bar changed height as it went by. Cut this way the
+/// picture moves a whole column at a time and holds its shape. The ticks are still cut from
+/// the playhead, because two decks' ticks are compared with each other and must not be
+/// snapped to different columns; the waveform is at most a column from its own.
 fn wave_rows(detail: &[u8], at: f64, rate: f64, columns: usize, per_column: f64) -> [String; 2] {
     let centre = (columns / 2) as i64;
+    let width = per_column * rate;
+    let here = (at / width).floor() as i64;
     let mut rows = [String::new(), String::new()];
     for c in 0..columns as i64 {
-        let from = time_at(at, rate, c - centre, per_column);
-        let to = time_at(at, rate, c - centre + 1, per_column);
+        let k = here + c - centre;
+        let (from, to) = (k as f64 * width, (k + 1) as f64 * width);
         let peak = column_peak(detail, from, to);
         let eighths = (usize::from(peak) * 16 + 127) / 255;
         rows[0].push(EIGHTHS[eighths.saturating_sub(8).min(8)]);
@@ -199,6 +209,47 @@ mod tests {
         assert_eq!(column_peak(&detail, 0.04, 0.08), 40);
         assert_eq!(column_peak(&detail, -0.1, -0.01), 0, "before the start");
         assert_eq!(column_peak(&detail, 1.0, 1.1), 0, "past the end");
+    }
+
+    /// **The waveform holds its shape as it scrolls** (#475): a playhead a fraction of a
+    /// column on draws the same columns, or the same ones moved over by one — never the
+    /// same stretch of track at a different height. A detail of varied peaks, so the shapes
+    /// could differ; checked first that a whole column on is not the same picture, which
+    /// would make the comparison say nothing.
+    #[test]
+    fn the_waveform_holds_its_shape_as_it_scrolls() {
+        let detail: Vec<u8> = (0..2000u32)
+            .map(|i| ((i * 97 + i * i * 13) % 256) as u8)
+            .collect();
+        let (columns, per_column, rate) = (60, 0.05 * 1.03, 1.0);
+        let at = 10.0;
+        let base = wave_rows(&detail, at, rate, columns, per_column);
+        let moved = wave_rows(&detail, at + per_column, rate, columns, per_column);
+        assert_ne!(base, moved, "a column on must be a different picture");
+        let shifted =
+            |rows: &[String; 2]| rows.clone().map(|r| r.chars().skip(1).collect::<String>());
+        let trimmed = |rows: &[String; 2]| {
+            rows.clone()
+                .map(|r| r.chars().take(columns - 1).collect::<String>())
+        };
+        assert_eq!(
+            shifted(&base),
+            trimmed(&moved),
+            "a column on is the picture moved by one"
+        );
+        for step in 1..10 {
+            let now = wave_rows(
+                &detail,
+                at + per_column * f64::from(step) / 10.0,
+                rate,
+                columns,
+                per_column,
+            );
+            assert!(
+                now == base || shifted(&base) == trimmed(&now),
+                "{step}/10 of a column on, the picture changed shape"
+            );
+        }
     }
 
     /// **A tick is the beat that falls in the column**, a bar where the grid's bar opens: a
