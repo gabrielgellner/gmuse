@@ -13,6 +13,7 @@ members = [
   "crates/gmuse-client",
   "crates/gmuse-engine",
   "crates/gmuse-mediakeys",
+  "crates/gmuse-stretch",
 ]
 
 [package]
@@ -79,14 +80,17 @@ walkdir = "2.5.0"
 gmuse-library = { path = "crates/gmuse-library", features = ["testing"] }
 
 [features]
-default = ["opus"]
+default = ["opus", "keylock"]
 # Opus support. Compiles and statically links libopus; needs `cmake` at build
-# time. The only C dependency in the project.
+# time. A C dependency, beside key lock's C++ (#482).
 # **Turned on in `gmuse-engine`, which is where the decoder lives** — #213. The
 # adapter is no longer a direct dependency of this package: `--no-default-features`
 # has to reach the crate that registers it, or it drops the flag and keeps the C
 # dependency.
 opus = ["gmuse-engine/opus"]
+# **Key lock** — #482: Signalsmith Stretch, a C++ header library built with `cc`, so it needs a
+# C++ compiler. Off, a deck's key lock switch is refused and its speed moves its pitch.
+keylock = ["gmuse-engine/keylock"]
 # **Where the memory goes, from inside the process** — #255.
 #
 # Installs an accounting `GlobalAlloc` and has the engine say what it is holding.

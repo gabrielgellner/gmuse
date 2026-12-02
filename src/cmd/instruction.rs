@@ -103,6 +103,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                     DeckVerb::Fader(VolSpec::Relative(d)) => DeckOp::Fader(Fader::By(*d)),
                     DeckVerb::Pfl(to) => DeckOp::Pfl(switch(*to)),
                     DeckVerb::Sync(to) => DeckOp::Sync(switch(*to)),
+                    DeckVerb::KeyLock(to) => DeckOp::KeyLock(switch(*to)),
                     DeckVerb::Jump(beats) => DeckOp::Jump(*beats),
                     DeckVerb::Trim(db) => DeckOp::Trim(*db),
                     DeckVerb::Eq(band, level) => DeckOp::Eq(*band, level.gain()),
@@ -311,6 +312,14 @@ mod tests {
             (DeckId::A, DeckOp::Pfl(Switch::Off))
         );
         assert_eq!(deck("deck b sync"), (DeckId::B, DeckOp::Sync(Switch::Flip)));
+        assert_eq!(
+            deck("deck b keylock"),
+            (DeckId::B, DeckOp::KeyLock(Switch::Flip))
+        );
+        assert_eq!(
+            deck("deck a keylock off"),
+            (DeckId::A, DeckOp::KeyLock(Switch::Off))
+        );
         assert_eq!(deck("deck b jump -8"), (DeckId::B, DeckOp::Jump(-8.0)));
         assert_eq!(deck("deck a trim -3"), (DeckId::A, DeckOp::Trim(-3.0)));
         // The strip's arguments as the player's verbs resolve them, asked of those verbs.

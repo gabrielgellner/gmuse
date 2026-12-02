@@ -6976,3 +6976,30 @@ Read these for the audio plumbing. None of them implement cmus's library model �
     the first beat; and which of four beats opens a bar.
   - `gmuse-tools beats` already fitted the first beat and found the downbeats, and threw both away; it proposes the grid
     now beside the tempo. `FORMAT_VERSION` 10 → 11, since the catalogue changed shape.
+
+- **2026-12-02** **Key lock, by Signalsmith Stretch: a C++ dependency in the audio path, and a third `unsafe` (#482).**
+  `decks.md` §3 put varispeed first and named key lock "a separate and harder problem with a dependency decision
+  attached". The decision: **Signalsmith Stretch 1.4.0 and Signalsmith Linear 0.6.4** (MIT, header-only C++), built with
+  `cc` through a small C interface, taken with its live wrapper from vimtracker's `vt-stretch`, where it was chosen
+  after blind listening rounds against Rubber Band and Ableton's Complex Pro.
+  - **Why it is wanted.** Without it a deck pushed 6% to the other's tempo is heard a semitone up — seven steps round
+    the Camelot wheel — so "in key" stops meaning anything once two decks are synced. The harmonic picker the author
+    asked for next needs keys that stay where they are written.
+  - **The audio path is no longer pure Rust**, which §1 and CLAUDE.md said with libopus as the one exception. Like Opus
+    it is an optional feature, `keylock`, on by default; `--no-default-features` builds without a C or C++ compiler, and
+    a deck's key lock is then refused rather than ignored.
+  - **The third `unsafe`.** Every foreign call is in `crates/gmuse-stretch`, on a stretcher the value made and alone
+    owns, and nowhere else. The author agreed to it on the condition that it stays that limited; the dependency test
+    keeps the crate a leaf that knows no gmuse word.
+  - **The real-time rule.** The stretcher allocates everything when made, beside the stream, and the library's `process`
+    and `outputSeek` allocate nothing and take no lock — vimtracker's reading of the library, which the allocator guard
+    cannot check because C++'s `new` does not go through Rust's allocator. That is a claim nothing here checks, recorded
+    as one.
+  - **What is heard stays where the playhead is.** The stretcher has a window and more of delay, about 150 ms at the
+    `Normal` windows (120 ms, 30 ms apart). The deck feeds it that far ahead of its playhead, worked out again each
+    buffer at that buffer's speed, so sync, the beat ticks and an armed start read what the room hears; a click comes
+    out within half a millisecond of where the playhead says, and 74 ms late with half the delay fed (the test's
+    sabotage).
+  - **Measured in the running player** (`examples/what_speed_costs … 1.04 60 decks-lock`, 48 kHz, load average near 9):
+    both decks playing at +4% cost 0.60 s of CPU a minute plain and 1.85 s key-locked, about 1% of a core a deck, no
+    underruns. Over the ~1% target, as the deck strips are; ordinary listening never runs it.

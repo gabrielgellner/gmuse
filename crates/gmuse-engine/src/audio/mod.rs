@@ -948,6 +948,8 @@ pub enum DeckRefused {
     NoMark(deck::DeckId, char),
     #[error("{0:?} is not a mark: a to z")]
     NotAMark(char),
+    #[error("this gmuse was built without key lock (the `keylock` feature)")]
+    NoKeyLock,
 }
 
 impl PlayerHandle {
@@ -1231,6 +1233,11 @@ impl PlayerHandle {
             DeckOp::Pfl(Switch::On) => self.set_deck_pfl(deck, true),
             DeckOp::Pfl(Switch::Off) => self.set_deck_pfl(deck, false),
             DeckOp::Pfl(Switch::Flip) => self.set_deck_pfl(deck, !self.deck_pfl(deck)),
+            DeckOp::KeyLock(Switch::On) => return self.set_deck_keylock(deck, true),
+            DeckOp::KeyLock(Switch::Off) => return self.set_deck_keylock(deck, false),
+            DeckOp::KeyLock(Switch::Flip) => {
+                return self.set_deck_keylock(deck, !self.deck_keylock(deck));
+            }
             DeckOp::Sync(Switch::On) => return self.set_deck_sync(deck, true),
             DeckOp::Sync(Switch::Off) => return self.set_deck_sync(deck, false),
             DeckOp::Sync(Switch::Flip) => return self.set_deck_sync(deck, !self.deck_sync(deck)),
@@ -1265,6 +1272,21 @@ impl PlayerHandle {
         d.synced_rate.store(to.rate.to_bits(), Ordering::Relaxed);
         d.sync.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// **Key lock on a deck, or off** — #482: its speed then moves without its pitch. The
+    /// deck's, not its track's, so it stays across loads. Refused in a build without it.
+    pub fn set_deck_keylock(&self, deck: deck::DeckId, on: bool) -> Result<(), DeckRefused> {
+        if on && !deck::KEY_LOCK {
+            return Err(DeckRefused::NoKeyLock);
+        }
+        self.deck(deck).keylock.store(on, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Whether a deck's key is locked.
+    pub fn deck_keylock(&self, deck: deck::DeckId) -> bool {
+        self.deck(deck).keylock.load(Ordering::Relaxed)
     }
 
     /// Whether a deck is kept on the other's beat.
@@ -1875,6 +1897,7 @@ impl PlayerHandle {
                 pfl: self.deck_pfl(d),
                 grid: self.deck_grid(d),
                 sync: self.deck_sync(d),
+                keylock: self.deck_keylock(d),
                 armed: self.deck_armed(d),
                 recording: self.deck_recording(d),
                 marks: self.deck_marks(d),
@@ -2058,6 +2081,31 @@ fn jog_to(grid: &deck::Grid, at: f64, by: f64) -> f64 {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// **Key lock is a deck's, said, and stays across a load** — #482; and a build without
+    /// it refuses it rather than saying it is on. Asked of the handle, read back from what
+    /// the engine says of its decks.
+    #[test]
+    fn key_lock_is_a_decks_and_says_so() {
+        use crate::instruction::{DeckOp, Switch};
+        use deck::DeckId;
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let a = DeckId::A;
+        let asked = player.deck_do(a, DeckOp::KeyLock(Switch::Flip));
+        if deck::KEY_LOCK {
+            assert_eq!(asked, Ok(()));
+            assert!(player.mixing().decks[0].keylock, "key lock is not said");
+            assert!(
+                !player.mixing().decks[1].keylock,
+                "the other deck's key is locked too"
+            );
+            player.deck_do(a, DeckOp::KeyLock(Switch::Off)).unwrap();
+            assert!(!player.mixing().decks[0].keylock, "off is not off");
+        } else {
+            assert_eq!(asked, Err(DeckRefused::NoKeyLock));
+            assert!(!player.mixing().decks[0].keylock);
+        }
+    }
+
     /// **A jog lands on the grid** — #477: by a beat, onto beats; by a bar, onto the bar's
     /// downbeat. A 120 grid whose first beat is at 0.1 s and whose bars open on beat 1, so
     /// beat n is at 0.1 + n/2 s and the downbeats are beats 1, 5, 9 — worked by hand here.

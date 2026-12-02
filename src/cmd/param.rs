@@ -41,6 +41,8 @@ pub enum DeckKnob {
     Pfl,
     /// Kept on the other deck's beat (#444).
     Sync,
+    /// Its speed moved without its pitch (#482).
+    KeyLock,
     /// Gain before everything else, in dB (#452).
     Trim,
     /// **Where the playhead is** — #467: the waveform as a field, stepped by beats and typed
@@ -125,6 +127,7 @@ impl Knob {
                     DeckKnob::Fader,
                     DeckKnob::Pfl,
                     DeckKnob::Sync,
+                    DeckKnob::KeyLock,
                 ]
                 .map(|k| Knob::Deck(deck, k)),
             );
@@ -279,6 +282,12 @@ impl Knob {
                             on(false),
                             "kept on the other deck's beat",
                         ),
+                        DeckKnob::KeyLock => (
+                            "keylock",
+                            Kind::Switch,
+                            on(false),
+                            "its speed moves without its pitch",
+                        ),
                         DeckKnob::Position => (
                             "position",
                             number(0.0, 100.0, 1.0, 4.0, "%"),
@@ -362,6 +371,7 @@ impl Knob {
                 }
                 DeckKnob::Pfl => format!("deck {} pfl {text}", deck.label()),
                 DeckKnob::Sync => format!("deck {} sync {text}", deck.label()),
+                DeckKnob::KeyLock => format!("deck {} keylock {text}", deck.label()),
                 DeckKnob::Trim => format!("deck {} trim {text}", deck.label()),
                 DeckKnob::Eq(band) => format!("deck {} eq {} {text}", deck.label(), band.label()),
                 DeckKnob::Filter => format!("deck {} sweep {text}", deck.label()),

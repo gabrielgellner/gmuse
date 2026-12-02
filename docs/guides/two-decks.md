@@ -114,6 +114,19 @@ a deck's **speed**:
 Speed is vinyl's, up to sixteen percent either way: pitch goes with it, as a turntable's does, and it changes smoothly
 from where it is rather than jumping. `:deck b speed +1.5` sets it outright.
 
+## Key lock
+
+A deck's speed moves its pitch, as a record's does: +6% is a semitone higher, which is far enough to put two tracks in
+compatible keys out of key with each other. **Key lock** keeps the pitch where it is while the speed moves:
+
+    :deck a keylock          on, or off again
+    :deck b keylock on
+
+It is the `key lock` field on each deck's strip in the mixer too. It belongs to the deck, not the track, so it stays as
+set when the next track loads. A key-locked deck costs about one percent of a core while it plays; off, it costs
+nothing. Very large speed changes are where a stretcher shows itself — the pitch fader's ±16% is well inside what it
+does cleanly.
+
 ## Keeping in time
 
     <leader>a s      deck a on deck b's beat, or free

@@ -29,6 +29,8 @@ serde_json = "1.0.151"
 symphonia = { version = "0.6.1", features = ["aac", "alac", "mp3", "isomp4"] }
 # Opus via bundled libopus (statically linked). DESIGN §13.
 symphonia-adapter-libopus = { version = "0.3.0", optional = true }
+# Key lock: Signalsmith Stretch, live (#482). Optional, as Opus is.
+gmuse-stretch = { path = "../gmuse-stretch", optional = true }
 thiserror = "2.0.20"
 uuid = { version = "1.26.0", features = ["v4", "v5", "serde"] }
 
@@ -37,3 +39,4 @@ uuid = { version = "1.26.0", features = ["v4", "v5", "serde"] }
 [features]
 default = []
 opus = ["dep:symphonia-adapter-libopus"]
+keylock = ["dep:gmuse-stretch"]

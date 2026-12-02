@@ -5,7 +5,7 @@ Guidance for Claude Code when working in this repository.
 ## What this is
 
 `gmuse` (Gabriel's MUSical Experience) is a terminal music player and library manager in Rust with a pure-Rust audio
-path — except for a bundled, statically linked libopus.
+path — except for a bundled, statically linked libopus, and Signalsmith Stretch for a deck's key lock (#482).
 
 **cmus is the origin and no longer the authority.** The interaction model started there and the reference is still
 useful, but the design has outgrown it in three directions that matter when deciding something: the library is an
@@ -300,11 +300,13 @@ From §12 of the design doc, and these are load-bearing:
 - Prefer explicit typed layers over abstraction. A trait with one implementor is a struct.
 - Parse at the boundary — strings become typed values at the edge, and nothing downstream handles a raw string.
 - **No async.** Threads and channels. No `tokio`, no `async-std`.
-- **No `unsafe`, with two exceptions that are not the one this rule used to name.** It said "outside `src/audio/`, and
+- **No `unsafe`, with three exceptions that are not the one this rule used to name.** It said "outside `src/audio/`, and
   there only where cpal requires it", and #213 found that doubly wrong: there is **no** `unsafe` in the audio path at
   all — cpal's callback API never needed any — and there are two elsewhere, both forced by a signature rather than
   chosen. `rt_guard.rs` must write `unsafe impl GlobalAlloc` because the trait is unsafe, and `engine/socket.rs`'s tests
-  must wrap `std::env::set_var`, which edition 2024 made unsafe. Adding a third needs a Decision Log entry.
+  must wrap `std::env::set_var`, which edition 2024 made unsafe. The third is chosen: `crates/gmuse-stretch` calls
+  Signalsmith Stretch's C++ for key lock (Decision Log, 2026-12-02), and every foreign call stays in that one crate.
+  Adding a fourth needs a Decision Log entry.
 - `thiserror` enums per module. `anyhow` only in `main`.
 - **Do not add a dependency without recording it in the Decision Log** with a one-line rationale.
 
@@ -419,5 +421,6 @@ The same rule applies to the `:` line — a line becomes a typed `Command` befor
 
 ## Building
 
-Needs `cmake` for the bundled libopus. `cargo build --release --no-default-features` drops Opus and the C dependency.
-Always build and test in **release** mode — debug builds are too slow to play audio without dropouts.
+Needs `cmake` for the bundled libopus and a C++17 compiler for key lock's Signalsmith Stretch.
+`cargo build --release --no-default-features` drops both, and with them Opus and key lock. Always build and test in
+**release** mode — debug builds are too slow to play audio without dropouts.

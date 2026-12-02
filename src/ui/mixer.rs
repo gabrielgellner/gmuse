@@ -73,6 +73,7 @@ impl Strip {
                 Knob::Deck(d, DeckKnob::Speed),
                 Knob::Deck(d, DeckKnob::Pfl),
                 Knob::Deck(d, DeckKnob::Sync),
+                Knob::Deck(d, DeckKnob::KeyLock),
             ],
         }
     }
@@ -128,6 +129,7 @@ fn label(knob: Knob) -> &'static str {
         Knob::Deck(_, DeckKnob::Position) => "position",
         Knob::Pfl | Knob::Deck(_, DeckKnob::Pfl) => "pfl",
         Knob::Deck(_, DeckKnob::Sync) => "sync",
+        Knob::Deck(_, DeckKnob::KeyLock) => "key lock",
         Knob::Setting(crate::cmd::SettingKey::Routing) => "routing",
         Knob::Setting(crate::cmd::SettingKey::CueMix) => "cue mix",
         Knob::Setting(_) => "setting",

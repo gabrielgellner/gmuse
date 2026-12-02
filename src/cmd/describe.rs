@@ -121,6 +121,9 @@ pub fn describe(cmd: &Command) -> String {
                 DeckVerb::Cue => format!("deck {d} back to its cue, or set it"),
                 DeckVerb::Pfl(None) => format!("deck {d} in the headphones, or out"),
                 DeckVerb::Sync(None) => format!("deck {d} on the other's beat, or free"),
+                DeckVerb::KeyLock(None) => {
+                    format!("deck {d}'s key held as its speed moves, or not")
+                }
                 DeckVerb::Jump(beats) if *beats < 0.0 => format!("deck {d} back {} beats", -beats),
                 DeckVerb::Jump(beats) => format!("deck {d} on {beats} beats"),
                 _ => format!("deck {}", args()),

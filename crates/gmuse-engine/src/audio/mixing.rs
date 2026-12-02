@@ -84,6 +84,9 @@ pub struct Deck {
     /// **Kept on the other deck's beat** — #444; `rate` is then the speed sync has it at.
     #[serde(default)]
     pub sync: bool,
+    /// **Key lock** — #482: its speed moves without its pitch.
+    #[serde(default)]
+    pub keylock: bool,
     /// **Waiting for the other deck's beat to start** — #445.
     #[serde(default)]
     pub armed: bool,
@@ -168,6 +171,7 @@ mod tests {
             pfl: false,
             grid: None,
             sync: false,
+            keylock: false,
             armed: false,
             recording: None,
             marks: Default::default(),

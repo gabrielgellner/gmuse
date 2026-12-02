@@ -50,6 +50,7 @@ pub(super) fn now(ui: &Ui, ctx: &Context<'_>, knob: Knob) -> Option<Reading> {
                 DeckKnob::Fader => percent(f64::from(d.fader)),
                 DeckKnob::Pfl => Reading::Switch(d.pfl),
                 DeckKnob::Sync => Reading::Switch(d.sync),
+                DeckKnob::KeyLock => Reading::Switch(d.keylock),
                 DeckKnob::Position => match (d.at, d.length) {
                     (Some(at), Some(length)) if length > 0.0 => {
                         Reading::Number((at / length * 1000.0).round() / 10.0)

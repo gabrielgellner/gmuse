@@ -284,6 +284,18 @@ Every step is bounded, allocation-free and lock-free (I2). The buffers are read,
   ticks on the waveform: it is the whole track, a column is twenty beats, and a tick per beat would be a grey bar. Two
   counters stepping together is what sync working looks like.
 
+### Key lock (#482)
+
+- **Signalsmith Stretch, live**, in `crates/gmuse-stretch` (the Decision Log, 2026-12-02): one stereo stretcher a deck,
+  made beside the stream at 120 ms windows 30 ms apart. A deck switch, `keylock`, kept across loads; off, the deck is
+  varispeed exactly as before, and costs nothing more.
+- **The track goes in at its own speed**, resampled to the device's rate by the same interpolator, and comes out at the
+  deck's. The stretcher's delay is fed ahead of the playhead, worked out again each buffer at that buffer's speed, so
+  the playhead stays where what is heard is and sync, the ticks and `Armed` need no change. A seek, a jump, a load, a
+  pause or the switch starts it again from the playhead, under the seek's declick.
+- **About 1% of a core a deck** while key-locked and playing, measured in the running player. Hand-back to the player is
+  still varispeed: a key-locked deck handed back at +4% is heard 4% sharp from there.
+
 ### A lead-in (#475)
 
 - **A playhead may be negative**, down to ten seconds before the first frame. The render step reads silence there — the
@@ -329,5 +341,5 @@ Recorded in the brief's Decision Log.
   meter or an EQ curve is an instrument. The TUI needs the kitty graphics and keyboard protocols; the engine, `ctl`, the
   media keys and `shelf` do not.
 - **Varispeed moves the pitch, like a record.** Key lock is a future direction (time-stretching is hard, or a C++
-  dependency) and none of steps 1–6 need it.
+  dependency) and none of steps 1–6 need it. _Built since, as a per-deck switch over Signalsmith Stretch (#482)._
 - **The player keeps playing when a deck loads**, as the third channel of §1, shown in the mixer like any other.
