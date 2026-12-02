@@ -52,6 +52,9 @@ In the mixer (`<leader>4`) a loaded deck shows its whole track as a **waveform**
 breakdowns thin — and a `▲` beneath it marks where the playhead is. In kitty or Ghostty it is drawn in pixels; in a
 terminal without their graphics it is drawn in blocks. `GMUSE_GRAPHICS=0` asks for the blocks anywhere.
 
+At the top of a deck's strip is **what is on it** — the title and artist, and its key, spelled and on the Camelot wheel
+DJ software uses, `Am 8A`, so two keys that mix are one glance apart: the same number, or one either side.
+
 Above the waveform is the deck's **beat**, when its track has a grid:
 
     130.6 bpm  ○ ○ ● ○  bar 17  sync

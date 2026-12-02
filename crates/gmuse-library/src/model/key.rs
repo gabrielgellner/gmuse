@@ -80,11 +80,8 @@ impl Key {
         }
     }
 
-    /// `8A`, `12B` — the Camelot wheel, as DJ software writes it.
-    #[allow(
-        dead_code,
-        reason = "the model is tested ahead of its callers; exercised by tests, no production caller yet — the notations and the wheel are what the harmonic surface will ask for, and nothing asks yet (#136)"
-    )]
+    /// `8A`, `12B` — the Camelot wheel, as DJ software writes it, and as a deck's strip says
+    /// its key beside the spelling (#464).
     pub fn camelot(self) -> String {
         let ring = match self.mode {
             Mode::Major => 'B',

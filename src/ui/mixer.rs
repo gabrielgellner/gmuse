@@ -287,6 +287,16 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                 Span::styled(clock, if loaded { text } else { dim }),
             ]));
             if let Strip::Deck(d) = strip {
+                // **What is on it, by name** (#464), above where it is.
+                if let Some((_, name)) = &ui.deck_names[d.index()] {
+                    lines.insert(
+                        lines.len() - 1,
+                        Line::from(Span::styled(
+                            format!("  {}", super::clip(name, inner.saturating_sub(2))),
+                            text,
+                        )),
+                    );
+                }
                 lines.push(beat_line(theme, &mixing.decks[d.index()]));
                 lines.extend(waveform_lines(ui, ctx, theme, d, &mixing, fields_width));
             }

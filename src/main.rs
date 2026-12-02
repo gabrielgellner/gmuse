@@ -4650,6 +4650,7 @@ fn run_engine(
                     let known = gmuse::audio::deck::Known {
                         grid: encoding.grid,
                         trim_db: gmuse::audio::deck::trim_for(&encoding.levels),
+                        recording: Some(recording),
                     };
                     let (tx, rx) = crossbeam_channel::bounded(1);
                     if !self.control.ask(gmuse::engine::control::Ask::LoadDeck {

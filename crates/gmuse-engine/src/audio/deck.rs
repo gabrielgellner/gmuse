@@ -255,12 +255,26 @@ pub use gmuse_ids::encoding::Grid;
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Known {
     pub grid: Option<Grid>,
+    /// **Which recording it is** (#464), so a view can name it from its own library.
+    pub recording: Option<Recording>,
     /// In dB: the ReplayGain the copy carries, kept under its peak, or 0.
     pub trim_db: f32,
 }
 
-/// **Each deck's grid, for asking** — #442, set when its track lands, as the overview is.
-pub type Grids = Arc<std::sync::Mutex<[Option<Grid>; DECKS]>>;
+/// A recording's id, as the library names it.
+pub type Recording = gmuse_ids::id::Id<gmuse_ids::entity::Recording>;
+
+/// **What is known about the track a deck holds** — its grid (#442) and which recording it
+/// is (#464), set together when it lands, so a deck never has one track's grid and
+/// another's name.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Landed {
+    pub grid: Option<Grid>,
+    pub recording: Option<Recording>,
+}
+
+/// **Each deck's [`Landed`], for asking** — set when its track lands, as the overview is.
+pub type Grids = Arc<std::sync::Mutex<[Landed; DECKS]>>;
 
 /// What the loader said about a load.
 #[derive(Debug, Clone, PartialEq)]
@@ -291,6 +305,8 @@ pub enum LoadCmd {
         trim_db: f32,
         /// Taking over from the player (#453).
         handover: bool,
+        /// Which recording it is (#464).
+        recording: Option<Recording>,
     },
 }
 
@@ -329,9 +345,9 @@ pub(super) fn run(
 ) {
     let mut next_id = 1u64;
     // Decoded and waiting for room in the ring, in the order they were asked for.
-    let mut waiting: VecDeque<(Load, PathBuf, Overview, Option<Grid>)> = VecDeque::new();
+    let mut waiting: VecDeque<(Load, PathBuf, Overview, Landed)> = VecDeque::new();
     // Handed over, and not yet seen on the deck.
-    let mut handed: Vec<(DeckId, u64, PathBuf, Duration, Overview, Option<Grid>)> = Vec::new();
+    let mut handed: Vec<(DeckId, u64, PathBuf, Duration, Overview, Landed)> = Vec::new();
     let say = |deck: DeckId, news: DeckNews| {
         let _ = events.try_send(PlayerEvent::Deck { deck, news });
     };
@@ -343,6 +359,7 @@ pub(super) fn run(
                 grid,
                 trim_db,
                 handover,
+                recording,
             }) => match super::decode::whole(&path) {
                 Ok((samples, rate)) => {
                     let glance = overview(&samples);
@@ -355,7 +372,8 @@ pub(super) fn run(
                         handover,
                     });
                     next_id += 1;
-                    waiting.push_back((Load { deck, buffer }, path, glance, grid));
+                    let landed = Landed { grid, recording };
+                    waiting.push_back((Load { deck, buffer }, path, glance, landed));
                 }
                 Err(e) => say(
                     deck,
@@ -369,15 +387,15 @@ pub(super) fn run(
             Err(RecvTimeoutError::Disconnected) => break,
         }
         while handoff.loads.slots() > 0
-            && let Some((load, path, glance, grid)) = waiting.pop_front()
+            && let Some((load, path, glance, landed)) = waiting.pop_front()
         {
             let duration =
                 Duration::from_secs_f64(load.buffer.frames() as f64 / f64::from(load.buffer.rate));
-            handed.push((load.deck, load.buffer.id, path, duration, glance, grid));
+            handed.push((load.deck, load.buffer.id, path, duration, glance, landed));
             // The ring had a slot, and only this thread pushes.
             let _ = handoff.loads.push(load);
         }
-        handed.retain(|(deck, id, path, duration, glance, grid)| {
+        handed.retain(|(deck, id, path, duration, glance, landed)| {
             let on = shared.decks[deck.index()].loaded.load(Ordering::Acquire);
             if on == *id {
                 // **Kept where anyone may ask for it**, then said: a view that attaches later
@@ -388,7 +406,7 @@ pub(super) fn run(
                 // **And its grid, with it** (#442): a deck that has a new track has that
                 // track's grid, or none — never the last one's.
                 if let Ok(mut held) = grids.lock() {
-                    held[deck.index()] = *grid;
+                    held[deck.index()] = *landed;
                 }
                 say(
                     *deck,

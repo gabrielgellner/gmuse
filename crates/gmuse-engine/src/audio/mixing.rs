@@ -87,6 +87,9 @@ pub struct Deck {
     /// **Waiting for the other deck's beat to start** — #445.
     #[serde(default)]
     pub armed: bool,
+    /// **Which recording it holds** — #464, for a view to name from its own library.
+    #[serde(default)]
+    pub recording: Option<super::deck::Recording>,
     /// **The trim, in dB** — #452.
     #[serde(default)]
     pub trim: f32,
@@ -163,6 +166,7 @@ mod tests {
             grid: None,
             sync: false,
             armed: false,
+            recording: None,
             trim: 0.0,
             eq: Eq::flat(),
             filter: 0.0,
