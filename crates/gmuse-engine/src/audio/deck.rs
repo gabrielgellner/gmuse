@@ -169,7 +169,9 @@ pub struct DeckShared {
     /// The id of the buffer the render step holds; 0 for none.
     pub loaded: AtomicU64,
     /// **Kept on the other deck's beat** (#444). The handle sets it; the render step clears
-    /// it when it no longer can — a track with no grid, or a tempo past the pitch fader.
+    /// it when it no longer can — a track with no grid, or a tempo past the pitch fader — and
+    /// sets it on a track loaded beside a synced deck (#491). With both decks synced, the one
+    /// the room is hearing [leads](leads).
     pub sync: AtomicBool,
     /// **Key lock** (#482): its speed moves without its pitch. A deck's, not a track's, so it
     /// stays as set across loads.
@@ -490,6 +492,8 @@ struct Deck {
     /// the only one playing is what the room hears, and holds its tempo rather than taking
     /// a stopped deck's.
     held: Option<f64>,
+    /// **Whether it was playing at the last stretch**, so a start is counted as it happens.
+    was_playing: bool,
     /// **Its key lock's stretcher** (#482), made by [`Decks::sized`]; `None` built without
     /// the `keylock` feature, or if the library could not make one.
     lock: Option<KeyLock>,
@@ -503,6 +507,7 @@ impl Deck {
             fade: None,
             serviced: 0,
             held: None,
+            was_playing: false,
             lock: None,
         }
     }
@@ -652,6 +657,12 @@ impl Decks {
                 // Room was checked above; the push cannot fail.
                 let _ = self.retire.push(old);
             }
+            // **A track loaded beside a synced deck is synced** — #491. Sync is the mix's
+            // state rather than one press per track: deck b synced to a, a stopped, and the next
+            // track onto a follows b without being told.
+            if shared[1 - deck.index()].sync.load(Ordering::Relaxed) {
+                to.sync.store(true, Ordering::Relaxed);
+            }
             to.loaded.store(id, Ordering::Release);
         }
     }
@@ -702,6 +713,17 @@ impl Decks {
         mut cued: bool,
     ) -> bool {
         let n = program.len();
+        // **A start is counted before anything is planned** (#491): which of two synced decks
+        // leads turns on which started first, and a deck's first stretch playing must already
+        // be the newer one, or for that stretch the room would follow it.
+        for (i, deck) in self.decks.iter_mut().enumerate() {
+            let playing = shared[i].playing.load(Ordering::Relaxed);
+            if playing && !deck.was_playing {
+                self.starts += 1;
+                shared[i].started.store(self.starts, Ordering::Relaxed);
+            }
+            deck.was_playing = playing;
+        }
         // **Both decks' speeds before either moves**, so a synced deck is compared with
         // where the other was at the start of this stretch, as it is itself.
         let plans: [Plan; DECKS] = std::array::from_fn(|i| self.plan(i, shared));
@@ -738,8 +760,6 @@ impl Decks {
             // pulled down as play is pressed is down from the first frame.
             if sound == Sound::Starting {
                 mixer.deck_at_rest(i, fader, pfl, trim);
-                self.starts += 1;
-                shared[i].started.store(self.starts, Ordering::Relaxed);
             }
             // **Trim, then the strip, then the fader** (#452) — a DJ mixer's order: the cue
             // hears the trimmed, equalised channel, before its fader.
@@ -848,7 +868,18 @@ impl Decks {
             let rate = me.held.unwrap_or_else(|| shared[i].rate());
             return Some(Plan { rate, jump: 0.0 });
         }
-        let to = follow(shared[j].rate(), &their_grid, &my_grid)?;
+        // **Both synced, the one the room is hearing leads** (#491), at the speed it has.
+        if shared[j].sync.load(Ordering::Relaxed) && leads(i, shared) {
+            let rate = me.held.unwrap_or_else(|| shared[i].rate());
+            return Some(Plan { rate, jump: 0.0 });
+        }
+        // The leader's speed as it plays: a synced leader's is the one sync had it at.
+        let theirs_rate = if shared[j].sync.load(Ordering::Relaxed) {
+            f64::from_bits(shared[j].synced_rate.load(Ordering::Relaxed))
+        } else {
+            shared[j].rate()
+        };
+        let to = follow(theirs_rate, &their_grid, &my_grid)?;
         let beat = |deck: &Deck, buffer: &Buffer, grid: &Grid| {
             grid.beats_at(deck.playhead / f64::from(buffer.rate))
         };
@@ -885,6 +916,22 @@ impl Decks {
         };
         self.decks[i].held = Some(to.rate);
         Some(plan)
+    }
+}
+
+/// **Whether deck `i` leads**, both decks being synced — #491. The one playing, of one; of two
+/// playing, the one started first, which is the room and the other the track coming in; of
+/// none, the one started last, which was the room most recently. Ties go by the deck's index,
+/// so of any two exactly one leads.
+pub(super) fn leads(i: usize, shared: &[DeckShared; DECKS]) -> bool {
+    let j = 1 - i;
+    let playing = |k: usize| shared[k].playing.load(Ordering::Relaxed);
+    let started = |k: usize| (shared[k].started.load(Ordering::Relaxed), k);
+    match (playing(i), playing(j)) {
+        (true, false) => true,
+        (false, true) => false,
+        (true, true) => started(i) < started(j),
+        (false, false) => started(i) > started(j),
     }
 }
 
@@ -1526,6 +1573,101 @@ mod tests {
         );
         let said = f64::from_bits(shared.decks[1].synced_rate.load(Ordering::Relaxed));
         assert!((said - 120.0 / 125.0).abs() < 1e-12, "it says {said}");
+    }
+
+    /// **A mix goes back and forth in sync without a press per track** — #491. Deck b synced
+    /// to a's 120 plays at 120/125. A stops; a new track at 126 lands on a and is synced for
+    /// being beside a synced deck, following b — the room — to 120/126 while b keeps its 0.96.
+    /// A starts, a third of a beat off b's grid: a, the newcomer, jumps onto b's beat and b
+    /// does not move, every stretch exactly 0.96 of one. Then b stops, a 118 lands on b, and
+    /// it follows a to 120/118. Every speed is worked out here from the tempos.
+    #[test]
+    fn a_mix_goes_back_and_forth_in_sync() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        let rate = |i: usize| f64::from_bits(shared.decks[i].synced_rate.load(Ordering::Relaxed));
+        put(&mut handoff, DeckId::A, measured(120.0, 0.0, 8, 1));
+        put(&mut handoff, DeckId::B, measured(125.0, 0.0, 8, 2));
+        run(&mut rt, 2, 1);
+        shared.decks[1].sync.store(true, Ordering::Relaxed);
+        for d in &shared.decks {
+            d.playing.store(true, Ordering::Relaxed);
+        }
+        run(&mut rt, 2, 20);
+        assert!((rate(1) - 120.0 / 125.0).abs() < 1e-12, "b at {}", rate(1));
+
+        // **A stops; the next track onto it follows b.**
+        shared.decks[0].playing.store(false, Ordering::Relaxed);
+        assert!(
+            !shared.decks[0].sync.load(Ordering::Relaxed),
+            "a was never synced"
+        );
+        put(&mut handoff, DeckId::A, measured(126.0, 0.0, 8, 3));
+        run(&mut rt, 2, 2);
+        while handoff.retired.pop().is_ok() {}
+        assert!(
+            shared.decks[0].sync.load(Ordering::Relaxed),
+            "a track loaded beside a synced deck was not synced"
+        );
+        assert!((rate(0) - 120.0 / 126.0).abs() < 1e-12, "a at {}", rate(0));
+        assert!(
+            (rate(1) - 120.0 / 125.0).abs() < 1e-12,
+            "b moved to {}",
+            rate(1)
+        );
+
+        // **A comes in a third of a beat off; it moves, and b does not.**
+        let third = 60.0 / 126.0 / 3.0 * f64::from(DEVICE);
+        shared.decks[0].seek(third);
+        shared.decks[0].playing.store(true, Ordering::Relaxed);
+        let mut worst = 0.0f64;
+        for _ in 0..40 {
+            let from = shared.decks[1].playhead();
+            run(&mut rt, 2, 1);
+            let step = (shared.decks[1].playhead() - from) / PERIOD as f64;
+            worst = worst.max((step - 120.0 / 125.0).abs());
+        }
+        assert!(
+            worst < 1e-9,
+            "the leader moved, by {worst} of a frame a frame"
+        );
+        let apart = behind(&shared, (126.0, 0.0), (125.0, 0.0));
+        assert!(apart.abs() < 0.005, "a is {apart} of a beat off b");
+
+        // **And back: b stops, and its next track follows a.**
+        shared.decks[1].playing.store(false, Ordering::Relaxed);
+        put(&mut handoff, DeckId::B, measured(118.0, 0.0, 8, 4));
+        run(&mut rt, 2, 2);
+        assert!(shared.decks[1].sync.load(Ordering::Relaxed));
+        assert!((rate(1) - 120.0 / 118.0).abs() < 1e-12, "b at {}", rate(1));
+    }
+
+    /// **Of two synced decks exactly one leads** — #491: the one playing; of two playing, the
+    /// one started first; of none, the one started last. Started counts are set by hand.
+    #[test]
+    fn of_two_synced_decks_the_room_leads() {
+        let shared = Shared::new();
+        let d = &shared.decks;
+        let set = |a: (bool, u64), b: (bool, u64)| {
+            for (deck, (playing, started)) in d.iter().zip([a, b]) {
+                deck.playing.store(playing, Ordering::Relaxed);
+                deck.started.store(started, Ordering::Relaxed);
+            }
+            let who = [leads(0, d), leads(1, d)];
+            assert_eq!(
+                who.iter().filter(|l| **l).count(),
+                1,
+                "{a:?} {b:?}: {who:?}"
+            );
+            who[0]
+        };
+        assert!(set((true, 1), (false, 2)), "a playing alone");
+        assert!(!set((false, 1), (true, 2)), "b playing alone");
+        assert!(set((true, 1), (true, 2)), "both: a started first");
+        assert!(!set((true, 3), (true, 2)), "both: b started first");
+        assert!(!set((false, 1), (false, 2)), "neither: b started last");
+        assert!(set((false, 3), (false, 2)), "neither: a started last");
+        set((false, 0), (false, 0));
+        set((true, 0), (true, 0));
     }
 
     /// **A small slip is pulled in by speed, never jumped** — #444. Two 120s, deck b's first

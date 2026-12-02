@@ -1288,9 +1288,10 @@ impl PlayerHandle {
     }
 
     /// **Keep a deck on the other's beat, or stop** — #444. On: both decks must hold a
-    /// measured track whose tempos are within the pitch fader of each other, and the other
-    /// deck stops following this one, since a leader that follows is a loop. Off: the deck
-    /// stays at the speed sync had it at.
+    /// measured track whose tempos are within the pitch fader of each other. The other deck
+    /// keeps its sync (#491): with both on, the one the room is hearing leads and the other
+    /// follows, whichever that is, so a mix goes back and forth without a press per track.
+    /// Off: the deck stays at the speed sync had it at.
     pub fn set_deck_sync(&self, deck: deck::DeckId, on: bool) -> Result<(), DeckRefused> {
         let d = self.deck(deck);
         if !on {
@@ -1310,7 +1311,6 @@ impl PlayerHandle {
         let (mine, theirs) = (grid(deck)?, grid(other)?);
         let to = sync::follow(self.deck_rate(other), &theirs, &mine)
             .ok_or(DeckRefused::OutOfReach(deck, other))?;
-        self.set_deck_sync(other, false)?;
         d.synced_rate.store(to.rate.to_bits(), Ordering::Relaxed);
         d.sync.store(true, Ordering::Relaxed);
         Ok(())
@@ -2660,8 +2660,8 @@ pub(crate) mod tests {
 
     /// **Sync is refused where it cannot be kept, and off leaves the speed it had** — #444.
     /// Each refusal names the deck at fault; on, the deck's speed reads as the other's tempo
-    /// over its own (128/125, worked out here); syncing the other deck frees this one at that
-    /// speed; and a hand on a synced deck's speed takes it off.
+    /// over its own (128/125, worked out here); syncing the other deck leaves this one synced
+    /// (#491); and a hand on a synced deck's speed takes it off.
     #[test]
     fn sync_is_refused_where_it_cannot_be_kept() {
         use crate::instruction::{DeckOp, Switch};
@@ -2723,10 +2723,12 @@ pub(crate) mod tests {
             "sync wrote over the deck's own speed"
         );
 
-        // **The other way round frees deck b, at the speed it had.**
+        // **The other way round keeps deck b synced** (#491): both on, and a's speed is the
+        // one that puts a's 128 on b's 125 played at 128/125 — as cut.
         assert_eq!(sync(DeckId::A), Ok(()));
-        assert!(player.deck_sync(DeckId::A) && !player.deck_sync(DeckId::B));
-        assert!((player.deck(DeckId::B).rate() - matched).abs() < 1e-9);
+        assert!(player.deck_sync(DeckId::A) && player.deck_sync(DeckId::B));
+        assert!((player.deck_rate(DeckId::A) - 1.0).abs() < 1e-9);
+        assert!((player.deck_rate(DeckId::B) - matched).abs() < 1e-9);
 
         // **A hand on its speed takes it off.**
         player.deck_do(DeckId::A, DeckOp::Speed(1.01)).unwrap();
