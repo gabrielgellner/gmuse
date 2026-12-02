@@ -2261,78 +2261,83 @@ mod what_a_write_costs {
     /// now, so the write compares nothing.
     #[test]
     fn a_write_does_not_copy_the_record_set() {
-        let device = crate::fixture::device();
-        let mut log = Instance::new(device);
-        log.ingest(100, &scan_of(200, 650));
-        let records = log.records().len();
-        assert!(
-            records > 50_000,
-            "only {records} records, so no clone of them would be large enough to see"
-        );
-        let recording = *log
-            .catalogue()
-            .recordings
-            .keys()
-            .next()
-            .expect("the ingest catalogued one");
-        // **On the settled path, and asserted to be.** A log that has never asserted
-        // holdings takes the bootstrap — a scratch `Instance` of every record, 83 MB at
-        // peak here — which is a first launch and not a write. `bench-write` was measuring
-        // that for as long as it existed; this test found it again in its first run.
-        log.assert_holdings(150, Default::default());
-        assert!(
-            log.catalogue().holdings.contains_key(&device),
-            "the fixture asserts no holdings, so this would measure the bootstrap"
-        );
+        crate::accounting::alone(
+            concat!(module_path!(), "::a_write_does_not_copy_the_record_set"),
+            || {
+                let device = crate::fixture::device();
+                let mut log = Instance::new(device);
+                log.ingest(100, &scan_of(200, 650));
+                let records = log.records().len();
+                assert!(
+                    records > 50_000,
+                    "only {records} records, so no clone of them would be large enough to see"
+                );
+                let recording = *log
+                    .catalogue()
+                    .recordings
+                    .keys()
+                    .next()
+                    .expect("the ingest catalogued one");
+                // **On the settled path, and asserted to be.** A log that has never asserted
+                // holdings takes the bootstrap — a scratch `Instance` of every record, 83 MB at
+                // peak here — which is a first launch and not a write. `bench-write` was measuring
+                // that for as long as it existed; this test found it again in its first run.
+                log.assert_holdings(150, Default::default());
+                assert!(
+                    log.catalogue().holdings.contains_key(&device),
+                    "the fixture asserts no holdings, so this would measure the bootstrap"
+                );
 
-        // **What one copy costs, measured here** rather than estimated, and the bound is
-        // half of it: a restored clone fails by a whole copy, not by the kilobyte a bound
-        // of exactly one copy left — seen, and too fine for a counter every thread shares.
-        let (_, one_copy, _) = crate::accounting::measure(|| log.records().clone());
-        assert!(
-            one_copy > 20 * 1024 * 1024,
-            "a copy of {records} records is only {} MB — the instrument is not attached",
-            crate::accounting::mb(one_copy)
-        );
+                // **What one copy costs, measured here** rather than estimated, and the bound is
+                // half of it: a restored clone fails by a whole copy, not by the kilobyte a bound
+                // of exactly one copy left — seen, and too fine for a counter every thread shares.
+                let (_, one_copy, _) = crate::accounting::measure(|| log.records().clone());
+                assert!(
+                    one_copy > 20 * 1024 * 1024,
+                    "a copy of {records} records is only {} MB — the instrument is not attached",
+                    crate::accounting::mb(one_copy)
+                );
 
-        // **Spawned the engine's way**: `derives = false`. A local desk derives its
-        // `Librarian` on every publish — 23 MB on this fixture, L2's materialisation and
-        // not a copy of the log — and the engine, which is what this is about, does not.
-        let projected = crate::projection::Projected::rebuild(log.records());
-        let desk = Desk::spawn(
-            log,
-            projected,
-            Holdings::default(),
-            device,
-            100,
-            None,
-            true,
-            false,
-        );
-        desk.settled();
+                // **Spawned the engine's way**: `derives = false`. A local desk derives its
+                // `Librarian` on every publish — 23 MB on this fixture, L2's materialisation and
+                // not a copy of the log — and the engine, which is what this is about, does not.
+                let projected = crate::projection::Projected::rebuild(log.records());
+                let desk = Desk::spawn(
+                    log,
+                    projected,
+                    Holdings::default(),
+                    device,
+                    100,
+                    None,
+                    true,
+                    false,
+                );
+                desk.settled();
 
-        let (_, _kept, peak) = crate::accounting::measure(|| {
-            desk.appender()
-                .expect("a desk that appends")
-                .say(move |log| log.rate(200, recording, Some(4)));
-            desk.settled();
-        });
-        // **The instrument**: the rating landed, narrowly.
-        assert_eq!(
-            desk.current().listened.ratings.get(&recording).copied(),
-            Some(4),
-            "the rating did not land, so nothing was measured"
-        );
-        assert!(
-            matches!(&desk.current().changed, Changed::These(t) if t.len() == 1),
-            "one rating did not publish as one entry: {:?}",
-            desk.current().changed
-        );
-        assert!(
-            peak < one_copy / 2,
-            "a write allocated {} MB at peak, and one copy of the log is {} MB — it was copied",
-            crate::accounting::mb(peak),
-            crate::accounting::mb(one_copy)
+                let (_, _kept, peak) = crate::accounting::measure(|| {
+                    desk.appender()
+                        .expect("a desk that appends")
+                        .say(move |log| log.rate(200, recording, Some(4)));
+                    desk.settled();
+                });
+                // **The instrument**: the rating landed, narrowly.
+                assert_eq!(
+                    desk.current().listened.ratings.get(&recording).copied(),
+                    Some(4),
+                    "the rating did not land, so nothing was measured"
+                );
+                assert!(
+                    matches!(&desk.current().changed, Changed::These(t) if t.len() == 1),
+                    "one rating did not publish as one entry: {:?}",
+                    desk.current().changed
+                );
+                assert!(
+                    peak < one_copy / 2,
+                    "a write allocated {} MB at peak, and one copy of the log is {} MB — it was copied",
+                    crate::accounting::mb(peak),
+                    crate::accounting::mb(one_copy)
+                );
+            },
         );
     }
 
@@ -2350,38 +2355,43 @@ mod what_a_write_costs {
     /// — real, but the sort of number that reads as acceptable.
     #[test]
     fn a_read_does_not_copy_the_record_set() {
-        let device = crate::fixture::device();
-        let mut log = Instance::new(device);
-        log.ingest(100, &scan_of(200, 650));
-        let records = log.records().len();
-        // **The instrument**: a peak bound over an empty log passes for nothing.
-        assert!(
-            records > 50_000,
-            "only {records} records, so no clone of them would be large enough to see"
-        );
+        crate::accounting::alone(
+            concat!(module_path!(), "::a_read_does_not_copy_the_record_set"),
+            || {
+                let device = crate::fixture::device();
+                let mut log = Instance::new(device);
+                log.ingest(100, &scan_of(200, 650));
+                let records = log.records().len();
+                // **The instrument**: a peak bound over an empty log passes for nothing.
+                assert!(
+                    records > 50_000,
+                    "only {records} records, so no clone of them would be large enough to see"
+                );
 
-        let desk = Desk::open(log, Holdings::default(), device, 100, None);
-        desk.settled();
+                let desk = Desk::open(log, Holdings::default(), device, 100, None);
+                desk.settled();
 
-        // One read, measured.
-        let (answered, _kept, peak) = crate::accounting::measure(|| {
-            desk.programme(crate::librarian::programme::Ask::Look {
-                from: None,
-                limit: 1,
-            })
-        });
-        assert!(
-            answered.is_some(),
-            "the desk did not answer, so nothing was measured"
-        );
+                // One read, measured.
+                let (answered, _kept, peak) = crate::accounting::measure(|| {
+                    desk.programme(crate::librarian::programme::Ask::Look {
+                        from: None,
+                        limit: 1,
+                    })
+                });
+                assert!(
+                    answered.is_some(),
+                    "the desk did not answer, so nothing was measured"
+                );
 
-        // A `Record` is well over 100 bytes once its fact is counted, so a copy of the set is
-        // megabytes. A generous bound: anything near the set's size means it was copied.
-        let floor = records * 64;
-        assert!(
-            peak < floor,
-            "a read allocated {} MB at peak over {records} records — the log was copied",
-            crate::accounting::mb(peak)
+                // A `Record` is well over 100 bytes once its fact is counted, so a copy of the set is
+                // megabytes. A generous bound: anything near the set's size means it was copied.
+                let floor = records * 64;
+                assert!(
+                    peak < floor,
+                    "a read allocated {} MB at peak over {records} records — the log was copied",
+                    crate::accounting::mb(peak)
+                );
+            },
         );
     }
 
