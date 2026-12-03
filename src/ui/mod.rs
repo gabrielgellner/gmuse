@@ -4575,6 +4575,12 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                     ui.notify("cue_mix needs :set, it is a percentage");
                     return;
                 }
+                // **The engine's to know** (#509): flipped from what its mixing says.
+                SettingKey::SyncBars => SettingValue::Bool(
+                    !ctx.player
+                        .and_then(|p| p.mixing())
+                        .is_none_or(|m| !m.sync_bars),
+                ),
             };
             apply_setting(ui, ctx, key, value);
         }
@@ -7063,6 +7069,11 @@ fn apply_setting(ui: &mut Ui, ctx: &Context<'_>, key: SettingKey, value: Setting
         (SettingKey::CueMix, SettingValue::Percent(pct)) => {
             if let Some(p) = ctx.player {
                 p.set_cue_mix(f32::from(pct) / 100.0);
+            }
+        }
+        (SettingKey::SyncBars, SettingValue::Bool(on)) => {
+            if let Some(p) = ctx.player {
+                p.set_sync_bars(on);
             }
         }
         (SettingKey::ResampleQuality, SettingValue::Quality(_)) => {
@@ -15228,6 +15239,7 @@ mod tests {
             pfl: true,
             keylock: false,
             cue_mix: 0.8,
+            sync_bars: true,
             routing: crate::audio::Routing::Split,
             outputs: 2,
             recording: false,
@@ -15492,6 +15504,7 @@ mod tests {
             pfl: false,
             keylock: false,
             cue_mix: 0.5,
+            sync_bars: true,
             routing: crate::audio::Routing::Combined,
             outputs: 2,
             recording: true,

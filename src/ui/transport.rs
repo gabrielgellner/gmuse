@@ -402,6 +402,9 @@ pub trait Transport {
     fn set_routing(&self, _to: crate::audio::Routing) {}
     fn set_cue_mix(&self, _mix: f32) {}
 
+    /// **Whether a synced start lands 1 on 1** — #509. An attached view's goes as a `set` line.
+    fn set_sync_bars(&self, _on: bool) {}
+
     /// **How many outputs the device has**, where this process can see it — #412. `None`
     /// over a socket, where the engine's device is not this view's to count.
     fn outputs(&self) -> Option<usize> {
@@ -530,6 +533,9 @@ impl Transport for crate::audio::PlayerHandle {
     }
     fn set_cue_mix(&self, mix: f32) {
         crate::audio::PlayerHandle::set_cue_mix(self, mix);
+    }
+    fn set_sync_bars(&self, on: bool) {
+        crate::audio::PlayerHandle::set_sync_bars(self, on);
     }
     fn outputs(&self) -> Option<usize> {
         Some(crate::audio::PlayerHandle::outputs(self))

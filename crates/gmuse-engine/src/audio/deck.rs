@@ -723,9 +723,15 @@ impl Decks {
     /// **Every deck onto the buses** for one stretch: each rendered at its playhead into the
     /// scratch, then through the mixer's channel for it into `program` and `cue`. Returns
     /// whether the cue bus holds anything, given whether it did before.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the render step's state and the one setting it reads, each from a different owner; a struct would only rename the list"
+    )]
     pub(super) fn mix(
         &mut self,
         shared: &[DeckShared; DECKS],
+        // **Whether a synced start waits for the same place in the bar** (#509).
+        bars: bool,
         mixer: &mut super::mix::Mixer,
         device_rate: u32,
         program: &mut [f32],
@@ -750,7 +756,7 @@ impl Decks {
         // **And which waiting decks start in it, and where** (#445) — from where the other
         // deck is before it moves, as the plans are.
         let starts: [Option<usize>; DECKS] =
-            std::array::from_fn(|i| self.start_at(i, shared, &plans, device_rate, n / BUS));
+            std::array::from_fn(|i| self.start_at(i, shared, bars, &plans, device_rate, n / BUS));
         let scratch = &mut self.scratch[..n];
         for (i, deck) in self.decks.iter_mut().enumerate() {
             let fader = f32::from_bits(shared[i].fader.load(Ordering::Relaxed));
@@ -836,6 +842,7 @@ impl Decks {
         &self,
         i: usize,
         shared: &[DeckShared; DECKS],
+        bars: bool,
         plans: &[Plan; DECKS],
         device_rate: u32,
         frames: usize,
@@ -858,8 +865,9 @@ impl Decks {
             // **Where in its bar this deck is waiting** (#509), 0 its 1 to 3 its 4 — and only
             // where the two tempos are as is: at half or double a bar of one is not a bar of the
             // other, and the start stays on the next beat.
-            let as_is =
-                super::sync::follow(plans[j].rate, &grid, &my_grid).is_some_and(|f| f.ratio == 1.0);
+            let as_is = bars
+                && super::sync::follow(plans[j].rate, &grid, &my_grid)
+                    .is_some_and(|f| f.ratio == 1.0);
             let place = as_is.then(|| {
                 let mine_at = my_grid.beats_at(me.playhead / f64::from(mine.rate));
                 (mine_at - f64::from(my_grid.bar_phase))
@@ -1835,8 +1843,9 @@ mod tests {
     #[test]
     fn a_synced_start_lands_on_the_same_place_in_the_bar() {
         const FROM: f64 = 0.1;
-        let start = |cue_seconds: f64, b_phase: u8, a_phase: u8, b_bpm: f64| -> f64 {
+        let start = |cue_seconds: f64, b_phase: u8, a_phase: u8, b_bpm: f64, bars: bool| -> f64 {
             let (mut rt, mut handoff, shared) = renderer(2);
+            shared.sync_bars.store(bars, Ordering::Relaxed);
             let mut a_track = measured(120.0, 0.0, 6, 1);
             if let Some(grid) = a_track.grid.as_mut() {
                 grid.bar_phase = a_phase;
@@ -1867,36 +1876,43 @@ mod tests {
             let moved = b.playhead() - cue_seconds * f64::from(DEVICE);
             (FROM * f64::from(DEVICE) + (periods * PERIOD) as f64 - moved) / f64::from(DEVICE)
         };
-        let on_its_one = start(0.0, 0, 0, 120.0);
+        let on_its_one = start(0.0, 0, 0, 120.0, true);
         assert!(
             (on_its_one - 2.0).abs() < 1e-6,
             "cued on its 1, deck b came in at a's {on_its_one} s, not a's 1 at 2 s"
         );
-        let on_its_three = start(1.0, 0, 0, 120.0);
+        let on_its_three = start(1.0, 0, 0, 120.0, true);
         assert!(
             (on_its_three - 1.0).abs() < 1e-6,
             "cued on its 3, deck b came in at a's {on_its_three} s, not a's 3 at 1 s"
         );
         // **Its own grid says where its 1 is**: a grid whose bars open on beat 1, cued there
         // (0.5 s in), is cued on its 1, and comes in on a's 1 at 2 s.
-        let phased = start(0.5, 1, 0, 120.0);
+        let phased = start(0.5, 1, 0, 120.0, true);
         assert!(
             (phased - 2.0).abs() < 1e-6,
             "cued on its 1 a beat into the track, deck b came in at a's {phased} s, not 2 s"
         );
         // And a's: a grid whose bars open on beat 1 has its next 1 at 0.5 s, so b cued on its 1
         // comes in there, and not at 2 s.
-        let theirs = start(0.0, 0, 1, 120.0);
+        let theirs = start(0.0, 0, 1, 120.0, true);
         assert!(
             (theirs - 0.5).abs() < 1e-6,
             "deck a's 1 is at 0.5 s by its grid, and deck b came in at a's {theirs} s"
         );
         // **At half the tempo a bar is not a bar**: b at 60 beside a's 120, cued on its 1, comes
         // in on a's next beat at 0.5 s, as a start did before.
-        let half = start(0.0, 0, 0, 60.0);
+        let half = start(0.0, 0, 0, 60.0, true);
         assert!(
             (half - 0.5).abs() < 1e-6,
             "at half the tempo, deck b came in at a's {half} s, not the next beat at 0.5 s"
+        );
+        // **And it is a setting**: `sync_bars` off, the deck cued on its 1 comes in on a's next
+        // beat at 0.5 s, off the bar, as asked.
+        let off = start(0.0, 0, 0, 120.0, false);
+        assert!(
+            (off - 0.5).abs() < 1e-6,
+            "with sync_bars off, deck b came in at a's {off} s, not the next beat at 0.5 s"
         );
     }
 

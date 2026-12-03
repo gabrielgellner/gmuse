@@ -169,6 +169,13 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                 (None, SettingValue::Scope(mode)) => Ok(Instruction::Scope(ScopeTo::Set(*mode))),
                 (None, SettingValue::OnDeviceGone(to)) => Ok(Instruction::OnDeviceGone(*to)),
                 (None, SettingValue::Routing(to)) => Ok(Instruction::Routing(*to)),
+                (None, SettingValue::Bool(on)) if *key == crate::cmd::SettingKey::SyncBars => {
+                    Ok(Instruction::SyncBars(if *on {
+                        Switch::On
+                    } else {
+                        Switch::Off
+                    }))
+                }
                 (None, SettingValue::Percent(p)) if *key == crate::cmd::SettingKey::CueMix => {
                     Ok(Instruction::CueMix(f32::from(*p) / 100.0))
                 }
@@ -194,6 +201,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                 // catch-all for "the one other key it admits", and the first new
                 // engine setting would have toggled the scope.
                 (None, crate::cmd::SettingKey::Scope) => Ok(Instruction::Scope(ScopeTo::Cycle)),
+                (None, crate::cmd::SettingKey::SyncBars) => Ok(Instruction::SyncBars(Switch::Flip)),
                 (None, _) => Err("that setting is set, not toggled"),
             }
         }
@@ -298,6 +306,19 @@ mod tests {
             );
         }
         assert!(matches!(of("set cue_mix=25"), Ok(Instruction::CueMix(m)) if m == 0.25));
+        // **1 on 1, the engine's to keep** (#509): set either way, and toggled.
+        assert!(matches!(
+            of("set sync_bars=false"),
+            Ok(Instruction::SyncBars(Switch::Off))
+        ));
+        assert!(matches!(
+            of("set sync_bars=true"),
+            Ok(Instruction::SyncBars(Switch::On))
+        ));
+        assert!(matches!(
+            of("toggle sync_bars"),
+            Ok(Instruction::SyncBars(Switch::Flip))
+        ));
         assert!(of("toggle routing").is_err());
         assert!(matches!(of("record"), Ok(Instruction::Record(true))));
         assert!(matches!(of("record stop"), Ok(Instruction::Record(false))));

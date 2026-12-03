@@ -256,8 +256,9 @@ Every step is bounded, allocation-free and lock-free (I2). The buffers are read,
   more (sync gone, the other deck stopped) it starts at once, since a start is what was asked for. Toggle, pause and cue
   cancel it; a load clears it. **And it is 1 on 1** (#509): the beat it waits for is the other deck's at the same place
   in the bar as it is in its own, each by its grid's bar phase, so a deck cued on its 1 comes in on the other's 1. At
-  half or double tempo a bar of one is not a bar of the other, and it takes the next beat. Sync itself still keeps
-  beats, not bars, so a beat's nudge (`<leader>a [`, `]`) stays where it is put.
+  half or double tempo a bar of one is not a bar of the other, and it takes the next beat. The engine's `sync_bars`
+  setting, on by default, turns it off, for a track brought in off the one on purpose. Sync itself still keeps beats,
+  not bars, so a beat's nudge (`<leader>a [`, `]`) stays where it is put.
 - **Beatjump is a seek by whole beats** of the deck's own grid (`deck a jump -8`), so a synced deck keeps its phase, and
   is refused without a grid. `<leader>a z` and `v` jump a bar, the transport row's own back and on (D-18); the count
   prefix D-18 describes is not built.
