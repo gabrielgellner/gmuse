@@ -430,6 +430,9 @@ pub struct Prompt {
     /// empty; there is otherwise always a selection, because `C-y` acts on one
     /// whether or not it has been moved — so the menu has to show which.
     pub selected: usize,
+    /// **Where the menu is scrolled** — #499: the [`Scroll`] the lists and the picker keep, so
+    /// `^d` moves half of what it shows and recentres, as it does there.
+    pub scroll: Scroll,
 }
 
 impl Prompt {
@@ -3253,6 +3256,7 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
                 buffer: String::new(),
                 menu: None,
                 selected: 0,
+                scroll: Scroll::default(),
             });
             return;
         }
@@ -3264,6 +3268,7 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
                 buffer: String::new(),
                 menu: None,
                 selected: 0,
+                scroll: Scroll::default(),
             });
             return;
         }
@@ -3275,6 +3280,7 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
                 buffer: String::new(),
                 menu: None,
                 selected: 0,
+                scroll: Scroll::default(),
             });
             return;
         }
@@ -3408,6 +3414,7 @@ fn type_value(ui: &mut Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) {
         buffer,
         menu: None,
         selected: 0,
+        scroll: Scroll::default(),
     });
 }
 
@@ -3773,6 +3780,27 @@ fn handle_prompt_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
             KeyCode::Char('y') if ctrl => {
                 if let Some(c) = prompt.candidates().get(prompt.selected).cloned() {
                     prompt.accept(&c);
+                }
+                true
+            }
+            // **A page, or half of one recentred** — #499, the lists' `^f`/`^b` and `^d`/`^u`.
+            // Candidates run down the columns, so a row further down is the next candidate,
+            // and half a page of rows is that many candidates on. Clamped, not wrapped: a page
+            // motion that came round to the top would land somewhere you cannot relate to.
+            KeyCode::Char(c @ ('d' | 'u' | 'f' | 'b')) if ctrl => {
+                let height = prompt.scroll.height.get().max(1);
+                let by = match c {
+                    'd' | 'u' => (height / 2).max(1),
+                    _ => height.saturating_sub(2).max(1),
+                };
+                let last = prompt.candidates().len().saturating_sub(1);
+                prompt.selected = if matches!(c, 'd' | 'f') {
+                    (prompt.selected + by).min(last)
+                } else {
+                    prompt.selected.saturating_sub(by)
+                };
+                if matches!(c, 'd' | 'u') {
+                    prompt.scroll.centre_next.set(true);
                 }
                 true
             }
@@ -9799,13 +9827,16 @@ fn draw_completions(frame: &mut Frame, area: Rect, ui: &Ui, prompt: &Prompt) {
     };
 
     // Scroll so the selection is on screen. Cycling past the last visible row
-    // would otherwise move a selection nobody can see.
+    // would otherwise move a selection nobody can see. **The least that does it, or where a
+    // `^d` recentred it** (#499) — and never past a full last page, a menu having no `~`.
     let first = if shown > 0 {
         let row = rows
             .iter()
             .position(|r| r.contains(&prompt.selected))
             .unwrap_or(0);
-        row.saturating_sub(shown - 1)
+        prompt
+            .scroll
+            .window(row, rows.len(), shown)
             .min(rows.len() - shown.min(rows.len()))
     } else {
         0
@@ -15520,6 +15551,69 @@ mod tests {
             "not above the clock:\n{out}"
         );
         assert_eq!(out.matches(&title).count(), 1, "named twice:\n{out}");
+    }
+
+    /// **The completion menu pages as a list does** — #499. Every command, on a terminal narrow
+    /// enough that the menu is a long column or two: `^d` moves half of what it shows and
+    /// recentres, `^u` back, `^f` a page less two, `^b` back. The first row on screen is read
+    /// off it — the first word of the menu's first line is the candidate that row starts
+    /// with, candidates running down the columns — not asked of the scroll.
+    #[test]
+    fn the_completion_menu_pages_as_a_list_does() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        press(&mut ui, &ctx, ": tab");
+        let (w, h) = (34, 30);
+        let top = |ui: &Ui| {
+            let out = render(ui, &ctx, w, h);
+            let lines: Vec<&str> = out.lines().collect();
+            let title = lines
+                .iter()
+                .position(|l| l.contains("completions"))
+                .unwrap_or_else(|| panic!("no menu:\n{out}"));
+            let first = lines[title + 1]
+                .trim_matches(|c: char| c == '│' || c.is_whitespace())
+                .split_whitespace()
+                .next()
+                .unwrap_or_else(|| panic!("an empty first row:\n{out}"))
+                .to_string();
+            let p = ui.prompt.as_ref().expect("open");
+            p.candidates()
+                .iter()
+                .position(|c| *c == first)
+                .expect("a candidate")
+        };
+        let at = |ui: &Ui| ui.prompt.as_ref().expect("open").selected;
+        assert_eq!(top(&ui), 0);
+        let shown = ui.prompt.as_ref().unwrap().scroll.height.get();
+        let many = ui.prompt.as_ref().unwrap().candidates().len();
+        assert!(shown >= 4, "a menu of {shown} rows");
+        assert!(
+            many > 4 * shown,
+            "{many} candidates is not pages of {shown}"
+        );
+
+        let half = shown / 2;
+        press(&mut ui, &ctx, "^d");
+        assert_eq!(at(&ui), half);
+        top(&ui);
+        press(&mut ui, &ctx, "^d");
+        assert_eq!(at(&ui), 2 * half);
+        assert_eq!(top(&ui), 2 * half - half, "^d did not recentre");
+        press(&mut ui, &ctx, "^u");
+        assert_eq!(at(&ui), half);
+        top(&ui);
+        press(&mut ui, &ctx, "^f");
+        assert_eq!(
+            at(&ui),
+            half + shown - 2,
+            "a page, less two rows of overlap"
+        );
+        press(&mut ui, &ctx, "^b");
+        assert_eq!(at(&ui), half);
+        // **And the line is untouched**: a control key is never typed.
+        assert_eq!(ui.prompt.as_ref().unwrap().buffer, "");
     }
 
     /// **The picker's list moves as every list does** — #493. A hundred rows, opened on the

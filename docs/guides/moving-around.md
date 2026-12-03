@@ -179,6 +179,21 @@ A count goes to the first of them, so `3o` there queues three tracks and then mo
 exactly one command: there is no separator in the command language, because one would collide with the free-form
 arguments that `add`, `view` and the filters carry.
 
+## The `:` line
+
+`:` opens the line, where every command can be typed; `tab` completes the word you are on, and with more than one answer
+opens a menu of them.
+
+    tab / shift-tab   the next or previous answer
+    ^n / ^p           the same, as the arrows are
+    ^d / ^u           half the menu on or back, recentred
+    ^f / ^b           a page on or back
+    ^y                take the answer, and keep typing
+    escape            close the menu, then the line
+
+They are the list's keys, as the picker's are, so a long menu pages the way a long list does. Letters stay text: the
+line is being typed, so `j` is a `j`.
+
 ## Transport lives behind the leader
 
     <leader>z    previous
