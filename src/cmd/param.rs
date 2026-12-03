@@ -388,10 +388,15 @@ impl Knob {
     }
 
     /// **`dd`: to nothing** — #460, as vimtracker's `nothing_within`: a value either side of
-    /// none, as an EQ band, the trim, the filter or a speed are, to its middle; anything
-    /// else to its lowest — a fader silent, a switch off, a list's first word. A tempo
-    /// target's nothing is off.
+    /// none, as the trim, the filter or a speed are, to its middle; anything else to its
+    /// lowest — a fader silent, a switch off, a list's first word. A tempo target's nothing is
+    /// off. **And an EQ band's nothing is the kill** (#505): its middle is `x`'s flat already,
+    /// and taking a band out is the move a mix makes, so `dd` deletes the band and `x` puts it
+    /// back.
     pub fn nothing(self) -> Option<Command> {
+        if self.is_band() {
+            return self.set(&Reading::Number(-100.0)).ok();
+        }
         let to = match self.param().kind {
             Kind::Switch => Reading::Switch(false),
             Kind::Listed(words) => Reading::Choice(words.first()?),
@@ -560,9 +565,16 @@ mod tests {
         );
         assert_eq!(
             a(DeckKnob::Eq(Band::Low)).nothing(),
-            line("deck a eq low 0"),
-            "flat, not killed"
+            line("deck a eq low kill"),
+            "a band's nothing is the kill (#505)"
         );
+        assert_eq!(
+            Knob::Eq(Band::Mid).nothing(),
+            line("eq mid kill"),
+            "the player's too"
+        );
+        // **And `x` is still flat**, so the two keys are the kill and the way back.
+        assert_eq!(a(DeckKnob::Eq(Band::Low)).reset(), line("deck a eq low 0"));
         assert_eq!(a(DeckKnob::Trim).nothing(), line("deck a trim 0"));
         assert_eq!(a(DeckKnob::Speed).nothing(), line("deck a speed 0"));
         assert_eq!(a(DeckKnob::Pfl).nothing(), line("deck a pfl off"));

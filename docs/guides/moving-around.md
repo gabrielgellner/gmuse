@@ -406,8 +406,8 @@ field's ends are reached without knowing its numbers. On a switch or a list ther
 instead.
 
 **`dd` takes a value to nothing**, and `x` back to its default — the two differ. Nothing is the middle of a value with
-zero in it (an EQ band, the trim, the filter, a speed), and the lowest of anything else: a fader down to silence, a
-switch off, a list's first choice.
+zero in it (the trim, the filter, a speed), and the lowest of anything else: a fader down to silence, a switch off, a
+list's first choice. **An EQ band's nothing is the kill**: `dd` takes the band out, and `x` puts it back flat.
 
 Each is the `:set` the line would run — `=` on `cue_mix` is `:set cue_mix=55` — so a setting changed here is changed the
 same way as anywhere else. A value this view cannot read is a dash, and has nothing to step from; `K` still sets it.
