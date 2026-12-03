@@ -759,7 +759,7 @@ fn record_spec(rest: &str) -> Result<bool, ParseError> {
 /// the verb's argument spelled as the player's own verb spells it.
 fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::DeckVerb), ParseError> {
     use crate::cmd::DeckVerb;
-    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync, keylock, jump, trim, eq, sweep, jog, mark or recall";
+    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync, keylock, jump, trim, eq, sweep, jog, mark, recall or ghost";
     let rest = rest.trim();
     let (which, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     if which.is_empty() {
@@ -840,6 +840,27 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
                 }
             }
         }
+        // **The ghost** (#514): a switch, a time, or a signed number of steps — the sign is
+        // what tells `ghost +8` (move it) from `ghost 8` (eight seconds in).
+        "ghost" => DeckVerb::Ghost(match arg {
+            "" => crate::cmd::GhostSpec::Switch(None),
+            "on" => crate::cmd::GhostSpec::Switch(Some(true)),
+            "off" => crate::cmd::GhostSpec::Switch(Some(false)),
+            signed if signed.starts_with(['+', '-']) => {
+                match signed.trim_start_matches('+').parse::<f64>() {
+                    Ok(by) if by.is_finite() && by != 0.0 => crate::cmd::GhostSpec::By(by),
+                    _ => {
+                        return Err(ParseError::Bad(
+                            signed.into(),
+                            "ghost and a number of steps, like -4 or +32",
+                        ));
+                    }
+                }
+            }
+            time => crate::cmd::GhostSpec::At(clock(time).ok_or_else(|| {
+                ParseError::Bad(time.into(), "ghost, on, off, a time, or steps like +32")
+            })?),
+        }),
         "mark" => DeckVerb::Mark(
             letter_spec(arg)?.ok_or(ParseError::Bad(arg.into(), "mark and a letter"))?,
         ),
@@ -1389,6 +1410,14 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Jog(by) => format!("jog {by}"),
                 DeckVerb::Mark(c) => format!("mark {c}"),
                 DeckVerb::Recall(c) => format!("recall {c}"),
+                DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(None)) => "ghost".into(),
+                DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(Some(true))) => "ghost on".into(),
+                DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(Some(false))) => "ghost off".into(),
+                DeckVerb::Ghost(crate::cmd::GhostSpec::At(at)) => format!("ghost {at}"),
+                DeckVerb::Ghost(crate::cmd::GhostSpec::By(by)) if *by > 0.0 => {
+                    format!("ghost +{by}")
+                }
+                DeckVerb::Ghost(crate::cmd::GhostSpec::By(by)) => format!("ghost {by}"),
             };
             format!("deck {} {said}", deck.label())
         }
@@ -1668,6 +1697,38 @@ mod tests {
                 "deck a keylock on",
                 Command::Deck(DeckId::A, DeckVerb::KeyLock(Some(true))),
             ),
+            // **The ghost** (#514): a switch, a time, or signed steps — `8` is a time and `+8`
+            // a move, so the sign is what decides.
+            (
+                "deck a ghost",
+                Command::Deck(
+                    DeckId::A,
+                    DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(None)),
+                ),
+            ),
+            (
+                "deck b ghost off",
+                Command::Deck(
+                    DeckId::B,
+                    DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(Some(false))),
+                ),
+            ),
+            (
+                "deck a ghost 5:20",
+                Command::Deck(DeckId::A, DeckVerb::Ghost(crate::cmd::GhostSpec::At(320.0))),
+            ),
+            (
+                "deck a ghost 8",
+                Command::Deck(DeckId::A, DeckVerb::Ghost(crate::cmd::GhostSpec::At(8.0))),
+            ),
+            (
+                "deck a ghost +8",
+                Command::Deck(DeckId::A, DeckVerb::Ghost(crate::cmd::GhostSpec::By(8.0))),
+            ),
+            (
+                "deck b ghost -32",
+                Command::Deck(DeckId::B, DeckVerb::Ghost(crate::cmd::GhostSpec::By(-32.0))),
+            ),
             (
                 "deck a pfl on",
                 Command::Deck(DeckId::A, DeckVerb::Pfl(Some(true))),
@@ -1730,6 +1791,9 @@ mod tests {
             "deck a speed +20",
             "deck a seek",
             "deck a pfl maybe",
+            "deck a ghost maybe",
+            "deck a ghost +",
+            "deck a ghost -0",
         ] {
             assert!(super::command(bad).is_err(), "{bad} was accepted");
         }

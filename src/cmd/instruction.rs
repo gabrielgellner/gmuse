@@ -111,6 +111,13 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                     DeckVerb::Jog(by) => DeckOp::Jog(*by),
                     DeckVerb::Mark(c) => DeckOp::Mark(*c),
                     DeckVerb::Recall(c) => DeckOp::Recall(*c),
+                    DeckVerb::Ghost(spec) => DeckOp::Ghost(match spec {
+                        crate::cmd::GhostSpec::Switch(to) => {
+                            gmuse_engine::instruction::Ghost::Switch(switch(*to))
+                        }
+                        crate::cmd::GhostSpec::At(at) => gmuse_engine::instruction::Ghost::At(*at),
+                        crate::cmd::GhostSpec::By(by) => gmuse_engine::instruction::Ghost::By(*by),
+                    }),
                 },
             ))
         }
@@ -355,6 +362,27 @@ mod tests {
             (DeckId::A, DeckOp::KeyLock(Switch::Off))
         );
         assert_eq!(deck("deck b jump -8"), (DeckId::B, DeckOp::Jump(-8.0)));
+        assert_eq!(
+            deck("deck a ghost"),
+            (
+                DeckId::A,
+                DeckOp::Ghost(gmuse_engine::instruction::Ghost::Switch(Switch::Flip))
+            )
+        );
+        assert_eq!(
+            deck("deck b ghost -32"),
+            (
+                DeckId::B,
+                DeckOp::Ghost(gmuse_engine::instruction::Ghost::By(-32.0))
+            )
+        );
+        assert_eq!(
+            deck("deck a ghost 1:00"),
+            (
+                DeckId::A,
+                DeckOp::Ghost(gmuse_engine::instruction::Ghost::At(60.0))
+            )
+        );
         assert_eq!(deck("deck a trim -3"), (DeckId::A, DeckOp::Trim(-3.0)));
         // The strip's arguments as the player's verbs resolve them, asked of those verbs.
         let Ok(Instruction::Eq(band, kill)) = of("eq mid kill") else {

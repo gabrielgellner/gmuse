@@ -194,6 +194,15 @@ pub struct DeckShared {
     /// **When it last started**, as a count of starts across both decks (#456) — so of two
     /// decks sounding, the one started last is the one a mix was heading to.
     pub started: AtomicU64,
+    /// **The ghost** (#514, `decks.md` §10): a second playhead on the same buffer, heard on
+    /// the cue bus and never the program, so the room hears the deck and the headphones hear
+    /// it somewhere else. The handle sets it; a load clears it.
+    pub ghost: AtomicBool,
+    /// Where to put the ghost, as `seek_to` and `seek_seq` are the playhead's.
+    pub ghost_seq: AtomicU64,
+    pub ghost_to: AtomicU64,
+    /// **Where the ghost is**, in source frames: the render step's.
+    pub ghost_at: AtomicU64,
 }
 
 impl DeckShared {
@@ -222,6 +231,10 @@ impl DeckShared {
             eq_high: AtomicU32::new(1.0f32.to_bits()),
             filter: AtomicU32::new(0.0f32.to_bits()),
             started: AtomicU64::new(0),
+            ghost: AtomicBool::new(false),
+            ghost_seq: AtomicU64::new(0),
+            ghost_to: AtomicU64::new(0.0f64.to_bits()),
+            ghost_at: AtomicU64::new(0.0f64.to_bits()),
         }
     }
 
@@ -240,6 +253,23 @@ impl DeckShared {
         self.seek_to
             .store(to.max(earliest).to_bits(), Ordering::Relaxed);
         self.seek_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// **Ask the render step to put the ghost here** (#514), in source frames — as far back as
+    /// the lead-in, as a seek may.
+    pub fn ghost_seek(&self, to: f64) {
+        let earliest = -LEAD_IN_SECONDS * f64::from(self.source_rate.load(Ordering::Relaxed));
+        self.ghost_to
+            .store(to.max(earliest).to_bits(), Ordering::Relaxed);
+        self.ghost_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// **Where the ghost is, in seconds into the track** — `None` with it off or nothing
+    /// loaded.
+    pub fn ghost_seconds(&self) -> Option<f64> {
+        let rate = self.source_rate.load(Ordering::Relaxed);
+        (rate > 0 && self.ghost.load(Ordering::Relaxed))
+            .then(|| f64::from_bits(self.ghost_at.load(Ordering::Relaxed)) / f64::from(rate))
     }
 
     /// Where the playhead is, as time into the track; `None` with nothing loaded. In the
@@ -517,6 +547,19 @@ struct Deck {
     /// **Its key lock's stretcher** (#482), made by [`Decks::sized`]; `None` built without
     /// the `keylock` feature, or if the library could not make one.
     lock: Option<KeyLock>,
+    /// **Its ghost** (#514): the second playhead, heard only on the cue.
+    ghost: Ghost,
+}
+
+/// **A ghost's render-side state** (#514): its own playhead, declick and seeks on the deck's
+/// buffer. Its fade is made by [`Decks::sized`], beside the stream, as the deck's is.
+#[derive(Debug, Default)]
+struct Ghost {
+    /// In source frames.
+    playhead: f64,
+    fade: Option<Fade>,
+    /// The last of its seeks serviced.
+    serviced: u64,
 }
 
 impl Deck {
@@ -529,6 +572,7 @@ impl Deck {
             held: None,
             was_playing: false,
             lock: None,
+            ghost: Ghost::default(),
         }
     }
 
@@ -625,6 +669,7 @@ impl Decks {
         self.scratch = vec![0.0; frames * BUS];
         for deck in &mut self.decks {
             deck.fade = Some(Fade::new(rate));
+            deck.ghost.fade = Some(Fade::new(rate));
             deck.lock = KeyLock::new(rate, frames);
         }
         self.strips = (0..DECKS)
@@ -650,6 +695,14 @@ impl Decks {
             to.playing.store(false, Ordering::Relaxed);
             to.armed.store(false, Ordering::Relaxed);
             to.cue.store(0.0f64.to_bits(), Ordering::Relaxed);
+            // **And no ghost** (#514): it was a place in the track this replaces.
+            to.ghost.store(false, Ordering::Relaxed);
+            to.ghost_at.store(0.0f64.to_bits(), Ordering::Relaxed);
+            slot.ghost.serviced = to.ghost_seq.load(Ordering::Acquire);
+            slot.ghost.playhead = 0.0;
+            if let Some(fade) = slot.ghost.fade.as_mut() {
+                fade.cut();
+            }
             // **Its own trim** (#452), on the same buffer as its samples: the track before it
             // never plays at this one's gain.
             to.trim_db
@@ -803,6 +856,15 @@ impl Decks {
                 );
             }
             cued = mixer.deck(i, scratch, program, cue, cued, fader, pfl);
+        }
+        // **Then each deck's ghost, onto the cue alone** (#514) — after the decks, so the
+        // scratch is free, and whether or not its deck is playing: the room and the
+        // headphones are different questions.
+        for (i, deck) in self.decks.iter_mut().enumerate() {
+            let scratch = &mut self.scratch[..n];
+            if ghost(deck, &shared[i], device_rate, scratch, plans[i].rate) {
+                cued = mixer.ghost(i, scratch, cue, cued);
+            }
         }
         cued
     }
@@ -1115,6 +1177,58 @@ fn render(
     }
 }
 
+/// **A deck's ghost into `out`** (#514): its deck's buffer read at the ghost's playhead, at
+/// the deck's speed, under its own declick. False, with `out` untouched, while it is silent —
+/// off and faded, or nothing loaded — so the cue bus is not written for nothing.
+///
+/// Varispeed only: a key-locked deck's ghost moves its pitch with its speed. The stretcher is
+/// the deck's, and a second would be a second of everything it costs (#482).
+fn ghost(
+    deck: &mut Deck,
+    shared: &DeckShared,
+    device_rate: u32,
+    out: &mut [f32],
+    rate: f64,
+) -> bool {
+    let Ghost {
+        playhead,
+        fade,
+        serviced,
+    } = &mut deck.ghost;
+    let (Some(buffer), Some(fade)) = (deck.buffer.as_ref(), fade.as_mut()) else {
+        return false;
+    };
+    let frames = buffer.frames() as f64;
+    let earliest = -LEAD_IN_SECONDS * f64::from(buffer.rate);
+    let asked = shared.ghost_seq.load(Ordering::Acquire);
+    if asked != *serviced {
+        *serviced = asked;
+        *playhead = f64::from_bits(shared.ghost_to.load(Ordering::Relaxed)).clamp(earliest, frames);
+        // Unrelated audio either side, as a seek's: fade in rather than splice.
+        fade.cut();
+    }
+    // At the end it fades out and stays there, on, until it is moved or turned off.
+    let target = if shared.ghost.load(Ordering::Relaxed) && *playhead < frames {
+        1.0
+    } else {
+        0.0
+    };
+    if fade.is_silent(target) {
+        shared.ghost_at.store(playhead.to_bits(), Ordering::Relaxed);
+        return false;
+    }
+    let step = rate.max(0.0) * f64::from(buffer.rate) / f64::from(device_rate.max(1));
+    let mut at = *playhead;
+    for frame in out.as_chunks_mut::<BUS>().0 {
+        *frame = hermite(&buffer.samples, at);
+        at = (at + step).min(frames);
+    }
+    *playhead = at;
+    fade.apply(out, BUS, target, 1.0);
+    shared.ghost_at.store(at.to_bits(), Ordering::Relaxed);
+    true
+}
+
 /// **A key-locked deck's buffer** (#482): the track at its own speed, resampled to the
 /// device's rate from where the stretcher was fed to, and the stretcher's output at `rate`
 /// into `out`. The stretcher is fed its own delay ahead of the playhead, worked out again at
@@ -1412,6 +1526,106 @@ mod tests {
             (cue_down - cue).abs() < 1e-6 && cue > 0.45,
             "the cue is pre-fader: {cue_down} with it down, {cue} with it up"
         );
+    }
+
+    /// **Two tones, a second each**: 440 Hz then 1 kHz, at the device's rate, so where a
+    /// playhead is can be heard from what it plays.
+    fn two_tones(id: u64) -> Box<Buffer> {
+        let samples = (0..2 * DEVICE as usize)
+            .flat_map(|n| {
+                let hz = if n < DEVICE as usize { 440.0 } else { 1000.0 };
+                let s = (0.5 * (std::f64::consts::TAU * hz * n as f64 / f64::from(DEVICE)).sin())
+                    as f32;
+                [s, s]
+            })
+            .collect();
+        Box::new(Buffer {
+            samples,
+            rate: DEVICE,
+            id,
+            grid: None,
+            trim_db: 0.0,
+            handover: false,
+        })
+    }
+
+    /// **A ghost is heard on the cue and never in the program** — #514, `decks.md` §10. Deck a
+    /// plays its 440 Hz second to the program with its ghost on the 1 kHz one. The program must
+    /// be the same samples with the ghost on as off; the instrument is that the program is not
+    /// silent, and that the cue carries the ghost — the 1 kHz tone, by the formula, sample by
+    /// sample — so an unchanged program is not a ghost that played nowhere.
+    #[test]
+    fn a_ghost_is_heard_on_the_cue_and_never_in_the_program() {
+        let outputs = |ghost: bool, playing: bool| -> (Vec<f32>, Vec<f32>, Arc<Shared>) {
+            let (mut rt, mut handoff, shared) = renderer(4);
+            shared
+                .routing
+                .store(Routing::Separate as u8, Ordering::Relaxed);
+            put(&mut handoff, DeckId::A, two_tones(1));
+            run(&mut rt, 4, 1);
+            let a = &shared.decks[0];
+            a.playing.store(playing, Ordering::Relaxed);
+            if ghost {
+                a.ghost_seek(f64::from(DEVICE));
+                a.ghost.store(true, Ordering::Relaxed);
+            }
+            let out = run(&mut rt, 4, 8);
+            let frames = out.as_chunks::<4>().0;
+            let program = frames.iter().map(|f| f[0]).collect();
+            let cue = frames.iter().map(|f| f[2]).collect();
+            (program, cue, shared)
+        };
+        let (without, quiet, _) = outputs(false, true);
+        let (with, cue, shared) = outputs(true, true);
+        let peak = |v: &[f32]| v[FADED_IN..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(
+            peak(&without) > 0.45,
+            "the program is silent: no deck played"
+        );
+        assert_eq!(with, without, "the ghost reached the program");
+        assert_eq!(peak(&quiet), 0.0, "the cue carried something with no ghost");
+        // **The ghost, by the formula**: a second in is a whole number of 1 kHz cycles, so the
+        // tone it plays starts at phase zero.
+        let tone =
+            |k: usize| 0.5 * (std::f64::consts::TAU * 1000.0 * k as f64 / f64::from(DEVICE)).sin();
+        let worst = cue
+            .iter()
+            .enumerate()
+            .skip(FADED_IN)
+            .map(|(k, s)| (f64::from(*s) - tone(k)).abs())
+            .fold(0.0f64, f64::max);
+        assert!(
+            worst < 2e-3,
+            "the cue is not the ghost's 1 kHz: off by {worst}"
+        );
+        let at = shared.decks[0].ghost_seconds().unwrap();
+        let want = 1.0 + (8 * PERIOD) as f64 / f64::from(DEVICE);
+        assert!((at - want).abs() < 1e-9, "the ghost is at {at}, not {want}");
+
+        // **Whether or not its deck plays**: paused, the program is silent and the ghost
+        // still sounds.
+        let (program, cue, _) = outputs(true, false);
+        assert_eq!(peak(&program), 0.0);
+        assert!(peak(&cue) > 0.45, "a paused deck's ghost is silent");
+    }
+
+    /// **A load takes the ghost off** (#514): it was a place in the track the load replaced.
+    #[test]
+    fn a_load_takes_the_ghost_off() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, two_tones(1));
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        a.ghost_seek(f64::from(DEVICE));
+        a.ghost.store(true, Ordering::Relaxed);
+        run(&mut rt, 2, 1);
+        assert!(
+            a.ghost_seconds().is_some_and(|at| at > 1.0),
+            "no ghost to take off"
+        );
+        put(&mut handoff, DeckId::A, two_tones(2));
+        run(&mut rt, 2, 1);
+        assert_eq!(a.ghost_seconds(), None);
     }
 
     /// **An overview is each stretch's peak, in order** — #426. A track loud for its first

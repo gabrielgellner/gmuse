@@ -121,6 +121,27 @@ offers three:
 
 The routing and the cue mix are in view 5 with the other settings.
 
+## Rehearsing a mix: the ghost
+
+    <leader>a g      deck a's ghost, in or out
+    <leader>a G      deck a's ghost eight bars back
+    <leader>b g      the same, for deck b
+    <leader>b G
+
+**A ghost is the deck the room is hearing, somewhere else, in your headphones only.** While deck a plays on, its ghost
+plays the same track from another place — by default 32 bars before the end of its beat grid, where an outro starts, or
+a minute before the end without one — so the mix out can be practised against the next track before the moment arrives.
+`G` sends it back eight bars to go again.
+
+It is on the cue and never in the mix, so nothing of it reaches the room or a recording. It plays at the deck's speed
+whether the deck is playing or not, and takes the deck's trim but not its EQ: the EQ is what the room hears, and turning
+it to practise a bass swap would be heard there. A pink line on the waveform and `ghost 3:20` beside the time say where
+it is. Loading a track takes it away.
+
+`:deck a ghost 5:20` puts it somewhere, `:deck a ghost +8` moves it on eight beats (seconds without a grid), and
+`:deck a ghost off` takes it away. Still to come: the other deck synced to the ghost, and keeping what you found as hot
+cues.
+
 ## Matching speed
 
 `<leader>4` is the mixer: while mixing, the two decks side by side, mirrored so their meters and faders meet in the

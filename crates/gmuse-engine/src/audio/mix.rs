@@ -229,6 +229,21 @@ impl Mixer {
         cued || now
     }
 
+    /// **A deck's ghost onto the cue bus, and nowhere else** (#514): at the deck's trim, as
+    /// the trim has glided to, and before no fader — a ghost is not in the program to be
+    /// faded out of it. `cued` says whether the cue bus holds something already; it does now.
+    pub fn ghost(&mut self, i: usize, ghost: &[f32], cue: &mut [f32], cued: bool) -> bool {
+        let trim = self.trims.get(i).map_or(1.0, |glide| glide.now);
+        for (to, from) in cue.iter_mut().zip(ghost) {
+            if cued {
+                *to += from * trim;
+            } else {
+                *to = from * trim;
+            }
+        }
+        true
+    }
+
     /// **The buses onto the device's outputs**, per the routing. A routing the device has too
     /// few outputs for plays combined until one with enough is there, so the cue is never
     /// routed to outputs that do not exist.

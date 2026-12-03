@@ -82,6 +82,8 @@ meter_over          = { fg = "red" }
 waveform            = { fg = "blue" }
 # The playhead's line across a deck's waveform: text, edged in crust so it stands off the blue.
 playhead            = { fg = "text", bg = "crust" }
+# A deck's ghost across its waveform (#514): where the headphones are, in pink.
+ghost               = { fg = "pink", bg = "crust" }
 # A channel's fader beside its meter, as vimtracker's: overlay on mantle.
 fader               = { fg = "overlay0" }
 fader_track         = { bg = "mantle" }

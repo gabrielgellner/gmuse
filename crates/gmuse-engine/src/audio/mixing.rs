@@ -114,6 +114,10 @@ pub struct Deck {
     pub eq: Eq,
     #[serde(default)]
     pub filter: f32,
+    /// **Its ghost, in seconds into the track** — #514, `None` with it off. It moves at the
+    /// deck's `rate` whether or not the deck plays, and a reader extrapolates it so.
+    #[serde(default)]
+    pub ghost: Option<f64>,
 }
 
 /// **How far a deck may stray from where it should be** before that is news.
@@ -129,13 +133,24 @@ impl Mixing {
     /// predicts — that is the steady stream §7.8 forbids — only for landing somewhere
     /// else: a seek, a cue, a load, the end of the track.
     pub fn worth_saying(said: &Mixing, after: Duration, now: &Mixing) -> bool {
+        // **The ghost is a position too** (#514): news for landing somewhere, or for coming
+        // or going, and not for moving on.
         let knobs = |m: &Mixing| Mixing {
-            decks: m.decks.map(|d| Deck { at: None, ..d }),
+            decks: m.decks.map(|d| Deck {
+                at: None,
+                ghost: d.ghost.map(|_| 0.0),
+                ..d
+            }),
             ..m.clone()
         };
         if knobs(said) != knobs(now) {
             return true;
         }
+        let strayed = |expected: Option<f64>, is: Option<f64>| match (expected, is) {
+            (Some(e), Some(a)) => (e - a).abs() > STRAY,
+            (None, None) => false,
+            _ => true,
+        };
         said.decks.iter().zip(&now.decks).any(|(was, is)| {
             let expected = was.at.map(|at| {
                 at + if was.playing {
@@ -144,11 +159,10 @@ impl Mixing {
                     0.0
                 }
             });
-            match (expected, is.at) {
-                (Some(e), Some(a)) => (e - a).abs() > STRAY,
-                (None, None) => false,
-                _ => true,
-            }
+            let ghost = was
+                .ghost
+                .map(|at| ghost_after(at, after, was.rate, was.length));
+            strayed(expected, is.at) || strayed(ghost, is.ghost)
         })
     }
 }
@@ -158,13 +172,26 @@ impl Mixing {
     /// at its rate and stopped at its end. What a reader holding the last snapshot shows.
     pub fn advanced(&self, by: Duration) -> Mixing {
         let mut on = self.clone();
-        for deck in on.decks.iter_mut().filter(|d| d.playing) {
+        for deck in on.decks.iter_mut() {
+            deck.ghost = deck
+                .ghost
+                .map(|at| ghost_after(at, by, deck.rate, deck.length));
+            if !deck.playing {
+                continue;
+            }
             if let (Some(at), Some(length)) = (deck.at, deck.length) {
                 deck.at = Some((at + by.as_secs_f64() * deck.rate).min(length));
             }
         }
         on
     }
+}
+
+/// **Where a ghost at `at` is `after` later** (#514): on at the deck's rate, playing or not,
+/// and stopped at the end as the render step stops it.
+fn ghost_after(at: f64, after: Duration, rate: f64, length: Option<f64>) -> f64 {
+    let on = at + after.as_secs_f64() * rate;
+    length.map_or(on, |length| on.min(length.max(at)))
 }
 
 #[cfg(test)]
@@ -188,6 +215,7 @@ mod tests {
             trim: 0.0,
             eq: Eq::flat(),
             filter: 0.0,
+            ghost: None,
         };
         Mixing {
             mode: crate::audio::Mode::Listen,
@@ -317,5 +345,43 @@ mod tests {
         assert_eq!(body["decks"][1]["at"], serde_json::Value::Null);
         let back: Mixing = serde_json::from_value(body).expect("reads back");
         assert_eq!(back, playing_at(12.5, 1.0));
+    }
+
+    /// **A ghost is a position, not a knob** — #514. Moving on at the deck's rate is not news,
+    /// paused deck or not; landing elsewhere is, and so is coming or going. The instrument is
+    /// that the same move of the deck's own position is not news either, and a jump of it is.
+    #[test]
+    fn a_ghost_moving_on_is_not_news_and_landing_elsewhere_is() {
+        let mut said = idle();
+        said.decks[0].length = Some(300.0);
+        said.decks[0].at = Some(10.0);
+        said.decks[0].rate = 1.04;
+        said.decks[0].ghost = Some(200.0);
+        let after = Duration::from_secs(2);
+        let mut now = said.clone();
+        now.decks[0].ghost = Some(200.0 + 2.0 * 1.04);
+        assert!(
+            !Mixing::worth_saying(&said, after, &now),
+            "a paused deck's ghost moving on at its rate was news"
+        );
+        assert_eq!(said.advanced(after).decks[0].ghost, now.decks[0].ghost);
+        let mut jumped = now.clone();
+        jumped.decks[0].ghost = Some(100.0);
+        assert!(
+            Mixing::worth_saying(&said, after, &jumped),
+            "a ghost moved, unsaid"
+        );
+        let mut gone = now.clone();
+        gone.decks[0].ghost = None;
+        assert!(
+            Mixing::worth_saying(&said, after, &gone),
+            "a ghost went, unsaid"
+        );
+        // The deck itself, paused, is not moved on by the advance — only its ghost is.
+        assert_eq!(said.advanced(after).decks[0].at, Some(10.0));
+        // **And stops at the end**, as the render step stops it.
+        let mut late = said.clone();
+        late.decks[0].ghost = Some(299.0);
+        assert_eq!(late.advanced(after).decks[0].ghost, Some(300.0));
     }
 }

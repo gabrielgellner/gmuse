@@ -124,12 +124,20 @@ pub fn playhead(at: f64, length: f64, columns: usize, cell: Cell) -> (usize, usi
     (x / cell.across, x % cell.across)
 }
 
-/// **The playhead's cell**: the slice of the waveform under cell `column`, with a line the
-/// height of the cell centred on pixel `pixel` of it, in `line`, edged a pixel each side in
-/// `edge` so it stands off the waveform it crosses. One cell across, so moving the line is
-/// sending this rather than the whole waveform again.
+/// **A line across the waveform**: the playhead's, or its ghost's (#514). At pixel `pixel` of
+/// its cell, in `line`, edged a pixel each side in `edge` so it stands off what it crosses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Line {
+    pub pixel: usize,
+    pub line: [u8; 3],
+    pub edge: [u8; 3],
+}
+
+/// **A cell with lines through it**: the slice of the waveform under cell `column`, and each
+/// of `lines` the height of the cell, later ones over earlier. One cell across, so moving a
+/// line is sending this rather than the whole waveform again.
 ///
-/// The line is kept whole inside the cell: near an edge it sits up to half its width from the
+/// A line is kept whole inside the cell: near an edge it sits up to half its width from its
 /// pixel, where cutting it would make it thinner in the cells either side of a crossing.
 #[allow(clippy::too_many_arguments)]
 pub fn head_picture(
@@ -138,17 +146,16 @@ pub fn head_picture(
     rows: usize,
     cell: Cell,
     rgb: [u8; 3],
-    (line, edge): ([u8; 3], [u8; 3]),
-    (column, pixel): (usize, usize),
+    column: usize,
+    lines: &[Line],
 ) -> Picture {
     let (width, height) = (columns * cell.across, rows * cell.down);
     let from = column * cell.across;
     let mut rgba = paint(overview, width, from..from + cell.across, height, rgb);
     let wide = cell.line().min(cell.across);
-    // Where the line may start: leaving a pixel each side for its edge, where there is room.
+    // Where a line may start: leaving a pixel each side for its edge, where there is room.
     let room = cell.across - wide;
     let (first, last) = if room >= 2 { (1, room - 1) } else { (0, room) };
-    let start = pixel.saturating_sub(wide / 2).clamp(first, last);
     let mut set = |x: usize, rgb: [u8; 3]| {
         for y in 0..height {
             let at = (y * cell.across + x) * 4;
@@ -156,14 +163,17 @@ pub fn head_picture(
             rgba[at + 3] = 255;
         }
     };
-    if start > 0 {
-        set(start - 1, edge);
-    }
-    if start + wide < cell.across {
-        set(start + wide, edge);
-    }
-    for x in start..start + wide {
-        set(x, line);
+    for Line { pixel, line, edge } in lines {
+        let start = pixel.saturating_sub(wide / 2).clamp(first, last);
+        if start > 0 {
+            set(start - 1, *edge);
+        }
+        if start + wide < cell.across {
+            set(start + wide, *edge);
+        }
+        for x in start..start + wide {
+            set(x, *line);
+        }
     }
     Picture {
         width: cell.across,
@@ -174,18 +184,18 @@ pub fn head_picture(
     }
 }
 
-/// What a playhead's cell shows, as one number: it changes as the line moves a pixel.
+/// What a cell with lines shows, as one number: it changes as a line moves a pixel.
 pub fn head_key(
     overview: &[u8],
     columns: usize,
     rows: usize,
     cell: Cell,
     rgb: [u8; 3],
-    colours: ([u8; 3], [u8; 3]),
-    at: (usize, usize),
+    column: usize,
+    lines: &[Line],
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (overview, columns, rows, cell, rgb, colours, at).hash(&mut hasher);
+    (overview, columns, rows, cell, rgb, column, lines).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -329,14 +339,21 @@ mod tests {
     /// the picture's own pixels.
     #[test]
     fn the_playheads_cell_is_its_slice_of_the_waveform_with_a_line() {
-        let (rgb, colours) = ([1, 2, 3], ([9, 9, 9], [5, 5, 5]));
+        let rgb = [1, 2, 3];
+        let at = |pixel| {
+            [Line {
+                pixel,
+                line: [9, 9, 9],
+                edge: [5, 5, 5],
+            }]
+        };
         let whole = picture(&half(), 4, 2, CELL, rgb);
         let pixel = |p: &Picture, x: usize, y: usize| {
             let at = (y * p.width + x) * 4;
             p.rgba[at..at + 4].to_vec()
         };
         // Cell 3 is in the silent half; cell 0 in the loud. Centred on 5, the line is 4 and 5.
-        let quiet = head_picture(&half(), 4, 2, CELL, rgb, colours, (3, 5));
+        let quiet = head_picture(&half(), 4, 2, CELL, rgb, 3, &at(5));
         assert_eq!((quiet.width, quiet.height, quiet.columns), (8, 32, 1));
         for y in 0..32 {
             for x in [4, 5] {
@@ -354,7 +371,7 @@ mod tests {
             "silence is clear"
         );
         // At the cell's first pixel the line stays whole inside it, its edge on pixel 0.
-        let loud = head_picture(&half(), 4, 2, CELL, rgb, colours, (0, 0));
+        let loud = head_picture(&half(), 4, 2, CELL, rgb, 0, &at(0));
         assert_eq!(pixel(&loud, 0, 0), [5, 5, 5, 255]);
         assert_eq!(pixel(&loud, 2, 0), [9, 9, 9, 255]);
         assert_eq!(pixel(&loud, 5, 0), pixel(&whole, 5, 0));
@@ -368,7 +385,7 @@ mod tests {
             across: 20,
             down: 40,
         };
-        let wide = head_picture(&half(), 4, 2, fine, rgb, colours, (0, 10));
+        let wide = head_picture(&half(), 4, 2, fine, rgb, 0, &at(10));
         assert_eq!(
             (0..20)
                 .filter(|x| pixel(&wide, *x, 0) == [9, 9, 9, 255])
@@ -376,9 +393,45 @@ mod tests {
             4
         );
         assert_ne!(
-            head_key(&half(), 4, 2, CELL, rgb, colours, (3, 5)),
-            head_key(&half(), 4, 2, CELL, rgb, colours, (3, 6)),
+            head_key(&half(), 4, 2, CELL, rgb, 3, &at(5)),
+            head_key(&half(), 4, 2, CELL, rgb, 3, &at(6)),
             "a pixel's move is a new cell"
+        );
+    }
+
+    /// **Two lines in one cell, the later on top** (#514): a ghost and the playhead in the same
+    /// cell are both drawn, and where they overlap the playhead — given last — is what shows.
+    #[test]
+    fn two_lines_in_a_cell_are_both_drawn_the_later_on_top() {
+        let ghost = Line {
+            pixel: 2,
+            line: [7, 7, 7],
+            edge: [5, 5, 5],
+        };
+        let head = Line {
+            pixel: 5,
+            line: [9, 9, 9],
+            edge: [5, 5, 5],
+        };
+        let p = head_picture(&half(), 4, 2, CELL, [1, 2, 3], 3, &[ghost, head]);
+        let at = |x: usize| p.rgba[x * 4..x * 4 + 3].to_vec();
+        // The ghost is pixels 1 and 2, the playhead 4 and 5; the ghost's right edge, 3, is
+        // the playhead's left edge too.
+        assert_eq!((at(1), at(2)), (vec![7, 7, 7], vec![7, 7, 7]));
+        assert_eq!((at(4), at(5)), (vec![9, 9, 9], vec![9, 9, 9]));
+        let over = head_picture(
+            &half(),
+            4,
+            2,
+            CELL,
+            [1, 2, 3],
+            3,
+            &[ghost, Line { pixel: 2, ..head }],
+        );
+        assert_eq!(
+            over.rgba[2 * 4..2 * 4 + 3],
+            [9, 9, 9],
+            "the ghost drawn over the playhead"
         );
     }
 
