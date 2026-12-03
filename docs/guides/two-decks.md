@@ -169,6 +169,9 @@ track in is: set its cue on its 1, sync it, and press play; it comes in 1 on 1, 
 double the other's tempo a bar of one is not a bar of the other, and it comes in on the next beat. Pressing `x` again
 while it waits — or pausing, or cue — cancels the start rather than starting it.
 
+**1 on 1 is a setting, on to start with**: `sync_bars` in the settings view, or `:toggle sync_bars`. Off, a synced start
+comes in on the other's next beat, wherever that is in the bar — for a track you mean to bring in off the one.
+
 It needs both tracks' **beat grids**, which `gmuse-tools beats` measures and `gmuse shelf apply` records — a track
 without one is refused, and the status line says which. It is also refused where the tempos are too far apart for the
 pitch fader at half, as is or double. Some rules it keeps:

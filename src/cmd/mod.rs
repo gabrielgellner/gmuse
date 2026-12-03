@@ -304,6 +304,8 @@ pub enum SettingKey {
     Routing,
     /// Combined routing's blend of program and cue, a percentage toward the cue — #412.
     CueMix,
+    /// Whether a synced start lands 1 on 1 — #509.
+    SyncBars,
 }
 
 /// Which loudness tag to follow, per ReplayGain 2.0.
@@ -377,7 +379,7 @@ impl SettingKey {
             // **The playhead's**, which the engine holds — #391.
             SettingKey::PrevRestartsAfter => None,
             // **The mixer's**, which the engine's render step runs — #412.
-            SettingKey::Routing | SettingKey::CueMix => None,
+            SettingKey::Routing | SettingKey::CueMix | SettingKey::SyncBars => None,
 
             // **A view's own**, and meaningless to a process with no screen.
             SettingKey::AlbumHeaders => Some("album headers are a view's layout"),
@@ -417,6 +419,7 @@ impl SettingKey {
             SettingKey::PrevRestartsAfter => "prev_restarts_after",
             SettingKey::Routing => "routing",
             SettingKey::CueMix => "cue_mix",
+            SettingKey::SyncBars => "sync_bars",
         }
     }
 
@@ -437,6 +440,7 @@ impl SettingKey {
             "prev_restarts_after" => SettingKey::PrevRestartsAfter,
             "routing" => SettingKey::Routing,
             "cue_mix" => SettingKey::CueMix,
+            "sync_bars" => SettingKey::SyncBars,
             _ => return None,
         })
     }
@@ -457,6 +461,7 @@ impl SettingKey {
         SettingKey::PrevRestartsAfter,
         SettingKey::Routing,
         SettingKey::CueMix,
+        SettingKey::SyncBars,
     ];
 }
 

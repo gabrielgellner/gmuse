@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 
 use super::Routing;
 
+fn on() -> bool {
+    true
+}
+
 /// Every knob, as the engine has it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mixing {
@@ -38,6 +42,9 @@ pub struct Mixing {
     pub keylock: bool,
     /// 0.0 all program to 1.0 all cue, in the headphones.
     pub cue_mix: f32,
+    /// **Whether a synced start lands 1 on 1** — #509.
+    #[serde(default = "on")]
+    pub sync_bars: bool,
     pub routing: Routing,
     /// How many outputs the device has, which says whether the routing is in effect.
     pub outputs: usize,
@@ -195,6 +202,7 @@ mod tests {
             pfl: false,
             keylock: false,
             cue_mix: 0.5,
+            sync_bars: true,
             routing: Routing::Combined,
             outputs: 2,
             recording: false,

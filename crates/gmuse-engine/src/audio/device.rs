@@ -458,6 +458,9 @@ pub fn process(rt: &mut Rt, out: &mut [f32], clock: RenderClock) {
         if let Some(decks) = rt.decks.as_mut() {
             listening = decks.mix(
                 &rt.shared.decks,
+                rt.shared
+                    .sync_bars
+                    .load(std::sync::atomic::Ordering::Relaxed),
                 &mut rt.mixer,
                 rt.rate,
                 channel,

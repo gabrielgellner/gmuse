@@ -1433,6 +1433,14 @@ fn apply(
             player.set_cue_mix(mix);
             false
         }
+        Instruction::SyncBars(to) => {
+            player.set_sync_bars(match to {
+                crate::instruction::Switch::On => true,
+                crate::instruction::Switch::Off => false,
+                crate::instruction::Switch::Flip => !player.sync_bars(),
+            });
+            false
+        }
         Instruction::Enter(to) => {
             // The loop above takes modes first, to say a refusal; this is for any other caller.
             let _ = enter(player, held, to);

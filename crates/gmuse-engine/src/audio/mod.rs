@@ -617,6 +617,9 @@ pub struct Shared {
     /// **The cue mix**, 0.0 all program to 1.0 all cue, as `f32` bits; at 0.5 both are at
     /// full level. Only combined routing has one output to blend onto.
     pub cue_mix: AtomicU32,
+    /// **A synced start lands 1 on 1** — #509: off, it takes the other deck's next beat, for a
+    /// track brought in off the bar on purpose. On unless set otherwise.
+    pub sync_bars: AtomicBool,
     /// A [`Routing`], as `u8`.
     pub routing: AtomicU8,
     /// A [`Mode`], as `u8` — #453. Not read by the render step: a mode is which channels are
@@ -860,6 +863,7 @@ impl Shared {
             pfl: AtomicBool::new(false),
             keylock: AtomicBool::new(false),
             cue_mix: AtomicU32::new(0.5f32.to_bits()),
+            sync_bars: AtomicBool::new(true),
             routing: AtomicU8::new(Routing::Combined as u8),
             mode: AtomicU8::new(Mode::Listen as u8),
             handback: AtomicU8::new(0),
@@ -1913,6 +1917,16 @@ impl PlayerHandle {
         f32::from_bits(self.shared.cue_mix.load(Ordering::Relaxed))
     }
 
+    /// **Whether a synced start waits for the same place in the bar** — #509: on, 1 on 1; off,
+    /// the other deck's next beat.
+    pub fn set_sync_bars(&self, on: bool) {
+        self.shared.sync_bars.store(on, Ordering::Relaxed);
+    }
+
+    pub fn sync_bars(&self) -> bool {
+        self.shared.sync_bars.load(Ordering::Relaxed)
+    }
+
     /// **How the buses reach the outputs** — #412. Kept even when this device has too few
     /// outputs for it, which then plays combined: a routing is a choice about the setup, and
     /// a four-output interface plugged in later should find it made. [`Self::outputs`] says
@@ -1989,6 +2003,7 @@ impl PlayerHandle {
             pfl: self.pfl(),
             keylock: self.keylock(),
             cue_mix: self.cue_mix(),
+            sync_bars: self.sync_bars(),
             routing: self.routing(),
             outputs: self.outputs(),
             recording: self.recording(),

@@ -202,6 +202,11 @@ impl Knob {
                             Some(Reading::Number(50.0)),
                             "how much of the cue is in the headphones",
                         ),
+                        K::SyncBars => (
+                            Kind::Switch,
+                            on(true),
+                            "a synced start comes in 1 on 1; off, on the next beat",
+                        ),
                     };
                     (key.name().to_string(), kind, default, meaning)
                 }

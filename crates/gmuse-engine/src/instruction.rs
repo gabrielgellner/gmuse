@@ -78,6 +78,8 @@ pub enum Instruction {
     Routing(crate::audio::Routing),
     /// **The cue mix**, 0.0 all program to 1.0 all cue — #412. A setting.
     CueMix(f32),
+    /// **Whether a synced start lands 1 on 1** — #509. A setting.
+    SyncBars(Switch),
     /// **Record the program bus**, or stop — #412. Where it goes is the engine's to know.
     Record(bool),
     /// **Into DJ mode, or back to listening** — #453. Entering hands what is playing to a
