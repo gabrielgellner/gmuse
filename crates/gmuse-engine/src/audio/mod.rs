@@ -1907,28 +1907,36 @@ impl PlayerHandle {
     /// **Where the beats fall on what is on a deck** — #442, or `None` with nothing loaded or
     /// nothing measured.
     pub fn deck_grid(&self, deck: deck::DeckId) -> Option<deck::Grid> {
-        self.grids.lock().ok()?[deck.index()].grid
+        self.landed(deck)?.grid
+    }
+
+    /// What is known about the buffer a deck holds now — #495, by its id.
+    fn landed(&self, deck: deck::DeckId) -> Option<deck::Landed> {
+        let on = self.deck(deck).loaded.load(Ordering::Acquire);
+        deck::on_deck(&self.grids.lock().ok()?[deck.index()], on)
+    }
+
+    /// Both overviews of the buffer a deck holds now — #495, by its id.
+    fn glance(&self, deck: deck::DeckId) -> Option<(deck::Overview, deck::Overview)> {
+        let on = self.deck(deck).loaded.load(Ordering::Acquire);
+        deck::on_deck(&self.overviews.lock().ok()?[deck.index()], on)
     }
 
     /// **Which recording is on a deck** — #464, or `None` with nothing loaded or a file the
     /// library was not asked about.
     pub fn deck_recording(&self, deck: deck::DeckId) -> Option<deck::Recording> {
-        self.grids.lock().ok()?[deck.index()].recording
+        self.landed(deck)?.recording
     }
 
     /// **The overview of what is on a deck** — #426, or `None` with nothing loaded yet.
     pub fn deck_overview(&self, deck: deck::DeckId) -> Option<deck::Overview> {
-        self.overviews.lock().ok()?[deck.index()]
-            .as_ref()
-            .map(|(whole, _)| Arc::clone(whole))
+        self.glance(deck).map(|(whole, _)| whole)
     }
 
     /// **The detail of what is on a deck** — #468: a peak each fiftieth of a second, for the
     /// view that scrolls it past a playhead.
     pub fn deck_detail(&self, deck: deck::DeckId) -> Option<deck::Overview> {
-        self.overviews.lock().ok()?[deck.index()]
-            .as_ref()
-            .map(|(_, detail)| Arc::clone(detail))
+        self.glance(deck).map(|(_, detail)| detail)
     }
 
     /// **Every meter since the last read, and a fresh window** — #426. One reader: the
@@ -2357,6 +2365,88 @@ pub(crate) mod tests {
             f.write_all(&v.to_le_bytes()).unwrap();
         }
         f.flush().unwrap();
+    }
+
+    /// **A deck's new track is never shown with the last one's waveform or grid** — #495. A two
+    /// second track at 128 is on deck b; a three second one at 100 is loaded over it, and the
+    /// deck is asked, as fast as it will answer, until the loader says it landed. Whenever the
+    /// mixing says three seconds, the detail must be three seconds' worth and the grid the new
+    /// one. The instrument is the news: some of those asks must come before it, or the window
+    /// the race lived in was never looked at.
+    #[test]
+    fn a_decks_new_track_comes_with_its_own_waveform() {
+        use deck::{DeckId, DeckNews, Grid};
+        let dir = std::env::temp_dir().join(format!("gmuse-landing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (short, long) = (dir.join("two.wav"), dir.join("three.wav"));
+        wav(&short, 48_000 * 2);
+        wav(&long, 48_000 * 3);
+        let grid = |bpm: u32| Grid {
+            bpm_milli: bpm * 1000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        };
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let load = |path: &std::path::Path, bpm: u32| {
+            player
+                .load_deck(
+                    DeckId::B,
+                    path.to_path_buf(),
+                    deck::Known {
+                        grid: Some(grid(bpm)),
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap();
+        };
+        let landed = |player: &PlayerHandle| {
+            matches!(
+                player.events().try_recv(),
+                Ok(PlayerEvent::Deck {
+                    deck: DeckId::B,
+                    news: DeckNews::Loaded { .. },
+                })
+            )
+        };
+        load(&short, 128);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !landed(&player) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the first never landed"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        load(&long, 100);
+        let mut early = 0;
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the second never landed"
+            );
+            if landed(&player) {
+                break;
+            }
+            if player.mixing().decks[1]
+                .length
+                .is_some_and(|l| (l - 3.0).abs() < 1e-6)
+            {
+                early += 1;
+                let detail = player.deck_detail(DeckId::B).map(|d| d.len());
+                assert_eq!(
+                    detail,
+                    Some(3 * deck::DETAIL_PER_SECOND),
+                    "three seconds on the deck, and the detail of another"
+                );
+                assert_eq!(player.deck_grid(DeckId::B), Some(grid(100)));
+            }
+        }
+        assert!(early > 0, "the deck was never asked before the news");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **A deck says it is loaded when it has the track, and plays it** — #416. The news

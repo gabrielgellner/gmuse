@@ -266,7 +266,20 @@ impl DeckShared {
 /// **Each deck's overviews, for asking** — #426: the whole track at a glance, and its detail
 /// at [`DETAIL_PER_SECOND`] (#468). A lock, because it is the loader and whoever asks that
 /// share it, and the render step never sees it.
-pub type Overviews = Arc<std::sync::Mutex<[Option<(Overview, Overview)>; DECKS]>>;
+///
+/// **Kept by the buffer's id, and written before the buffer is handed over** — #495. They were
+/// written when the loader next saw the track had landed, a tick after the render step took
+/// it; in between, a deck's length was the new track's and its overview the last one's, or
+/// none, and a view asking then cached that answer for the new track. Now whoever asks reads
+/// the entry for the id the deck holds, which is there before the deck can hold it.
+pub type Overviews = Arc<std::sync::Mutex<[Vec<(u64, (Overview, Overview))>; DECKS]>>;
+
+/// **The entry for the buffer a deck holds**, of those kept by id — #495.
+pub fn on_deck<T: Clone>(kept: &[(u64, T)], loaded: u64) -> Option<T> {
+    kept.iter()
+        .find(|(id, _)| *id == loaded)
+        .map(|(_, t)| t.clone())
+}
 
 /// **How far before its top a deck can be put** — #475: silence ahead of the first frame,
 /// with the grid carried on back into it, so a track whose music starts on its first beat
@@ -319,8 +332,8 @@ pub struct Landed {
     pub recording: Option<Recording>,
 }
 
-/// **Each deck's [`Landed`], for asking** — set when its track lands, as the overview is.
-pub type Grids = Arc<std::sync::Mutex<[Landed; DECKS]>>;
+/// **Each deck's [`Landed`], for asking** — kept by id as the overviews are (#495).
+pub type Grids = Arc<std::sync::Mutex<[Vec<(u64, Landed)>; DECKS]>>;
 
 /// What the loader said about a load.
 #[derive(Debug, Clone, PartialEq)]
@@ -398,8 +411,7 @@ pub(super) fn run(
         clippy::type_complexity,
         reason = "one load in flight, its parts named where it is taken apart"
     )]
-    let mut handed: Vec<(DeckId, u64, PathBuf, Duration, (Overview, Overview), Landed)> =
-        Vec::new();
+    let mut handed: Vec<(DeckId, u64, PathBuf, Duration, Overview)> = Vec::new();
     let say = |deck: DeckId, news: DeckNews| {
         let _ = events.try_send(PlayerEvent::Deck { deck, news });
     };
@@ -443,29 +455,37 @@ pub(super) fn run(
         {
             let duration =
                 Duration::from_secs_f64(load.buffer.frames() as f64 / f64::from(load.buffer.rate));
-            handed.push((load.deck, load.buffer.id, path, duration, glance, landed));
+            // **Kept before it is handed over** (#495), so whoever asks about the buffer a deck
+            // holds finds it there from the moment the deck holds it.
+            let (at, id) = (load.deck.index(), load.buffer.id);
+            if let Ok(mut held) = overviews.lock() {
+                held[at].push((id, (Arc::clone(&glance.0), Arc::clone(&glance.1))));
+            }
+            if let Ok(mut held) = grids.lock() {
+                held[at].push((id, landed));
+            }
+            handed.push((load.deck, id, path, duration, glance.0));
             // The ring had a slot, and only this thread pushes.
             let _ = handoff.loads.push(load);
         }
-        handed.retain(|(deck, id, path, duration, glance, landed)| {
+        handed.retain(|(deck, id, path, duration, whole)| {
             let on = shared.decks[deck.index()].loaded.load(Ordering::Acquire);
             if on == *id {
-                // **Kept where anyone may ask for it**, then said: a view that attaches later
-                // asks the handle rather than waiting for a load that has been and gone.
+                // **What the tracks before it left is let go** (#495): kept from before it was
+                // handed over, and asked for by the id the deck holds, so only older ones are
+                // done with — a newer load already kept is on its way.
                 if let Ok(mut held) = overviews.lock() {
-                    held[deck.index()] = Some((Arc::clone(&glance.0), Arc::clone(&glance.1)));
+                    held[deck.index()].retain(|(kept, _)| kept >= id);
                 }
-                // **And its grid, with it** (#442): a deck that has a new track has that
-                // track's grid, or none — never the last one's.
                 if let Ok(mut held) = grids.lock() {
-                    held[deck.index()] = *landed;
+                    held[deck.index()].retain(|(kept, _)| kept >= id);
                 }
                 say(
                     *deck,
                     DeckNews::Loaded {
                         path: path.clone(),
                         duration: *duration,
-                        overview: Arc::clone(&glance.0),
+                        overview: Arc::clone(whole),
                     },
                 );
             }
