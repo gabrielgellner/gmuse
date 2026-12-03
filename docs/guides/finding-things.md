@@ -19,6 +19,13 @@ Typing a capital still asks for case to matter. It never asks for the mark back 
     escape       back to where you were
     enter        go to it
 
+**It moves as every list does.** `^n` and `^p` move down and up, and so do the arrows, whether you are typing or not;
+`^d`/`^u` move half a page and recentre, `^f`/`^b` a page. A picker that opens on its list — the views, a setting's
+values, the mixes — has the rest of a list's keys too: `j`/`k` with a count, `gg`, `G` and `10G`, and `zt`, `zz`, `zb`
+to put the cursor's row at the top, middle or bottom. They are the bindings the views use, so a `:bind` that moves one
+there moves it here. Any other letter starts a search with itself, `/` starts an empty one, and a number then `enter`
+picks that row.
+
 One input, two languages. Anything that parses as a filter **narrows** the candidates; whatever is left over is a
 **fuzzy needle**, ranked over the row as it is drawn:
 

@@ -3588,38 +3588,71 @@ fn handle_picker_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
         KeyCode::Up => return p.move_by(-1),
         KeyCode::Char('n') if ctrl => return p.move_by(1),
         KeyCode::Char('p') if ctrl => return p.move_by(-1),
+        // **The page motions, in the search too** (#493): a control key is never text, so
+        // `^d` there scrolls as it does in the list rather than typing nothing.
+        KeyCode::Char(c @ ('d' | 'u' | 'f' | 'b')) if ctrl => {
+            let cmd = match c {
+                'd' => Command::HalfPageDown,
+                'u' => Command::HalfPageUp,
+                'f' => Command::PageDown,
+                _ => Command::PageUp,
+            };
+            let count = p.take_count();
+            picker_motion(p, &cmd, count);
+            return;
+        }
         _ => {}
+    }
+    // **The list's motions are the views'** (#493): anything not the picker's own — a count, a
+    // number to pick, `/` — goes through the bindings, so `gg`, `G`, `zz`, `zt`, `zb` and the
+    // rest mean here what they mean in a list, and a `:bind` that moves one moves it here.
+    if p.focus == Focus::List
+        && !matches!(
+            key.code,
+            KeyCode::Char('/' | '0'..='9') | KeyCode::Backspace
+        )
+    {
+        p.chord.push(Key::from_event(key));
+        let resolved = match bind::resolve(&ui.bindings, crate::cmd::Context::Common, &p.chord) {
+            bind::Resolved::Exact(cmds) => Some(cmds.first().cloned()),
+            bind::Resolved::Prefix => None,
+            bind::Resolved::None => Some(None),
+        };
+        let Some(cmd) = resolved else {
+            return;
+        };
+        let chord = std::mem::take(&mut p.chord);
+        let count = p.take_count();
+        if let Some(cmd) = cmd
+            && picker_motion(p, &cmd, count)
+        {
+            return;
+        }
+        // **Anything else starts a search with what was typed**, as a letter always has: a
+        // chord that came to nothing is the start of a word — `gr` is `green` being typed.
+        let typed: String = chord
+            .iter()
+            .filter(|k| !k.ctrl && !k.alt && !k.cmd)
+            .filter_map(|k| match k.code {
+                KeyCode::Char(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        if !typed.is_empty() {
+            p.focus = Focus::Search;
+            p.input.push_str(&typed);
+            refresh_picker(ui, ctx);
+        }
+        return;
     }
     match (p.focus, key.code) {
         // **The list: moving, counting, and any other letter starts a search with itself.**
         (Focus::List, KeyCode::Char(c @ '0'..='9')) if c != '0' || !p.count.is_empty() => {
             p.count.push(c);
         }
-        (Focus::List, KeyCode::Char('j')) => {
-            let by = p.take_count().unwrap_or(1);
-            p.move_by(by as isize);
-        }
-        (Focus::List, KeyCode::Char('k')) => {
-            let by = p.take_count().unwrap_or(1);
-            p.move_by(-(by as isize));
-        }
-        (Focus::List, KeyCode::Char('g')) => {
-            p.count.clear();
-            p.selected = 0;
-        }
-        (Focus::List, KeyCode::Char('G')) => {
-            p.count.clear();
-            p.selected = p.shown.len().saturating_sub(1);
-        }
         (Focus::List, KeyCode::Char('/')) => {
             p.count.clear();
             p.focus = Focus::Search;
-        }
-        (Focus::List, KeyCode::Char(c)) => {
-            p.count.clear();
-            p.focus = Focus::Search;
-            p.input.push(c);
-            refresh_picker(ui, ctx);
         }
         (Focus::Search, KeyCode::Backspace) => {
             p.input.pop();
@@ -3631,6 +3664,43 @@ fn handle_picker_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
         }
         _ => {}
     }
+}
+
+/// **A list motion in the picker** — #493, vim's, as a list view has them: `Down` and `Up` by a
+/// count, `Top`, `Bottom` (or the row a count names), a page less two rows of overlap, half a
+/// page recentred, and `zt`/`zz`/`zb`. The page is the picker's as it was last drawn. `false`
+/// for anything that is not a motion, which the caller treats as typing.
+fn picker_motion(p: &mut crate::ui::picker::Picker, cmd: &Command, count: Option<usize>) -> bool {
+    let n = count.unwrap_or(1).max(1) as isize;
+    let last = p.shown.len().saturating_sub(1);
+    let height = p.scroll.height.get().max(1) as isize;
+    match cmd {
+        Command::Down => p.move_by(n),
+        Command::Up => p.move_by(-n),
+        Command::Top => p.selected = 0,
+        Command::Bottom => p.selected = count.map_or(last, |row| row.saturating_sub(1).min(last)),
+        Command::PageDown => p.move_by((height - 2).max(1) * n),
+        Command::PageUp => p.move_by(-(height - 2).max(1) * n),
+        Command::HalfPageDown | Command::HalfPageUp => {
+            let half = (height / 2).max(1) * n;
+            p.move_by(if *cmd == Command::HalfPageDown {
+                half
+            } else {
+                -half
+            });
+            // Recentred now, not owed to the next frame as a view's is: the row is known.
+            p.scroll.row.set(p.selected);
+            p.scroll.place(crate::cmd::Place::Centre);
+        }
+        // **From the row the cursor is on now**: a picker has no dividers, so its row is its
+        // index, and `40G zt` places row 40 rather than wherever the last frame left it.
+        Command::Place(place) => {
+            p.scroll.row.set(p.selected);
+            p.scroll.place(*place);
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// `Enter`: **go there, do not play it.**
@@ -9273,7 +9343,11 @@ fn draw_picker(frame: &mut Frame, body: Rect, ui: &Ui, picker: &crate::ui::picke
         .max(12);
     // Two rows of chrome above, one border below.
     let room = usize::from(PICKER_HEIGHT).saturating_sub(5);
-    let first = picker.selected.saturating_sub(room.saturating_sub(1));
+    // **Scrolled as every list is** (#493): the least that keeps the cursor in view, and
+    // where `zz`, `zt`, `zb` or a `^d` put it otherwise.
+    let first = picker
+        .scroll
+        .window(picker.selected, picker.shown.len(), room);
     for (at, c) in picker.shown.iter().enumerate().skip(first).take(room) {
         let selected = at == picker.selected;
         let body_style = if selected {
@@ -9897,7 +9971,7 @@ fn draw_tree(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>) {
 ///
 /// A `Cell` for the same reason `guide_view` is one — only `draw` knows the
 /// pane's height, and nothing outside a frame does.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Scroll {
     top: std::cell::Cell<usize>,
     /// The cursor's **row**, and the pane's visible height, as of the last
@@ -15417,6 +15491,92 @@ mod tests {
             "not above the clock:\n{out}"
         );
         assert_eq!(out.matches(&title).count(), 1, "named twice:\n{out}");
+    }
+
+    /// **The picker's list moves as every list does** — #493. A hundred rows, opened on the
+    /// list: `^n`/`^p`, `j`/`k` with a count, `gg`, `G` and `10G`, `^d`/`^u` recentred, `^f`/`^b`
+    /// a page less two, and `zt`/`zz`/`zb` putting the cursor's row where they say. Each answer
+    /// is worked out from the picker's height as drawn, read once and checked to be a real page,
+    /// and the first visible row is read off the screen — the row at the top of the list — not
+    /// asked of the scroll that put it there.
+    #[test]
+    fn the_pickers_list_moves_as_every_list_does() {
+        use crate::ui::picker::{Candidate, Focus, Picker};
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        let rows: Vec<Candidate> = (0..100)
+            .map(|i| Candidate::runs(format!("row r{i:03}"), Command::Top))
+            .collect();
+        let mut picker = Picker::among("rows", rows);
+        picker.focus = Focus::List;
+        picker.opened_on = Focus::List;
+        ui.picker = Some(picker);
+        refresh_picker(&mut ui, &ctx);
+        let screen = |ui: &Ui| render(ui, &ctx, 140, 50);
+        let at = |ui: &Ui| ui.picker.as_ref().expect("open").selected;
+        // The first row drawn, read off the screen.
+        let top = |ui: &Ui| {
+            let out = screen(ui);
+            let first = out
+                .lines()
+                .find_map(|l| l.find(" r0").map(|i| l[i + 2..i + 5].to_string()))
+                .unwrap_or_else(|| panic!("no rows drawn:\n{out}"));
+            first.parse::<usize>().expect("a row number")
+        };
+        assert_eq!(top(&ui), 0);
+        let room = ui.picker.as_ref().unwrap().scroll.height.get();
+        assert!(room >= 10, "a page of {room} is no page");
+
+        press(&mut ui, &ctx, "^n ^n");
+        assert_eq!(at(&ui), 2);
+        press(&mut ui, &ctx, "^p");
+        assert_eq!(at(&ui), 1);
+        press(&mut ui, &ctx, "j 3 j k");
+        assert_eq!(at(&ui), 4);
+        press(&mut ui, &ctx, "G");
+        assert_eq!(at(&ui), 99);
+        assert_eq!(
+            top(&ui),
+            100 - room,
+            "G scrolled the least that shows the last row"
+        );
+        press(&mut ui, &ctx, "g g");
+        assert_eq!(at(&ui), 0);
+        press(&mut ui, &ctx, "1 0 G");
+        assert_eq!(at(&ui), 9);
+
+        press(&mut ui, &ctx, "^d");
+        let half = room / 2;
+        assert_eq!(at(&ui), 9 + half, "^d moved half a page");
+        assert_eq!(top(&ui), 9 + half - half, "and recentred");
+        press(&mut ui, &ctx, "^u");
+        assert_eq!(at(&ui), 9);
+
+        press(&mut ui, &ctx, "^f");
+        assert_eq!(at(&ui), 9 + room - 2, "a page, less two rows of overlap");
+        press(&mut ui, &ctx, "^b");
+        assert_eq!(at(&ui), 9);
+
+        press(&mut ui, &ctx, "4 0 G z t");
+        assert_eq!(top(&ui), 39, "zt");
+        press(&mut ui, &ctx, "z b");
+        assert_eq!(top(&ui), 39 + 1 - room, "zb");
+        press(&mut ui, &ctx, "z z");
+        assert_eq!(top(&ui), 39 - room / 2, "zz");
+        assert_eq!(at(&ui), 39, "placing moved the cursor");
+
+        // **Anything that is not a motion is typing**, a chord that came to nothing included.
+        press(&mut ui, &ctx, "g r");
+        let p = ui.picker.as_ref().unwrap();
+        assert_eq!((p.focus, p.input.as_str()), (Focus::Search, "gr"));
+        // **And in the search, the control keys still move.**
+        press(&mut ui, &ctx, "backspace backspace ^d");
+        let p = ui.picker.as_ref().unwrap();
+        assert_eq!((p.focus, p.input.as_str()), (Focus::Search, ""));
+        assert_eq!(at(&ui), half, "^d in the search");
+        press(&mut ui, &ctx, "^n");
+        assert_eq!(at(&ui), half + 1, "^n in the search");
     }
 
     /// **`<leader>fm` lists what mixes with the playing deck, and `enter` loads it onto the other
