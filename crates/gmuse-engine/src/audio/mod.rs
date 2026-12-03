@@ -14,6 +14,7 @@
 pub mod deck;
 mod decode;
 pub mod device;
+mod lock;
 pub mod meter;
 pub mod mix;
 pub mod mixing;
@@ -356,6 +357,8 @@ pub enum PlayerCmd {
     /// the record as cut, 1.04 is +4%. Clamped to [`SPEED_RANGE`] by the decoder, and it
     /// persists across tracks as a turntable's pitch fader does.
     Speed(f64),
+    /// **Key lock on the player** — #501: its speed then moves without its pitch.
+    KeyLock(bool),
     /// The answer to [`PlayerEvent::NeedNext`]: what follows the current
     /// track, or `None` if nothing does.
     ///
@@ -609,6 +612,8 @@ pub struct Shared {
     /// **Pre-fader listen on the player's channel** — #412: the channel, after its strip and
     /// before its fader, also goes to the cue bus.
     pub pfl: AtomicBool,
+    /// **Key lock on the player** — #501, as the handle last set it; the decoder has its own.
+    pub keylock: AtomicBool,
     /// **The cue mix**, 0.0 all program to 1.0 all cue, as `f32` bits; at 0.5 both are at
     /// full level. Only combined routing has one output to blend onto.
     pub cue_mix: AtomicU32,
@@ -853,6 +858,7 @@ impl Shared {
             filter: AtomicU32::new(0.0f32.to_bits()),
             position: AtomicU32::new(1.0f32.to_bits()),
             pfl: AtomicBool::new(false),
+            keylock: AtomicBool::new(false),
             cue_mix: AtomicU32::new(0.5f32.to_bits()),
             routing: AtomicU8::new(Routing::Combined as u8),
             mode: AtomicU8::new(Mode::Listen as u8),
@@ -1382,6 +1388,9 @@ impl PlayerHandle {
         d.armed.store(false, Ordering::Relaxed);
         d.pfl.store(false, Ordering::Relaxed);
         self.set_deck_rate(deck, self.speed());
+        // **And its key lock** (#501): a track going into a mix at +4% without its pitch keeps
+        // its pitch on the deck. The player's is only ever on where the build has it.
+        d.keylock.store(self.keylock(), Ordering::Relaxed);
         // **The level carries**: the fader where the player's was, and what the deck's
         // fader cannot reach — it stops at unity, the player's volume does not — in the trim.
         let volume = self.volume();
@@ -1876,6 +1885,23 @@ impl PlayerHandle {
         self.shared.pfl.load(Ordering::Relaxed)
     }
 
+    /// **Key lock on the player, or off** — #501: its speed then moves without its pitch, as a
+    /// deck's does. It stays as set across tracks, as the speed does. Refused in a build
+    /// without it.
+    pub fn set_keylock(&self, on: bool) -> Result<(), DeckRefused> {
+        if on && !deck::KEY_LOCK {
+            return Err(DeckRefused::NoKeyLock);
+        }
+        self.shared.keylock.store(on, Ordering::Relaxed);
+        self.send(PlayerCmd::KeyLock(on));
+        Ok(())
+    }
+
+    /// Whether the player's key is locked.
+    pub fn keylock(&self) -> bool {
+        self.shared.keylock.load(Ordering::Relaxed)
+    }
+
     /// **The cue mix**, 0.0 all program to 1.0 all cue — #412.
     pub fn set_cue_mix(&self, mix: f32) {
         self.shared
@@ -1961,6 +1987,7 @@ impl PlayerHandle {
             },
             filter: band(&shared.filter),
             pfl: self.pfl(),
+            keylock: self.keylock(),
             cue_mix: self.cue_mix(),
             routing: self.routing(),
             outputs: self.outputs(),
@@ -3387,6 +3414,68 @@ pub(crate) mod tests {
             (at - 2.0).abs() < 0.05,
             "the second track ended at {at:.3}s, not 2s"
         );
+    }
+
+    /// **Key lock holds through gapless joins at three speeds** — #501. Two seconds each at 1.0,
+    /// 1.08 and 1.12, key-locked, spliced on as they would be under a tempo target: the first
+    /// has no stretcher, the second makes one mid-stream, and the third is stretched on from it.
+    /// The output is the sum of each over its speed, and the position ends at the last one's two
+    /// seconds — worked here from the speeds; the second join is where the stretcher's read-ahead
+    /// has to be counted, 0.15 s of it. That the stretcher is carried rather than started again
+    /// is not something these numbers tell apart: both are right in length and place.
+    /// And a build without key lock refuses it.
+    #[test]
+    fn key_lock_holds_through_joins_at_three_speeds() {
+        let player = racing();
+        if !deck::KEY_LOCK {
+            assert_eq!(player.set_keylock(true), Err(DeckRefused::NoKeyLock));
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("gmuse-lock-joins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let speeds = [1.0, 1.08, 1.12];
+        let paths: Vec<_> = (0..3).map(|i| dir.join(format!("{i}.wav"))).collect();
+        for path in &paths {
+            wav(path, 96_000);
+        }
+        let source = |i: usize| TrackSource {
+            speed: Some(speeds[i]),
+            ..TrackSource::plain(&paths[i])
+        };
+        assert_eq!(player.set_keylock(true), Ok(()));
+        assert!(player.keylock() && player.mixing().keylock);
+        player.load(source(0));
+        let mut next = 1;
+        let mut loaded = 0;
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let frames = loop {
+            match player.events().recv_timeout(Duration::from_millis(50)) {
+                Ok(PlayerEvent::NeedNext) if next < 3 => {
+                    player.set_next(Some(source(next)));
+                    next += 1;
+                }
+                Ok(PlayerEvent::NeedNext) => player.set_next(None),
+                Ok(PlayerEvent::Loaded { .. }) => loaded += 1,
+                Ok(PlayerEvent::Finished) => {
+                    break player.shared().position_frames.load(Ordering::Relaxed);
+                }
+                Ok(_) | Err(_) => {}
+            }
+            assert!(std::time::Instant::now() < deadline, "never finished");
+        };
+        assert_eq!(loaded, 3, "the joins never happened, so this asks nothing");
+        let want: f64 = speeds.iter().map(|s| 96_000.0 / s).sum();
+        assert!(
+            (frames as f64 - want).abs() < 1_500.0,
+            "{frames} frames out, wanted {want:.0}"
+        );
+        let at = player.position().as_secs_f64();
+        assert!(
+            (at - 2.0).abs() < 0.05,
+            "the last ended at {at:.3}s, not 2s"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **Past the pitch fader's range is its end, not an error** — #405. The `:` line

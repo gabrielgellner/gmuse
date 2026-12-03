@@ -5,7 +5,7 @@ Guidance for Claude Code when working in this repository.
 ## What this is
 
 `gmuse` (Gabriel's MUSical Experience) is a terminal music player and library manager in Rust with a pure-Rust audio
-path — except for a bundled, statically linked libopus, and Signalsmith Stretch for a deck's key lock (#482).
+path — except for a bundled, statically linked libopus, and Signalsmith Stretch for key lock (#482, #501).
 
 **cmus is the origin and no longer the authority.** The interaction model started there and the reference is still
 useful, but the design has outgrown it in three directions that matter when deciding something: the library is an

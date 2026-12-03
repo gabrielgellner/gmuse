@@ -58,6 +58,7 @@ impl Strip {
                 Knob::Eq(Band::Low),
                 Knob::Filter,
                 Knob::Pfl,
+                Knob::KeyLock,
             ],
             Strip::Deck(d) => vec![
                 // **Where it is, first** (#467): the waveform's field, beside the waveform.
@@ -140,7 +141,7 @@ fn label(knob: Knob) -> &'static str {
         Knob::Deck(_, DeckKnob::Position) => "position",
         Knob::Pfl | Knob::Deck(_, DeckKnob::Pfl) => "pfl",
         Knob::Deck(_, DeckKnob::Sync) => "sync",
-        Knob::Deck(_, DeckKnob::KeyLock) => "key lock",
+        Knob::KeyLock | Knob::Deck(_, DeckKnob::KeyLock) => "key lock",
         Knob::Setting(crate::cmd::SettingKey::Routing) => "routing",
         Knob::Setting(crate::cmd::SettingKey::CueMix) => "cue mix",
         Knob::Setting(_) => "setting",

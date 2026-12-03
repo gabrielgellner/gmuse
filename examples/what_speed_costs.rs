@@ -22,7 +22,8 @@
 //! track when it loads, which `time` counts, so a deck's playback costs `deck` less `held`.
 //! `decks-eq` is both playing with each deck's strip engaged and a trim off unity (#452),
 //! so the strips cost `decks-eq` less `decks`. `decks-lock` is both playing key-locked (#482),
-//! so key lock costs `decks-lock` less `decks`.
+//! so key lock costs `decks-lock` less `decks`. `lock` is the player playing key-locked (#501), so
+//! its key lock costs `lock` less the same speed with no mode.
 use std::time::{Duration, Instant};
 
 use gmuse::audio::{PlayerConfig, PlayerEvent, PlayerHandle, TrackSource, null};
@@ -61,6 +62,9 @@ fn main() {
     )
     .expect("a player with no device");
     player.set_speed(speed);
+    if mode.as_deref() == Some("lock") {
+        player.set_keylock(true).expect("built with key lock");
+    }
     if engaged {
         player.set_band(Some(gmuse::audio::Band::Low), 0.5);
     }

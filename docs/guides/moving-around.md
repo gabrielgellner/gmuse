@@ -228,6 +228,11 @@ spot, `P` listens to it, and nothing moves.
 `:speed 0` puts it back as cut. It holds across tracks the way a pitch fader does, up to ±16%, and the playhead keeps
 counting the track's own time, so a seek or a resume still lands where you mean. No key is bound to it yet.
 
+`:keylock` keeps the pitch where it is while the speed moves, as a deck's key lock does — `:keylock on`, `:keylock off`,
+or bare to flip it, and the `key lock` field on the player's strip in the mixer. It stays on across tracks, as the speed
+does, and it goes with the track into a mix and back out: a deck takes the player's key lock, and `:listen` gives the
+player the deck's.
+
 `:tempo 128` brings every track to 128 BPM, each at its own speed: a track measured at 125.00 plays 2.4% fast and one at
 130 a little slow. Half and double time count as the same tempo, so a 64 BPM track plays as cut. A track the target
 cannot reach within ±16%, or with no tempo known, plays as cut too rather than at the edge of the range. `:tempo off`

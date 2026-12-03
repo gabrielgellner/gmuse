@@ -4426,6 +4426,14 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 ui.notify(why);
             }
         }
+        // **The player's key lock** — #501, to whoever has the player.
+        Command::KeyLock(to) => {
+            if let Some(p) = ctx.player
+                && let Err(why) = p.set_keylock(to)
+            {
+                ui.notify(why);
+            }
+        }
         // **The mixer's pre-fader listen** — #412, to whoever has the mixer.
         Command::Pfl(to) => {
             if let Some(p) = ctx.player {
@@ -15143,6 +15151,7 @@ mod tests {
             },
             filter: -0.25,
             pfl: true,
+            keylock: false,
             cue_mix: 0.8,
             routing: crate::audio::Routing::Split,
             outputs: 2,
@@ -15406,6 +15415,7 @@ mod tests {
             },
             filter: 0.0,
             pfl: false,
+            keylock: false,
             cue_mix: 0.5,
             routing: crate::audio::Routing::Combined,
             outputs: 2,

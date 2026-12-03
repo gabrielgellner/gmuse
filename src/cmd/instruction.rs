@@ -119,6 +119,11 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
             Some(true) => Switch::On,
             Some(false) => Switch::Off,
         })),
+        Command::KeyLock(to) => Ok(Instruction::KeyLock(match to {
+            None => Switch::Flip,
+            Some(true) => Switch::On,
+            Some(false) => Switch::Off,
+        })),
         Command::Prev => Ok(Instruction::Prev),
         Command::Rescan => Ok(Instruction::Rescan),
         // **Shuffle on is already a reshuffle**: the engine's `set_mode` draws the next
@@ -277,6 +282,14 @@ mod tests {
         assert!(matches!(of("pfl"), Ok(Instruction::Pfl(Switch::Flip))));
         assert!(matches!(of("pfl on"), Ok(Instruction::Pfl(Switch::On))));
         assert!(matches!(of("pfl off"), Ok(Instruction::Pfl(Switch::Off))));
+        assert!(matches!(
+            of("keylock"),
+            Ok(Instruction::KeyLock(Switch::Flip))
+        ));
+        assert!(matches!(
+            of("keylock on"),
+            Ok(Instruction::KeyLock(Switch::On))
+        ));
         for to in Routing::ALL {
             let got = of(&format!("set routing={}", to.label()));
             assert!(
