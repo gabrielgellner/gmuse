@@ -545,6 +545,19 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 }
                 false
             }
+            // **The focused target** (#517): as a deck is, the refusal naming the deck it was.
+            Ok(Ask::Do(Instruction::Focused(op))) => {
+                held.resuming = None;
+                if let (deck, Err(why)) = player.focused_do(op)
+                    && let Some(engine) = engine.get().and_then(|weak| weak.upgrade())
+                {
+                    engine.publish(&Event::new(
+                        Topic::Engine,
+                        serde_json::json!({ "deck": deck.label(), "refused": why.to_string() }),
+                    ));
+                }
+                false
+            }
             // **The focus** (#516): onto a ghost that is not there is refused, said on `engine`.
             Ok(Ask::Do(Instruction::Focus(to))) => {
                 if let Err(why) = player.set_focus(to)
@@ -1423,6 +1436,11 @@ fn apply(
         Instruction::Deck(deck, op) => {
             // The loop above takes decks first, to say a refusal; this is for any other caller.
             let _ = player.deck_do(deck, op);
+            false
+        }
+        // The loop above takes the focused target first, to say a refusal; for any other caller.
+        Instruction::Focused(op) => {
+            let _ = player.focused_do(op);
             false
         }
         // The loop above takes the focus first, to say a refusal; this is for any other caller.

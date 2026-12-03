@@ -208,6 +208,9 @@ pub struct DeckShared {
     pub ghost_to: AtomicU64,
     /// **Where the ghost is**, in source frames: the render step's.
     pub ghost_at: AtomicU64,
+    /// **The last of `ghost_seq` the render step has done** (#517), so the handle can tell a
+    /// move still on its way from one that has landed, and move on from where it is going.
+    pub ghost_done: AtomicU64,
 }
 
 impl DeckShared {
@@ -242,6 +245,7 @@ impl DeckShared {
             ghost_seq: AtomicU64::new(0),
             ghost_to: AtomicU64::new(0.0f64.to_bits()),
             ghost_at: AtomicU64::new(0.0f64.to_bits()),
+            ghost_done: AtomicU64::new(0),
         }
     }
 
@@ -269,6 +273,24 @@ impl DeckShared {
         self.ghost_to
             .store(to.max(earliest).to_bits(), Ordering::Relaxed);
         self.ghost_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// **Where the ghost is going, in seconds** (#517): where it was last put while the render
+    /// step has not yet put it there, and where it is once it has — so two moves faster than
+    /// a callback add up rather than the second starting from where the first began.
+    pub fn ghost_place(&self) -> Option<f64> {
+        let rate = self.source_rate.load(Ordering::Relaxed);
+        if rate == 0 || !self.ghost.load(Ordering::Relaxed) {
+            return None;
+        }
+        let pending =
+            self.ghost_seq.load(Ordering::Acquire) != self.ghost_done.load(Ordering::Acquire);
+        let frames = if pending {
+            self.ghost_to.load(Ordering::Relaxed)
+        } else {
+            self.ghost_at.load(Ordering::Relaxed)
+        };
+        Some(f64::from_bits(frames) / f64::from(rate))
     }
 
     /// **Where the ghost is, in seconds into the track** — `None` with it off or nothing
@@ -707,6 +729,7 @@ impl Decks {
             to.ghost_playing.store(false, Ordering::Relaxed);
             to.ghost_at.store(0.0f64.to_bits(), Ordering::Relaxed);
             slot.ghost.serviced = to.ghost_seq.load(Ordering::Acquire);
+            to.ghost_done.store(slot.ghost.serviced, Ordering::Release);
             slot.ghost.playhead = 0.0;
             if let Some(fade) = slot.ghost.fade.as_mut() {
                 fade.cut();
@@ -1211,6 +1234,7 @@ fn ghost(
     let asked = shared.ghost_seq.load(Ordering::Acquire);
     if asked != *serviced {
         *serviced = asked;
+        shared.ghost_done.store(asked, Ordering::Release);
         *playhead = f64::from_bits(shared.ghost_to.load(Ordering::Relaxed)).clamp(earliest, frames);
         // Unrelated audio either side, as a seek's: fade in rather than splice.
         fade.cut();

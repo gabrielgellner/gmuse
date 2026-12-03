@@ -106,6 +106,12 @@ pub fn describe(cmd: &Command) -> String {
             "into DJ mode, taking what plays onto deck a".into()
         }
         Command::Enter(crate::audio::Mode::Listen) => "back to listening".into(),
+        // **The named deck's words, for whichever has the focus** (#517).
+        Command::FocusedDeck(verb) => {
+            describe(&Command::Deck(crate::audio::deck::DeckId::A, *verb))
+                .replace("deck a's", "the focused deck's")
+                .replace("deck a", "the focused deck")
+        }
         Command::Focus(gmuse_engine::instruction::FocusTo::Next) => {
             "the deck keys to the next deck or ghost".into()
         }

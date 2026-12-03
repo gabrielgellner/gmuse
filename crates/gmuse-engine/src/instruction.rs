@@ -90,6 +90,9 @@ pub enum Instruction {
     Deck(crate::audio::deck::DeckId, DeckOp),
     /// **Which target the deck keys move** — #516, `deck-navigation.md` N-3.
     Focus(FocusTo),
+    /// **Something done to the focused target** — #517, deck mode's keys. The engine resolves
+    /// the focus where it holds it (D-5); on a ghost, the transport verbs are the ghost's.
+    Focused(DeckOp),
     /// Skip forward, which the engine answers from the queue it owns.
     Next,
     /// **And backward, which is the pool's previous.** Not the inverse of `Next`:

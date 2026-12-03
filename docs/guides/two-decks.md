@@ -121,14 +121,31 @@ offers three:
 
 The routing and the cue mix are in view 5 with the other settings.
 
-## Which deck the keys move
+## Deck mode: the keys move the focused deck
 
-    <leader><Tab>    the next deck or ghost: a, a's ghost, b, b's ghost
+    :mode transport  deck mode, while mixing — the badge says DECK a
+    escape           back to normal mode
+    x                the focused deck: pause or play
+    space            the same
+    c                its cue
+    z                a bar back
+    m a              a hot cue called a, at its playhead
+    ' a              back to its hot cue a
+    tab              the focus to the next deck or ghost
+    <leader><Tab>    the same, from normal mode
 
-**One deck has the focus**, and the deck keys of deck mode (coming next) move it. It shows twice: on the badge, `DJ a`,
-and as `◆` on its strip's title — `deck a ◆ ghost` when it is a's ghost. A ghost that is not there is skipped, and a
-focus on a ghost that goes away moves to its deck. `:focus b` and `:focus a ghost` name one; `:focus` alone is the next.
-The engine holds it, so every view and `gmuse ctl` agree on it.
+**Transport mode while mixing is deck mode.** Listening, transport mode's letters are the player's; mixing, the player
+is silent, so the same letters move **the focused deck** — the bare transport row, without `<leader>a` in front. The
+badge names it: `DECK a`.
+
+**One deck has the focus.** It shows on the badge and as `◆` on its strip's title — `deck a ◆ ghost` when it is a's
+ghost — and `tab` moves it: a, a's ghost, b, b's ghost, skipping a ghost that is not there. **Focused on a ghost, the
+row is the ghost's**: `x` plays the ghost and not the deck, `c` cues it, `z` moves it a bar. A fader or an EQ stays the
+deck's, a ghost having none of its own. A focus on a ghost that goes away moves to its deck.
+
+From the line: `:focus b`, `:focus a ghost`, `:focus` for the next; and `:deck focused toggle` — any deck verb — for
+whichever has it. The engine holds the focus, so every view and `gmuse ctl` agree on it. The motions — a beat, a bar, a
+phrase, with counts — are next.
 
 ## Rehearsing a mix: the ghost
 
