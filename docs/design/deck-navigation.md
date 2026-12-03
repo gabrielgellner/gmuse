@@ -37,6 +37,12 @@ shows (#450), so `33G` goes to the bar the screen calls 33. Before it is bar 0 a
 bar four, a phrase thirty-two. The fallback is honest about being one — the status line says `no grid` where the bar
 number would be — rather than pretending a second is a beat.
 
+**N-10. A phrase is eight bars, and each deck's own** (decided with the author, 2026-12-03). Eight is the common case in
+the music this is for, and the default, a setting (`phrase_bars`). But a track that phrases in sixteens is heard to, and
+**`:phrase 16` sets the focused deck's phrase length** there and then, until the next load brings the default back. The
+beat line says it when it is not the default. A picker of the common lengths, and a track's length kept in the library
+so it comes back next time, are #538.
+
 **`[[` and `]]` are kept for sections**: an intro, a drop, a breakdown, once something can say where they are. That is
 structure analysis, which §1 of the brief has decided in and nothing yet measures; the keys wait for it rather than
 being spent on something nearer.
@@ -74,7 +80,14 @@ to bring a ghost in and take it away; its `x`, `c`, `z` and `v` become the focus
 
 **N-6. `o` is the other deck, once** (D-4's `Other`): `o x` starts the deck that is not focused and leaves focus where
 it was. The register-prefix pattern the spec names, on a key vim spends on something this mode has no use for. _Taste:_
-`o` is a guess at a mnemonic; the derivation is only that it must be a one-shot prefix and not a mode.
+`o` is a guess at a mnemonic, and the author's choice for now (2026-12-03); the derivation is only that it must be a
+one-shot prefix and not a mode.
+
+**N-11. In deck mode `v` is visual mode, and in listen mode it stays next** (decided with the author, 2026-12-03). D-7's
+table gave deck mode's `v` the transport row's "on", a beatjump forward — but deck mode has `j` for a bar on, so that
+meaning was spelled twice, and `v` is what a vim hand reaches for to select. So `v` anchors a selection at the playhead,
+motions extend it, snapped to the grid, and `escape` drops it (#537). Acting on a selection waits for loops: a loop over
+the region first, a ghost looping it second. `z` keeps its "a bar back" — the pinky's backward, in both modes.
 
 **N-7. Focus is drawn** (D-16): the focused strip's border lit, and the mode label naming the target — `-- DECK a --`,
 `-- DECK a ghost --` — so a key never moves a deck you did not mean.
@@ -99,9 +112,15 @@ Motions                         (a count repeats any of them)
   '' , C-o       back to before the last jump; older jumps
 
 Transport row                   (as D-7's table, for the focused target)
-  z / v          a bar back / on — the row's own spelling of k and j
+  z              a bar back — the row's own spelling of k
   x              pause or play
   c              cue
+
+Visual                          (N-11)
+  v              select from the playhead; motions extend it; escape drops it
+
+Phrase                          (N-10)
+  :phrase 16     this deck phrases in sixteens, until the next load
 
 Marks
   m{a-z}         set a hot cue at the playhead
@@ -149,13 +168,11 @@ a verb per key, so a MIDI encoder's tick, a key and a typed line all reach the s
 
 ## 7. Open questions
 
-- **O-1. How long is a phrase?** Eight bars is the common case in the music this is for, and sixteen and thirty-two are
-  real. A setting, `phrase_bars`, defaulting to 8 — or should a track's own structure, once measured, say?
+- **O-1. Decided: eight bars, a setting, and `:phrase n` per deck** (N-10). A picker and a per-recording length are
+  #538.
 - **O-2. Does `$` earn its place?** The bar's last beat is where a fill sits, but a one-beat motion from the next
   downbeat (`j` then `h`) reaches it too. Kept for vim's sake until it proves useless.
-- **O-3. Visual mode for loops.** `v` in vim selects; here it is the transport row's "on". A loop region selected by
-  motions is the natural extension and wants a key that is not `v` — `V`, for a line-wise (bar-wise) selection, is the
-  candidate.
+- **O-3. Decided: `v` is visual mode in deck mode, next in listen mode** (N-11, #537).
 - **O-4. `n` and `N`** are left for search — the next drop, the next quiet bar — once there is something to search by.
 - **O-5. A key for the jumplist forward.** `C-i` is `Tab` (§5). `g C-o`, or nothing until someone misses it.
 
@@ -166,10 +183,13 @@ Milestone _Deck navigation_. Each step is useful on its own, as decks.md §8's a
 1. **Focus in the engine** (#516; N-3, N-4, N-7): a focused target on the mixing, `Tab`, and the border and label that
    show it.
 2. **Deck mode** (#517; N-8): `Context::Deck`, and the transport row and marks addressing the focused target.
-3. **Motions with counts** (#518; §1, N-1): `h l j k { }`, a grid or time, paused on the grid and playing in phase.
+3. **Motions with counts** (#518; §1, N-1, N-10): `h l j k { }`, a grid or time, paused on the grid and playing in
+   phase; `phrase_bars` and `:phrase n`.
 4. **Bar addresses** (#519; §1): `0 $ gg G {n}G`, bar 1 at the grid's first downbeat.
 5. **Hot cues as motions, and the jumplist** (#520; §5): `]'` `['`, `''`, `C-o`.
 6. **The ghost as a target** (#521; N-5): the ghost's keys become the deck's.
 7. **Motions on the beat** (#522; N-2): a playing deck's motion scheduled for the next beat or bar.
 8. **The other deck, once** (#523; N-6): `o`.
 9. **A guide** (#524), _Moving through a track_, once 1–5 are there to teach.
+10. **Visual mode** (#537; N-11): `v` selects by motions, ready for loops.
+11. **Phrase lengths remembered** (#538; N-10): a picker of common lengths, and a track's length kept in the library.

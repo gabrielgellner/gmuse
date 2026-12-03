@@ -311,19 +311,23 @@ independent of browser selection. Load is an explicit command.
 
 The bottom row, after play/pause collapsed into one verb and stop was absorbed into cue:
 
-| Key | Finger | Player mode     | Deck mode        | Abstract meaning             |
-| --- | ------ | --------------- | ---------------- | ---------------------------- |
-| `z` | pinky  | restart / prev  | beatjump back    | backward, in the mode's unit |
-| `x` | ring   | play/pause      | play/pause       | toggle run state             |
-| `c` | middle | return to start | cue              | return to reference point    |
-| `v` | index  | next track      | beatjump forward | forward, in the mode's unit  |
-| `b` | —      | _unbound_       | _unbound_        | reserved                     |
+| Key | Finger | Player mode     | Deck mode     | Abstract meaning              |
+| --- | ------ | --------------- | ------------- | ----------------------------- |
+| `z` | pinky  | restart / prev  | beatjump back | backward, in the mode's unit  |
+| `x` | ring   | play/pause      | play/pause    | toggle run state              |
+| `c` | middle | return to start | cue           | return to reference point     |
+| `v` | index  | next track      | visual mode   | forward; in deck mode, select |
+| `b` | —      | _unbound_       | _unbound_     | reserved                      |
 
 Rationale, flagged as **taste, not derivation**: `b` is the weakest key of the five (index stretch off home position)
 and carried the highest-frequency verb. Shifting next/forward to `v` puts one meaning per key per finger across both
 modes, and `v` is free because stop no longer exists as a verb (D-10, D-14). Known cost: a cmus user pressing `v`
 expecting stop gets next-track. Accepted — stop is absent entirely, so no destructive action is reachable by that
 mistake.
+
+**Deck mode's `v` was revised to visual mode** (2026-12-03, [`deck-navigation.md`](deck-navigation.md) N-11): deck mode
+has `j` for a bar on, so a beatjump forward on `v` was the same meaning twice, and `v` is what a vim hand selects with.
+Listen mode's `v` is unchanged.
 
 `b` stays unbound. If anything claims it, eject/unload is the candidate, since that is what actually replaced stop in DJ
 terms.
