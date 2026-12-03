@@ -117,6 +117,10 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                         }
                         crate::cmd::GhostSpec::At(at) => gmuse_engine::instruction::Ghost::At(*at),
                         crate::cmd::GhostSpec::By(by) => gmuse_engine::instruction::Ghost::By(*by),
+                        crate::cmd::GhostSpec::Play(to) => {
+                            gmuse_engine::instruction::Ghost::Play(switch(*to))
+                        }
+                        crate::cmd::GhostSpec::Cue => gmuse_engine::instruction::Ghost::Cue,
                     }),
                 },
             ))
@@ -374,6 +378,20 @@ mod tests {
             (
                 DeckId::B,
                 DeckOp::Ghost(gmuse_engine::instruction::Ghost::By(-32.0))
+            )
+        );
+        assert_eq!(
+            deck("deck b ghost toggle"),
+            (
+                DeckId::B,
+                DeckOp::Ghost(gmuse_engine::instruction::Ghost::Play(Switch::Flip))
+            )
+        );
+        assert_eq!(
+            deck("deck a ghost cue"),
+            (
+                DeckId::A,
+                DeckOp::Ghost(gmuse_engine::instruction::Ghost::Cue)
             )
         );
         assert_eq!(

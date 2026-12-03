@@ -198,6 +198,11 @@ pub struct DeckShared {
     /// the cue bus and never the program, so the room hears the deck and the headphones hear
     /// it somewhere else. The handle sets it; a load clears it.
     pub ghost: AtomicBool,
+    /// **Whether the ghost plays** — its own transport, apart from the deck's: it arrives
+    /// paused, to be lined up first. The render step clears it at the end of the track.
+    pub ghost_playing: AtomicBool,
+    /// **The ghost's cue point**, in source frames: D-14's, as the deck's `cue` is.
+    pub ghost_cue: AtomicU64,
     /// Where to put the ghost, as `seek_to` and `seek_seq` are the playhead's.
     pub ghost_seq: AtomicU64,
     pub ghost_to: AtomicU64,
@@ -232,6 +237,8 @@ impl DeckShared {
             filter: AtomicU32::new(0.0f32.to_bits()),
             started: AtomicU64::new(0),
             ghost: AtomicBool::new(false),
+            ghost_playing: AtomicBool::new(false),
+            ghost_cue: AtomicU64::new(0.0f64.to_bits()),
             ghost_seq: AtomicU64::new(0),
             ghost_to: AtomicU64::new(0.0f64.to_bits()),
             ghost_at: AtomicU64::new(0.0f64.to_bits()),
@@ -697,6 +704,7 @@ impl Decks {
             to.cue.store(0.0f64.to_bits(), Ordering::Relaxed);
             // **And no ghost** (#514): it was a place in the track this replaces.
             to.ghost.store(false, Ordering::Relaxed);
+            to.ghost_playing.store(false, Ordering::Relaxed);
             to.ghost_at.store(0.0f64.to_bits(), Ordering::Relaxed);
             slot.ghost.serviced = to.ghost_seq.load(Ordering::Acquire);
             slot.ghost.playhead = 0.0;
@@ -1179,7 +1187,7 @@ fn render(
 
 /// **A deck's ghost into `out`** (#514): its deck's buffer read at the ghost's playhead, at
 /// the deck's speed, under its own declick. False, with `out` untouched, while it is silent —
-/// off and faded, or nothing loaded — so the cue bus is not written for nothing.
+/// off or paused and faded, or nothing loaded — so the cue bus is not written for nothing.
 ///
 /// Varispeed only: a key-locked deck's ghost moves its pitch with its speed. The stretcher is
 /// the deck's, and a second would be a second of everything it costs (#482).
@@ -1207,8 +1215,15 @@ fn ghost(
         // Unrelated audio either side, as a seek's: fade in rather than splice.
         fade.cut();
     }
-    // At the end it fades out and stays there, on, until it is moved or turned off.
-    let target = if shared.ghost.load(Ordering::Relaxed) && *playhead < frames {
+    // **Its own transport**: on and playing. At the end it stops, as a deck does, and stays
+    // there until it is moved, played again or taken away.
+    if *playhead >= frames {
+        shared.ghost_playing.store(false, Ordering::Relaxed);
+    }
+    let target = if shared.ghost.load(Ordering::Relaxed)
+        && shared.ghost_playing.load(Ordering::Relaxed)
+        && *playhead < frames
+    {
         1.0
     } else {
         0.0
@@ -1568,6 +1583,7 @@ mod tests {
             if ghost {
                 a.ghost_seek(f64::from(DEVICE));
                 a.ghost.store(true, Ordering::Relaxed);
+                a.ghost_playing.store(true, Ordering::Relaxed);
             }
             let out = run(&mut rt, 4, 8);
             let frames = out.as_chunks::<4>().0;
@@ -1618,6 +1634,7 @@ mod tests {
         let a = &shared.decks[0];
         a.ghost_seek(f64::from(DEVICE));
         a.ghost.store(true, Ordering::Relaxed);
+        a.ghost_playing.store(true, Ordering::Relaxed);
         run(&mut rt, 2, 1);
         assert!(
             a.ghost_seconds().is_some_and(|at| at > 1.0),
@@ -1626,6 +1643,49 @@ mod tests {
         put(&mut handoff, DeckId::A, two_tones(2));
         run(&mut rt, 2, 1);
         assert_eq!(a.ghost_seconds(), None);
+        assert!(
+            !a.ghost_playing.load(Ordering::Relaxed),
+            "the load left it playing"
+        );
+    }
+
+    /// **A ghost has its own transport** (#514): put somewhere and not played, it is silent
+    /// and stays where it was put, whatever its deck does; played, it sounds and moves; at
+    /// the end of the track it stops itself. The instrument is the same ghost played, which
+    /// the cue must carry, so a silent cue is a paused ghost and not a broken one.
+    #[test]
+    fn a_ghost_waits_to_be_played_and_stops_at_the_end() {
+        let (mut rt, mut handoff, shared) = renderer(4);
+        shared
+            .routing
+            .store(Routing::Separate as u8, Ordering::Relaxed);
+        put(&mut handoff, DeckId::A, two_tones(1));
+        run(&mut rt, 4, 1);
+        let a = &shared.decks[0];
+        a.playing.store(true, Ordering::Relaxed);
+        a.ghost_seek(f64::from(DEVICE));
+        a.ghost.store(true, Ordering::Relaxed);
+        let cue = |out: Vec<f32>| {
+            out.as_chunks::<4>().0[FADED_IN..]
+                .iter()
+                .fold(0.0f32, |m, f| m.max(f[2].abs()))
+        };
+        assert_eq!(cue(run(&mut rt, 4, 4)), 0.0, "a ghost not played was heard");
+        assert_eq!(a.ghost_seconds(), Some(1.0), "a paused ghost moved");
+        a.ghost_playing.store(true, Ordering::Relaxed);
+        assert!(cue(run(&mut rt, 4, 4)) > 0.45, "a played ghost is silent");
+        assert!(
+            a.ghost_seconds().is_some_and(|at| at > 1.0),
+            "a played ghost did not move"
+        );
+        // Put a period from the end, it plays out and stops there.
+        a.ghost_seek((2 * DEVICE as usize - PERIOD) as f64);
+        run(&mut rt, 4, 3);
+        assert!(
+            !a.ghost_playing.load(Ordering::Relaxed),
+            "the ghost played past the end"
+        );
+        assert_eq!(a.ghost_seconds(), Some(2.0));
     }
 
     /// **An overview is each stretch's peak, in order** — #426. A track loud for its first

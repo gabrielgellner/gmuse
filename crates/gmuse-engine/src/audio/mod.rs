@@ -1300,6 +1300,10 @@ impl PlayerHandle {
 
     /// **A deck's ghost** — #514, `decks.md` §10. Refused on an empty deck, which has no
     /// track for it to be somewhere in.
+    ///
+    /// **It arrives paused**, to be lined up before it plays, and has its own transport apart
+    /// from the deck's. **A ghost moved while paused takes its cue point with it**, so where it
+    /// was left is where its cue returns to; moved while playing, the cue point stays.
     pub fn deck_ghost(
         &self,
         deck: deck::DeckId,
@@ -1312,30 +1316,58 @@ impl PlayerHandle {
         let d = self.deck(deck);
         let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
         let on = d.ghost.load(Ordering::Relaxed);
+        let playing = on && d.ghost_playing.load(Ordering::Relaxed);
         let length = self.deck_duration(deck).map_or(0.0, |d| d.as_secs_f64());
         let grid = self.deck_grid(deck);
+        let home = || ghost_home(grid.as_ref(), length);
         // Where it is, or where it starts from if it is off.
         let from = || match d.ghost_seconds() {
             Some(at) if on => at,
-            _ => ghost_home(grid.as_ref(), length),
+            _ => home(),
         };
-        let to = match ghost {
-            Ghost::Switch(Switch::Off) => None,
-            Ghost::Switch(Switch::Flip) if on => None,
-            Ghost::Switch(Switch::On) if on => return Ok(()),
-            Ghost::Switch(_) => Some(from()),
-            Ghost::At(at) => Some(at),
-            Ghost::By(by) => Some(match &grid {
+        let put = |at: f64| {
+            d.ghost_seek(at * rate);
+            if !playing {
+                d.ghost_cue.store((at * rate).to_bits(), Ordering::Relaxed);
+            }
+            d.ghost.store(true, Ordering::Relaxed);
+        };
+        let off = || {
+            d.ghost.store(false, Ordering::Relaxed);
+            d.ghost_playing.store(false, Ordering::Relaxed);
+        };
+        match ghost {
+            Ghost::Switch(Switch::Off) => off(),
+            Ghost::Switch(Switch::Flip) if on => off(),
+            Ghost::Switch(Switch::On) if on => {}
+            Ghost::Switch(_) => {
+                d.ghost_playing.store(false, Ordering::Relaxed);
+                put(home());
+            }
+            Ghost::At(at) => put(at),
+            Ghost::By(by) => put(match &grid {
                 Some(grid) => grid.beat_seconds(jog_to(grid, from(), by)),
                 None => from() + by,
             }),
-        };
-        match to {
-            Some(at) => {
-                d.ghost_seek(at * rate);
-                d.ghost.store(true, Ordering::Relaxed);
+            Ghost::Play(to) => {
+                let play = match to {
+                    Switch::On => true,
+                    Switch::Off => false,
+                    Switch::Flip => !playing,
+                };
+                if play && !on {
+                    put(home());
+                }
+                d.ghost_playing.store(play, Ordering::Relaxed);
             }
-            None => d.ghost.store(false, Ordering::Relaxed),
+            Ghost::Cue if !on => {}
+            Ghost::Cue if playing => {
+                d.ghost_playing.store(false, Ordering::Relaxed);
+                d.ghost_seek(f64::from_bits(d.ghost_cue.load(Ordering::Relaxed)));
+            }
+            Ghost::Cue => d
+                .ghost_cue
+                .store(d.ghost_at.load(Ordering::Relaxed), Ordering::Relaxed),
         }
         Ok(())
     }
@@ -2071,6 +2103,8 @@ impl PlayerHandle {
                 },
                 filter: band(&self.deck(d).filter),
                 ghost: self.deck(d).ghost_seconds(),
+                ghost_playing: self.deck(d).ghost_seconds().is_some()
+                    && self.deck(d).ghost_playing.load(Ordering::Relaxed),
             }),
             mode: self.mode(),
         }
@@ -2725,11 +2759,12 @@ pub(crate) mod tests {
         assert_eq!(ghost_home(None, 30.0), 0.0);
     }
 
-    /// **A ghost is placed, moved and taken away through the handle** — #514. A 90 s track at
-    /// 120: its ghost comes in at 26 s (beat 180, back 128), on again does not move it, eight
-    /// bars back lands on a downbeat, off takes it away, and a load takes it away too.
+    /// **A ghost is placed, played, cued and taken away through the handle** — #514. A 90 s
+    /// track at 120: its ghost comes in paused at 26 s (beat 180, back 128) and stays there
+    /// until played; its cue returns to where it came in, or to where it was moved or marked
+    /// while paused; off takes it away, and a load takes it away too.
     #[test]
-    fn a_ghost_is_placed_moved_and_taken_away() {
+    fn a_ghost_is_placed_played_cued_and_taken_away() {
         use crate::instruction::{DeckOp, Ghost, Switch};
         use deck::{DeckId, DeckNews, Grid, Known};
         let dir = std::env::temp_dir().join(format!("gmuse-ghost-{}", std::process::id()));
@@ -2769,13 +2804,28 @@ pub(crate) mod tests {
             }
         };
         let settle = || std::thread::sleep(Duration::from_millis(60));
-        // The ghost runs in real time, so it is a little past where it was put.
-        let near = |want: f64| {
-            let at = player.mixing().decks[0].ghost;
+        // A paused ghost is where it was put; a playing one runs in real time, so a little past.
+        let ghost = || player.mixing().decks[0].ghost;
+        let playing = || player.mixing().decks[0].ghost_playing;
+        let at = |want: f64| {
+            let at = ghost();
             assert!(
-                at.is_some_and(|at| at >= want && at < want + 0.5),
-                "the ghost is at {at:?}, not {want}"
+                at.is_some_and(|at| (at - want).abs() < 1e-6),
+                "the paused ghost is at {at:?}, not {want}"
             );
+            assert!(!playing(), "the ghost at {want} is playing");
+        };
+        let near = |want: f64| {
+            let at = ghost();
+            assert!(
+                at.is_some_and(|at| at > want && at < want + 0.6),
+                "the playing ghost is at {at:?}, not just past {want}"
+            );
+            assert!(playing(), "the ghost past {want} is not playing");
+        };
+        let ghost_do = |op: Ghost| {
+            player.deck_do(a, DeckOp::Ghost(op)).unwrap();
+            settle();
         };
         load(Some(Grid {
             bpm_milli: 120_000,
@@ -2783,44 +2833,54 @@ pub(crate) mod tests {
             bar_phase: 0,
             analyser: 1,
         }));
-        assert_eq!(
-            player.mixing().decks[0].ghost,
-            None,
-            "a ghost before asking"
-        );
-        player
-            .deck_do(a, DeckOp::Ghost(Ghost::Switch(Switch::Flip)))
-            .unwrap();
-        settle();
-        near(26.0);
-        // **On while on is where it is**, not back home.
+        assert_eq!(ghost(), None, "a ghost before asking");
+        // **It arrives paused, and stays put**, to be lined up before it plays.
+        ghost_do(Ghost::Switch(Switch::Flip));
+        at(26.0);
         std::thread::sleep(Duration::from_millis(250));
-        player
-            .deck_do(a, DeckOp::Ghost(Ghost::Switch(Switch::On)))
-            .unwrap();
-        settle();
+        at(26.0);
+        // Played, it moves; on while on does not send it home.
+        ghost_do(Ghost::Play(Switch::Flip));
+        std::thread::sleep(Duration::from_millis(250));
+        ghost_do(Ghost::Switch(Switch::On));
         near(26.25);
-        // **Eight bars back is onto a downbeat**: from just into bar 13 (26 s is beat 52), back
-        // to the downbeat it is in and seven more — bar 6, beat 24, 12 s — as a jog counts.
-        player.deck_do(a, DeckOp::Ghost(Ghost::By(-32.0))).unwrap();
-        settle();
-        near(12.0);
-        player
-            .deck_do(a, DeckOp::Ghost(Ghost::Switch(Switch::Off)))
-            .unwrap();
-        settle();
-        assert_eq!(player.mixing().decks[0].ghost, None, "off left it on");
-        player.deck_do(a, DeckOp::Ghost(Ghost::At(40.0))).unwrap();
-        settle();
+        // **Its cue, playing, is back to where it came in, paused.**
+        ghost_do(Ghost::Cue);
+        at(26.0);
+        // **Moved while paused, it takes its cue with it**: two bars back from the 1 of bar
+        // 13 (beat 52) is beat 44, 22 s, and its cue comes back there and not to 26 s.
+        ghost_do(Ghost::By(-8.0));
+        at(22.0);
+        ghost_do(Ghost::Play(Switch::On));
+        std::thread::sleep(Duration::from_millis(250));
+        near(22.25);
+        ghost_do(Ghost::Cue);
+        at(22.0);
+        // **Paused, its cue marks where it is**: played on, paused, marked, played again —
+        // the cue comes back to the mark, past 22.25, and not to 22.
+        ghost_do(Ghost::Play(Switch::On));
+        std::thread::sleep(Duration::from_millis(250));
+        ghost_do(Ghost::Play(Switch::Off));
+        let mark = ghost().unwrap();
+        assert!(mark > 22.25, "it did not play on: {mark}");
+        ghost_do(Ghost::Cue);
+        ghost_do(Ghost::Play(Switch::On));
+        std::thread::sleep(Duration::from_millis(250));
+        ghost_do(Ghost::Cue);
+        at(mark);
+        ghost_do(Ghost::Switch(Switch::Off));
+        assert_eq!(ghost(), None, "off left it on");
+        assert!(!playing(), "off left it playing");
+        // **Played with none there, it comes in at home and plays.**
+        ghost_do(Ghost::Play(Switch::Flip));
+        near(26.0);
+        ghost_do(Ghost::At(40.0));
         near(40.0);
         // **A load takes it away**, and with no grid it comes back a minute from the end.
         load(None);
-        assert_eq!(player.mixing().decks[0].ghost, None, "the load left it on");
-        player
-            .deck_do(a, DeckOp::Ghost(Ghost::Switch(Switch::On)))
-            .unwrap();
-        settle();
-        near(30.0);
+        assert_eq!(ghost(), None, "the load left it on");
+        ghost_do(Ghost::Switch(Switch::On));
+        at(30.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

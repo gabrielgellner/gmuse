@@ -214,7 +214,8 @@ pub enum DeckVerb {
     /// `recall a` goes to it.
     Recall(char),
     /// **The ghost** — #514: `ghost` on or off, `ghost on`, `ghost off`, `ghost 5:20` there,
-    /// `ghost +8` moved as a jog moves.
+    /// `ghost +8` moved as a jog moves; and its own transport, `ghost play`, `pause`,
+    /// `toggle` and `cue`.
     Ghost(GhostSpec),
 }
 
@@ -227,6 +228,10 @@ pub enum GhostSpec {
     At(f64),
     /// Steps of the track, as `jog`'s: beats with a grid, seconds without.
     By(f64),
+    /// `ghost play`, `ghost pause`, or `ghost toggle` for whichever it is not.
+    Play(Option<bool>),
+    /// `ghost cue`: playing, back to its cue and paused; paused, its cue marked there.
+    Cue,
 }
 
 /// `vol +10%`, `vol 50%`, `vol -5`.

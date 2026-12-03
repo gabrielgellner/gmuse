@@ -846,6 +846,10 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
             "" => crate::cmd::GhostSpec::Switch(None),
             "on" => crate::cmd::GhostSpec::Switch(Some(true)),
             "off" => crate::cmd::GhostSpec::Switch(Some(false)),
+            "play" => crate::cmd::GhostSpec::Play(Some(true)),
+            "pause" => crate::cmd::GhostSpec::Play(Some(false)),
+            "toggle" => crate::cmd::GhostSpec::Play(None),
+            "cue" => crate::cmd::GhostSpec::Cue,
             signed if signed.starts_with(['+', '-']) => {
                 match signed.trim_start_matches('+').parse::<f64>() {
                     Ok(by) if by.is_finite() && by != 0.0 => crate::cmd::GhostSpec::By(by),
@@ -858,7 +862,10 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
                 }
             }
             time => crate::cmd::GhostSpec::At(clock(time).ok_or_else(|| {
-                ParseError::Bad(time.into(), "ghost, on, off, a time, or steps like +32")
+                ParseError::Bad(
+                    time.into(),
+                    "ghost, on, off, play, pause, toggle, cue, a time, or steps like +4",
+                )
             })?),
         }),
         "mark" => DeckVerb::Mark(
@@ -1418,6 +1425,10 @@ pub fn format(cmd: &Command) -> String {
                     format!("ghost +{by}")
                 }
                 DeckVerb::Ghost(crate::cmd::GhostSpec::By(by)) => format!("ghost {by}"),
+                DeckVerb::Ghost(crate::cmd::GhostSpec::Play(Some(true))) => "ghost play".into(),
+                DeckVerb::Ghost(crate::cmd::GhostSpec::Play(Some(false))) => "ghost pause".into(),
+                DeckVerb::Ghost(crate::cmd::GhostSpec::Play(None)) => "ghost toggle".into(),
+                DeckVerb::Ghost(crate::cmd::GhostSpec::Cue) => "ghost cue".into(),
             };
             format!("deck {} {said}", deck.label())
         }
@@ -1728,6 +1739,24 @@ mod tests {
             (
                 "deck b ghost -32",
                 Command::Deck(DeckId::B, DeckVerb::Ghost(crate::cmd::GhostSpec::By(-32.0))),
+            ),
+            (
+                "deck a ghost toggle",
+                Command::Deck(
+                    DeckId::A,
+                    DeckVerb::Ghost(crate::cmd::GhostSpec::Play(None)),
+                ),
+            ),
+            (
+                "deck a ghost pause",
+                Command::Deck(
+                    DeckId::A,
+                    DeckVerb::Ghost(crate::cmd::GhostSpec::Play(Some(false))),
+                ),
+            ),
+            (
+                "deck b ghost cue",
+                Command::Deck(DeckId::B, DeckVerb::Ghost(crate::cmd::GhostSpec::Cue)),
             ),
             (
                 "deck a pfl on",

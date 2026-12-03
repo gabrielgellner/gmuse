@@ -15234,6 +15234,7 @@ mod tests {
             eq: crate::audio::mixing::Eq::flat(),
             filter: 0.0,
             ghost: None,
+            ghost_playing: false,
         };
         let noted = Noted::default();
         *noted.3.lock().unwrap() = Some(Mixing {
@@ -15500,6 +15501,7 @@ mod tests {
             eq: crate::audio::mixing::Eq::flat(),
             filter: 0.0,
             ghost: None,
+            ghost_playing: false,
         };
         Mixing {
             // **Mixing**, since most of what these tests draw is a deck (#453).
@@ -16440,7 +16442,7 @@ mod tests {
     /// **A deck's ghost is a pink line of its own and a time beside the clock** — #514. Deck a
     /// at 0:30 of 5:00 with its ghost at 2:30: the ghost's cell is half way along, in its own
     /// image's colour, apart from the playhead's a tenth of the way; and the clock line says
-    /// `ghost 2:30`. Without one, neither is there — the instrument that the colour and the
+    /// `ghost ⏸ 2:30`, paused, as a ghost arrives. Without one, neither is there — the instrument that the colour and the
     /// words are the ghost's and not something always drawn.
     #[test]
     fn a_decks_ghost_is_a_line_of_its_own_and_a_time() {
@@ -16487,7 +16489,7 @@ mod tests {
         noted.3.lock().unwrap().as_mut().unwrap().decks[0].ghost = Some(150.0);
         let (placed, out) = cells(&ui);
         assert!(
-            out.contains("ghost 2:30"),
+            out.contains("ghost ⏸ 2:30"),
             "the ghost's time is not said:\n{out}"
         );
         let ghost = ghostly(&placed);
@@ -23017,10 +23019,10 @@ mod tests {
         // panel names is the view, so a person learns the position, not the syntax.
         assert!(out.contains("1  the library"), "{out}");
         // **And each deck, by its name** (#439): a prefix with that deck's verbs under it.
-        // Fifteen each: load, load force, play, cue, pfl, sync, a bar back and on, three kills
-        // (#507), a beat back and on (#509), and the ghost in and back (#514).
-        assert!(out.contains("a  +15 more"), "{out}");
-        assert!(out.contains("b  +15 more"), "{out}");
+        // Eighteen each: load, load force, play, cue, pfl, sync, a bar back and on, three kills
+        // (#507), a beat back and on (#509), and the ghost's five under its `g` (#514).
+        assert!(out.contains("a  +18 more"), "{out}");
+        assert!(out.contains("b  +18 more"), "{out}");
         assert!(out.contains("3  playlists"), "{out}");
     }
 

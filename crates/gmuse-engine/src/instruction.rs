@@ -151,13 +151,20 @@ pub enum DeckOp {
 /// What to do with a deck's ghost — #514.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ghost {
-    /// On puts it at its [home](crate::audio::ghost_home) if it was off; off takes it away.
+    /// On brings it in at its [home](crate::audio::ghost_home), paused, if it was off; off
+    /// takes it away.
     Switch(Switch),
-    /// Seconds into the track, and on.
+    /// Seconds into the track. Brought in paused if it was off.
     At(f64),
     /// **Moved by a step of the track**, as a jog is: beats with a grid, seconds without —
     /// from its home if it was off. Forward when positive.
     By(f64),
+    /// **Its own play and pause**, apart from the deck's. Playing a ghost that is not there
+    /// brings it in at home and plays it.
+    Play(Switch),
+    /// **Its own cue**, D-14's: playing, back to its cue point and paused; paused, its cue
+    /// point marked where it is.
+    Cue,
 }
 
 /// Where to put the fader.
