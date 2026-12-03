@@ -3450,6 +3450,26 @@ fn typing_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
             if typed.is_empty() {
                 return;
             }
+            // **A sign alone is all the way** (#503): `-` the bottom of the field's range and
+            // `+` the top — the kill or the top of a band, a fader silent or at unity — so
+            // its ends are reached without knowing its numbers. A place is a time, not a range.
+            if let ("-" | "+", crate::cmd::param::Kind::Number(range)) =
+                (typed.as_str(), knob.param().kind)
+            {
+                if matches!(
+                    knob,
+                    crate::cmd::param::Knob::Deck(_, crate::cmd::param::DeckKnob::Position)
+                ) {
+                    ui.notify("a place is a time: type one");
+                    return;
+                }
+                let end = if typed == "+" { range.max } else { range.min };
+                match knob.set(&crate::cmd::param::Reading::Number(end)) {
+                    Ok(cmd) => execute(ui, ctx, cmd),
+                    Err(e) => ui.notify(format!("{}: {e}", knob.param().name)),
+                }
+                return;
+            }
             match knob.typed(&typed) {
                 Ok(cmd) => execute(ui, ctx, cmd),
                 Err(e) => ui.notify(format!("{}: {e}", knob.param().name)),
@@ -15467,7 +15487,10 @@ mod tests {
             "{out}"
         );
         assert!(line(&out, "speed", "4%"), "the player's speed:\n{out}");
-        assert!(line(&out, "mid", "kill"), "a killed mid:\n{out}");
+        assert!(
+            line(&out, "mid", "-100"),
+            "a killed mid, as its travel (#503):\n{out}"
+        );
 
         // **Mixing: the two decks, and no player**, the badge saying so.
         noted.3.lock().unwrap().as_mut().unwrap().mode = crate::audio::Mode::Dj;
@@ -16457,6 +16480,38 @@ mod tests {
                 crate::cmd::param::DeckKnob::Fader
             ))
         );
+
+        // **A sign alone is all the way** (#503): `+` the fader's top, unity; `-` its bottom.
+        let typed = |ui: &mut Ui, keys: &str| {
+            let before = noted.asked().len();
+            press(ui, &ctx, keys);
+            noted.asked()[before..].to_vec()
+        };
+        assert_eq!(typed(&mut ui, "i + enter"), ["deck a Fader(Absolute(1.0))"]);
+        assert_eq!(typed(&mut ui, "i - enter"), ["deck a Fader(Absolute(0.0))"]);
+        // **And a band is typed in its travel** (#503), up two rows to deck a's low: `-` is the
+        // kill, `100` the top's +6 dB, `50` the +3 dB the taper puts half way up.
+        press(&mut ui, &ctx, "k k");
+        assert_eq!(
+            mixer::knob_at(ui.live, ui.mixer_sel),
+            Some(crate::cmd::param::Knob::Deck(
+                crate::audio::deck::DeckId::A,
+                crate::cmd::param::DeckKnob::Eq(crate::audio::Band::Low)
+            ))
+        );
+        assert_eq!(typed(&mut ui, "i - enter"), ["deck a Eq(Some(Low), Kill)"]);
+        assert_eq!(
+            typed(&mut ui, "i 1 0 0 enter"),
+            ["deck a Eq(Some(Low), Db(6.0))"]
+        );
+        assert_eq!(
+            typed(&mut ui, "i 5 0 enter"),
+            ["deck a Eq(Some(Low), Db(3.0))"]
+        );
+        // A place is a time, and has no top to go to.
+        press(&mut ui, &ctx, "g g");
+        assert_eq!(typed(&mut ui, "i + enter"), Vec::<String>::new());
+        assert!(ui.status.contains("a time"), "{}", ui.status);
     }
 
     /// **The mode is a badge, and a notice is on the second row** — #425. Pinned with its

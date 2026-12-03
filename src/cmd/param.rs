@@ -326,7 +326,7 @@ impl Knob {
         // **A band's reading is where its knob is** (#458); the line says dB, so it is
         // turned into what the knob there means before it is written.
         if let (true, Reading::Number(at)) = (self.is_band(), to) {
-            return self.typed(&match taper::db(*at) {
+            return self.said(&match taper::db(*at) {
                 None => "kill".into(),
                 Some(db) => written(db),
             });
@@ -339,21 +339,18 @@ impl Knob {
         matches!(self, Knob::Eq(_) | Knob::Deck(_, DeckKnob::Eq(_)))
     }
 
-    /// **How a reading is shown**, where that is not the number itself — #458: a band is
-    /// read as a knob position and shown as what it does, `+3dB`, `-6.5dB` or `kill`.
-    pub fn shown(self, reading: &Reading) -> Option<String> {
-        match (self.is_band(), reading) {
-            (true, Reading::Number(at)) => Some(match taper::db(*at) {
-                None => "kill".into(),
-                Some(db) if db > 0.0 => format!("+{}dB", written((db * 10.0).round() / 10.0)),
-                Some(db) => format!("{}dB", written((db * 10.0).round() / 10.0)),
-            }),
-            _ => None,
+    /// **What typing `text` into it means** — the knob's own verb with `text` after it. A band
+    /// is typed as it is stepped and drawn, in its travel from -100 to 100 (#503), so `-100` is
+    /// the kill and `100` the top without knowing the dB the knob turns them into.
+    pub fn typed(self, text: &str) -> Result<Command, parse::ParseError> {
+        if self.is_band() {
+            return self.said(&format!("{}%", text.trim().trim_end_matches('%')));
         }
+        self.said(text)
     }
 
-    /// **What typing `text` into it means** — the knob's own verb with `text` after it.
-    pub fn typed(self, text: &str) -> Result<Command, parse::ParseError> {
+    /// The knob's own verb with `text` after it, as the line says it.
+    fn said(self, text: &str) -> Result<Command, parse::ParseError> {
         let text = text.trim();
         let line = match self {
             Knob::Setting(key) => {
@@ -630,17 +627,17 @@ mod tests {
             Some(line("deck a eq low kill"))
         );
         assert_eq!(low.reset(), Some(line("deck a eq low 0")));
-        assert_eq!(low.shown(&Reading::Number(50.0)).as_deref(), Some("+3dB"));
-        assert_eq!(
-            low.shown(&Reading::Number(-50.0)).as_deref(),
-            Some("-6.5dB")
+        // **And typed as it is stepped** (#503): in its travel, so the ends are -100 and 100,
+        // and a position typed is the dB the taper gives it — kill, flat, the top, half up.
+        assert_eq!(low.typed("-100"), Ok(line("deck a eq low kill")));
+        assert_eq!(low.typed("0"), Ok(line("deck a eq low 0")));
+        assert_eq!(low.typed("100"), Ok(line("deck a eq low 6")));
+        assert_eq!(low.typed("50"), Ok(line("deck a eq low 3")));
+        assert!(
+            low.typed("-60").is_ok(),
+            "a cut past -60 dB is a travel, not dB"
         );
-        assert_eq!(low.shown(&Reading::Number(-100.0)).as_deref(), Some("kill"));
-        assert_eq!(
-            Knob::Filter.shown(&Reading::Number(-50.0)),
-            None,
-            "the filter is a number"
-        );
+        assert!(low.typed("101").is_err(), "past the top");
         // **The trim is centred too**: as far up as down, and the engine's range is the knob's.
         let Kind::Number(trim) = Knob::Deck(DeckId::B, DeckKnob::Trim).param().kind else {
             panic!("the trim is a number")

@@ -239,9 +239,10 @@ cannot reach within ±16%, or with no tempo known, plays as cut too rather than 
 puts them all back, and moving the speed by hand with `:speed` ends the target, because the last thing you said wins.
 
 The channel strip works like a DJ mixer's. `:eq low kill` takes the bass out entirely and `:eq low 0` brings it back;
-`:eq mid -6` and `:eq high +3` set a band in dB (−60 to +6), and `:eq flat` resets all three. `:sweep -40` closes a
-low-pass filter, `:sweep +25` opens a high-pass, and `:sweep 0` takes it away. Every change glides over about ten
-milliseconds, so a kill does not click, and the strip costs nothing while nothing on it is touched.
+`:eq mid -6` and `:eq high +3` set a band in dB (−60 to +6), `:eq mid -40%` puts its knob at a position (−100% the kill,
+100% the top), and `:eq flat` resets all three. `:sweep -40` closes a low-pass filter, `:sweep +25` opens a high-pass,
+and `:sweep 0` takes it away. Every change glides over about ten milliseconds, so a kill does not click, and the strip
+costs nothing while nothing on it is touched.
 
 The volume is the player's channel fader, and `:pfl` is the pre-listen button beside it: with it on, the player is also
 sent to the cue, taken before the fader, so `:vol 0` and `:pfl on` let you hear a track that is not in the mix. Where
@@ -398,8 +399,11 @@ the home row. It needs a terminal that reports Cmd, which kitty and Ghostty do.
 
 **`i` types into the field itself**, as vimtracker's Insert does: the digits appear where the value was, with a `_`
 after them, `enter` sets it and `escape` leaves it as it was; `backspace` takes the last digit back, and any other key
-is ignored until you finish, so a stray letter is not a binding half-way through a number. A band is typed in dB, as
-`:eq` takes it. On a switch or a list there is nothing to type, and `i` picks instead.
+is ignored until you finish, so a stray letter is not a binding half-way through a number. A band is typed as it reads,
+where its knob is from −100 (the kill) to 100. **A sign alone is all the way**: `i -` then `enter` is the field's bottom
+and `i +` its top — the kill or the top of a band, a fader silent or at its top, the most speed either way — so a
+field's ends are reached without knowing its numbers. On a switch or a list there is nothing to type, and `i` picks
+instead.
 
 **`dd` takes a value to nothing**, and `x` back to its default — the two differ. Nothing is the middle of a value with
 zero in it (an EQ band, the trim, the filter, a speed), and the lowest of anything else: a fader down to silence, a

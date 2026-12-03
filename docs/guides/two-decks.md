@@ -237,9 +237,10 @@ A deck's strip in the mixer is a DJ mixer's channel, top to bottom:
   starts at 0 dB. Move it from there by ear and by the meter. `:deck a trim -3.5`.
 - **high, mid, low** — the isolator, as the player's, and turned like a DJ mixer's knob: **the middle is flat**, the
   right half boosts up to +6 dB, and the left half cuts — gently at first, then quickly — to −26 dB and, fully left, the
-  kill. `=` and `-` turn it a twentieth of the way, `+` and `_` a quarter, the same either side; the field says what it
-  does in dB. Killing the incoming track's bass is the most-used move in a mix. `:deck b eq low kill`,
-  `:deck b eq low -6`, `:deck b eq flat`.
+  kill. **The field reads where the knob is, −100 to 100**: −100 the kill, 0 flat, 100 the top. `=` and `-` turn it one,
+  `+` and `_` ten, and `i` types where to put it in the same numbers — `i -100`, or `i -` for all the way down. Killing
+  the incoming track's bass is the most-used move in a mix. On the line, `:deck b eq low kill`, `:deck b eq low -40%` (a
+  knob position) or `:deck b eq low -6` (dB), and `:deck b eq flat`.
 - **filter** — one knob, low-pass below zero and high-pass above. `:deck a sweep -40`.
 - **fader** — **all the way up is 0 dB**: the channel at its trimmed level, never louder. Push it to the top to have the
   track at its level; trim is what changes the level. `=` and `-` move it five percent, or `:deck a fader 80`.

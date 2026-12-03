@@ -694,7 +694,7 @@ fn eq_spec(rest: &str) -> Result<Command, ParseError> {
         _ => {
             return Err(ParseError::Bad(
                 rest.trim().into(),
-                "eq <low|mid|high|all> <kill|dB>, or eq flat",
+                "eq <low|mid|high|all> <kill|dB|-100%..100%>, or eq flat",
             ));
         }
     };
@@ -707,6 +707,21 @@ fn eq_spec(rest: &str) -> Result<Command, ParseError> {
     };
     let level = match level {
         "kill" => EqLevel::Kill,
+        // **A knob's travel, -100 to 100** (#503): what the mixer's field types, and the
+        // same taper `=` and `-` step it by. -100 is the kill.
+        text if text.ends_with('%') => {
+            let at: f64 = text
+                .trim_end_matches('%')
+                .parse()
+                .map_err(|_| ParseError::Bad(text.into(), "a travel from -100% to 100%"))?;
+            if !(-100.0..=100.0).contains(&at) {
+                return Err(ParseError::Bad(text.into(), "a travel from -100% to 100%"));
+            }
+            match crate::cmd::param::taper::db(at) {
+                None => EqLevel::Kill,
+                Some(db) => EqLevel::Db(db as f32),
+            }
+        }
         text => {
             let db: f32 = text
                 .trim_end_matches("db")
