@@ -245,6 +245,21 @@ A deck's strip in the mixer is a DJ mixer's channel, top to bottom:
 - **fader** — **all the way up is 0 dB**: the channel at its trimmed level, never louder. Push it to the top to have the
   track at its level; trim is what changes the level. `=` and `-` move it five percent, or `:deck a fader 80`.
 
+**Each band has a kill switch**, as a DJ mixer's does: pressed, the band goes out; pressed again, it comes back to where
+its knob was, not to flat. `dd` on a band kills it too, and the kill switch brings it back the same way; `x` is always
+flat.
+
+    ~                the band under the cursor, out or back
+    <leader>a 1      deck a's highs, out or back
+    <leader>a 2      deck a's mids
+    <leader>a 3      deck a's lows
+    <leader>b 1      deck b's highs
+    <leader>b 2      deck b's mids
+    <leader>b 3      deck b's lows
+
+The numbers go down the strip as the bands do, so `<leader>b 3` is the bass of the track coming in, without moving to
+it. On the line it is `:deck b kill low`, and `:kill low` for the player's.
+
 The cue hears the channel after its trim and EQ and before its fader, as a DJ mixer's does. There is no crossfader yet:
 bring one deck's fader up as the other's comes down.
 
