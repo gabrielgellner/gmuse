@@ -33,6 +33,9 @@ pub struct Mixing {
     pub filter: f32,
     /// Whether the player is on the cue bus.
     pub pfl: bool,
+    /// **The player's key lock** — #501: its speed moves without its pitch.
+    #[serde(default)]
+    pub keylock: bool,
     /// 0.0 all program to 1.0 all cue, in the headphones.
     pub cue_mix: f32,
     pub routing: Routing,
@@ -190,6 +193,7 @@ mod tests {
             },
             filter: 0.0,
             pfl: false,
+            keylock: false,
             cue_mix: 0.5,
             routing: Routing::Combined,
             outputs: 2,

@@ -148,8 +148,8 @@ fn notice_of(body: &serde_json::Value) -> Option<Notice> {
         };
         return Some(Notice::Deck(said));
     }
-    // **A refused mode** (#453): already a sentence.
-    if body["mode"].is_string()
+    // **A refused mode** (#453), or the player's key lock (#501): already a sentence.
+    if (body["mode"].is_string() || body["keylock"].is_boolean())
         && let Some(why) = body["refused"].as_str()
     {
         return Some(Notice::Deck(why.to_string()));
@@ -567,6 +567,16 @@ impl Transport for Remote {
     /// **The engine's mode** — #453. A refusal comes back on `engine`.
     fn enter(&self, mode: crate::audio::Mode) -> Result<(), String> {
         self.line(mode.label());
+        Ok(())
+    }
+
+    /// The engine's player, so the engine's `keylock` — #501. A refusal comes back as news.
+    fn set_keylock(&self, to: Option<bool>) -> Result<(), String> {
+        self.line(match to {
+            None => "keylock",
+            Some(true) => "keylock on",
+            Some(false) => "keylock off",
+        });
         Ok(())
     }
 

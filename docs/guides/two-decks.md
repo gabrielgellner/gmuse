@@ -149,6 +149,10 @@ set when the next track loads. A key-locked deck costs about one percent of a co
 nothing. Very large speed changes are where a stretcher shows itself — the pitch fader's ±16% is well inside what it
 does cleanly.
 
+**It goes with the track between the player and a deck.** Starting a mix gives the deck the player's key lock
+(`:keylock` on the player), and `:listen` gives the player the deck's, so a track handed back at +4% stays at its own
+pitch.
+
 ## Keeping in time
 
     <leader>a s      deck a on deck b's beat, or free

@@ -297,8 +297,19 @@ Every step is bounded, allocation-free and lock-free (I2). The buffers are read,
   deck's. The stretcher's delay is fed ahead of the playhead, worked out again each buffer at that buffer's speed, so
   the playhead stays where what is heard is and sync, the ticks and `Armed` need no change. A seek, a jump, a load, a
   pause or the switch starts it again from the playhead, under the seek's declick.
-- **About 1% of a core a deck** while key-locked and playing, measured in the running player. Hand-back to the player is
-  still varispeed: a key-locked deck handed back at +4% is heard 4% sharp from there.
+- **About 1% of a core a deck** while key-locked and playing, measured in the running player.
+
+### The player's key lock (#501)
+
+- **The same stretcher, on the decoder thread.** With the player's `keylock` on at a speed other than 1.0, the resampler
+  takes the track to the device's rate at its own speed and the stretcher takes the speed. It is started on its
+  read-ahead from where the sound begins, so what is heard is where the playhead says, and fed silence at the end to
+  bring the last of the track out. A seek, a load, a speed change or the switch starts it again.
+- **A gapless join carries it**, as it carries the resampler, so the two tracks are stretched as the one signal they
+  are; the join is heard the stretcher's read-ahead after the outgoing track's last frame, at the incoming track's
+  speed, and the boundary the position turns on is put there.
+- **It crosses a mix both ways, as the speed does**: going into DJ mode the deck takes the player's key lock, and
+  `:listen` gives the player the deck's. A key-locked deck handed back at +4% is still at its own pitch.
 
 ### A lead-in (#475)
 

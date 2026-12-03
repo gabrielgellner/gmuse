@@ -75,6 +75,9 @@ struct Track {
     /// outgoing one must find it at its own.
     speed: f64,
     resampler: Option<Resampler>,
+    /// **Key lock's stretcher** — #501: with it, the resampler runs at the track's own speed
+    /// and this takes the speed, keeping the pitch. `None` without key lock, or at 1.0.
+    stretch: Option<super::lock::Stretch>,
     /// Device frames pushed into the ring since the last flush.
     pushed_frames: u64,
     /// Device-frame position the ring's contents start at.
@@ -127,6 +130,8 @@ pub(super) fn run(
     // **How fast the record turns** — #405. Persists across loads and joins, as a
     // turntable's pitch fader does; `PlayerCmd::Speed` is the only thing that moves it.
     let mut speed: f64 = 1.0;
+    // **Key lock** — #501: the speed above, without its pitch. Persists as the speed does.
+    let mut keylock = false;
     // Device-rate frames decoded but not yet written to the ring, because a
     // command interrupted the write. Must survive until they are written, or
     // the stream has a hole in it.
@@ -216,7 +221,9 @@ pub(super) fn run(
                         quality,
                         source.gain,
                         at,
-                    ) {
+                    )
+                    .and_then(|mut t| retune(&mut t, keylock, device_rate, quality).map(|()| t))
+                    {
                         Ok(t) => {
                             let duration = track_duration(&t);
                             let _ = events.try_send(PlayerEvent::Loaded {
@@ -358,22 +365,48 @@ pub(super) fn run(
                         continue;
                     };
                     t.speed = speed;
-                    match Resampler::for_track(
-                        t.source_rate,
-                        device_rate,
-                        t.channels,
-                        quality,
-                        speed,
-                    )
-                    .map_err(DecodeError::from)
-                    .and_then(|r| {
-                        t.resampler = r;
-                        seek_to_frame(t, now, device_rate)
-                    }) {
+                    match retune(t, keylock, device_rate, quality)
+                        .and_then(|()| seek_to_frame(t, now, device_rate))
+                    {
                         Ok(landed) => {
                             outbox.clear();
                             shared.draining.store(false, Ordering::Release);
                             flush_at(&shared, landed, speed);
+                            t.base_frames = landed;
+                            t.pushed_frames = 0;
+                            t.drained = false;
+                            t.finishing = false;
+                            next_answer = None;
+                            asked = None;
+                        }
+                        Err(e) => {
+                            let _ = events.try_send(PlayerEvent::Error(e.to_string()));
+                        }
+                    }
+                    continue;
+                }
+                // **Key lock on or off is a seek to where the playhead is** — #501, as a speed
+                // change is: the resampler and the stretcher are rebuilt, and the ring flushed.
+                PlayerCmd::KeyLock(on) => {
+                    if on == keylock {
+                        continue;
+                    }
+                    keylock = on;
+                    if !rejoin(&mut track, &mut outgoing, &mut boundaries, &events) {
+                        publish_all(&mut boundaries, &events);
+                        outgoing = None;
+                    }
+                    let Some(t) = track.as_mut() else {
+                        continue;
+                    };
+                    let now = shared.track_frames(shared.position_frames.load(Ordering::Relaxed));
+                    match retune(t, keylock, device_rate, quality)
+                        .and_then(|()| seek_to_frame(t, now, device_rate))
+                    {
+                        Ok(landed) => {
+                            outbox.clear();
+                            shared.draining.store(false, Ordering::Release);
+                            flush_at(&shared, landed, t.speed);
                             t.base_frames = landed;
                             t.pushed_frames = 0;
                             t.drained = false;
@@ -465,7 +498,9 @@ pub(super) fn run(
                         quality,
                         source.gain,
                         source.speed.unwrap_or(speed),
-                    ) {
+                    )
+                    .and_then(|mut nt| retune(&mut nt, keylock, device_rate, quality).map(|()| nt))
+                    {
                         Ok(mut nt) => {
                             // Carry the resampler when the ratio is unchanged.
                             // Flushing it would zero-pad the final chunk, and
@@ -475,31 +510,57 @@ pub(super) fn run(
                             // the two tracks as the single signal they are.
                             // **And the speed** (#407): a filter built for one ratio
                             // cannot play the next track at another.
-                            if nt.source_rate == t.source_rate
+                            // **And key lock's stretcher with it** (#501): both stretched, the
+                            // stretcher carries too and reads across the join as one signal,
+                            // the speed changing where the next track's frames begin.
+                            let both_stretched = nt.stretch.is_some() && t.stretch.is_some();
+                            let carries = nt.source_rate == t.source_rate
                                 && nt.channels == t.channels
                                 && nt.speed == t.speed
-                            {
+                                && nt.stretch.is_some() == t.stretch.is_some();
+                            let mut tail = Vec::new();
+                            if carries {
                                 nt.resampler = t.resampler.take();
                             } else if let Some(r) = t.resampler.as_mut() {
                                 // Different ratio, so the filter cannot carry.
                                 // Its tail is still the end of this track and
                                 // has to go out before the switch.
-                                let mut tail = Vec::new();
-                                if r.flush(&mut tail).is_ok() && !tail.is_empty() {
+                                let mut flushed = Vec::new();
+                                if r.flush(&mut flushed).is_ok() && !flushed.is_empty() {
                                     // Still the outgoing track's audio, so it
                                     // takes the outgoing track's gain.
-                                    scale(&mut tail, t.gain);
-                                    let written = push(producer, &tail, &cmds);
-                                    t.pushed_frames += (written / bus_channels) as u64;
-                                    if written < tail.len() {
-                                        outbox.extend_from_slice(&tail[written..]);
+                                    scale(&mut flushed, t.gain);
+                                    match t.stretch.as_mut() {
+                                        Some(st) => st.feed(&flushed, t.speed, &mut tail),
+                                        None => tail = flushed,
                                     }
+                                }
+                            }
+                            if both_stretched {
+                                nt.stretch = t.stretch.take();
+                                // The track still heard keeps one of its own: a seek back into
+                                // its last second goes to it (#388), and plays it key-locked.
+                                t.stretch = super::lock::Stretch::new(device_rate);
+                            } else if let Some(st) = t.stretch.as_mut() {
+                                st.finish(t.speed, &mut tail);
+                            }
+                            if !tail.is_empty() {
+                                let written = push(producer, &tail, &cmds);
+                                t.pushed_frames += (written / bus_channels) as u64;
+                                if written < tail.len() {
+                                    outbox.extend_from_slice(&tail[written..]);
                                 }
                             }
                             // Only now is the last of this track accounted
                             // for: the branch above may have pushed a tail.
-                            let boundary = t.base_frames + t.pushed_frames;
-                            nt.base_frames = boundary;
+                            // **And a carried stretcher still holds its read-ahead of
+                            // this one** (#501), which comes out before the next track's
+                            // first frame, at the next one's speed.
+                            let owed = nt.stretch.as_ref().map_or(0, |st| st.owed(nt.speed));
+                            // Its frames go into the ring from where this one's stop; it is
+                            // heard from there plus what the stretcher owes.
+                            nt.base_frames = t.base_frames + t.pushed_frames;
+                            let boundary = nt.base_frames + owed;
                             boundaries.push_back((
                                 boundary,
                                 nt.speed,
@@ -546,6 +607,15 @@ pub(super) fn run(
                 && !tail.is_empty()
             {
                 scale(&mut tail, t.gain);
+            }
+            // **Through the stretcher, and then its own last** (#501): what it reads ahead.
+            if let Some(st) = t.stretch.as_mut() {
+                let mut stretched = Vec::new();
+                st.feed(&tail, t.speed, &mut stretched);
+                st.finish(t.speed, &mut stretched);
+                tail = stretched;
+            }
+            if !tail.is_empty() {
                 let written = push(producer, &tail, &cmds);
                 t.pushed_frames += (written / bus_channels) as u64;
                 if written < tail.len() {
@@ -765,7 +835,43 @@ fn scale(frames: &mut [f32], gain: f32) {
 ///
 /// Everything it hands back is already scaled by the track's gain, so there is
 /// one place frames become audible and one place the gain is applied.
+/// **The next device-rate frames**, through key lock's stretcher when it is on (#501). While it
+/// is being started they are kept by it, and an empty chunk comes back.
 fn decode_chunk(t: &mut Track) -> Result<Option<Vec<f32>>, DecodeError> {
+    let decoded = decode_raw(t)?;
+    match (decoded, t.stretch.as_mut()) {
+        (Some(frames), Some(st)) => {
+            let mut out = Vec::new();
+            st.feed(&frames, t.speed, &mut out);
+            Ok(Some(out))
+        }
+        (decoded, _) => Ok(decoded),
+    }
+}
+
+/// **A track's resampler and stretcher, for its speed and key lock** — #501. Key lock at a speed
+/// other than the record's has the resampler at the track's own speed and the stretcher take
+/// the rest; otherwise the resampler takes the speed, pitch with it, and there is no stretcher.
+/// A build without key lock, or a stretcher the library could not make, is the latter.
+fn retune(
+    t: &mut Track,
+    keylock: bool,
+    device_rate: u32,
+    quality: Quality,
+) -> Result<(), DecodeError> {
+    let stretch = if keylock && t.speed != 1.0 {
+        super::lock::Stretch::new(device_rate)
+    } else {
+        None
+    };
+    let at = if stretch.is_some() { 1.0 } else { t.speed };
+    t.resampler = Resampler::for_track(t.source_rate, device_rate, t.channels, quality, at)?;
+    t.stretch = stretch;
+    Ok(())
+}
+
+/// The next frames out of the decoder and the resampler, before key lock.
+fn decode_raw(t: &mut Track) -> Result<Option<Vec<f32>>, DecodeError> {
     // The tail of the packet a seek landed inside comes out first.
     if !t.pending.is_empty() {
         let mut out = std::mem::take(&mut t.pending);
@@ -854,6 +960,9 @@ fn seek_to_frame(t: &mut Track, target: u64, device_rate: u32) -> Result<u64, De
     t.pending.clear();
     if let Some(r) = t.resampler.as_mut() {
         r.reset();
+    }
+    if let Some(st) = t.stretch.as_mut() {
+        st.restart();
     }
 
     // Convert where we landed back into source frames, and discard forward.
@@ -995,6 +1104,7 @@ fn open(
         gain,
         speed,
         resampler,
+        stretch: None,
         pushed_frames: 0,
         base_frames: 0,
         drained: false,
@@ -1219,6 +1329,135 @@ mod tests {
             }
         }
         out
+    }
+
+    /// **Key lock on the player keeps the pitch and the place** — #501. Two seconds at 48k: a
+    /// 440 Hz tone to 0.8 s, then silence, and a 5 ms burst exactly one second in. Played at
+    /// 1.08 with key lock, frame by frame through the decoder and the stretcher's last:
+    ///
+    /// - the tone rises 440 times a second, not 475 — and unlocked, the same reading is 475, so
+    ///   the count is a pitch and not a constant;
+    /// - the burst comes out at 1/1.08 s, within 3 ms: a stretcher that was not started on its
+    ///   read-ahead plays everything that much late;
+    /// - and all of it comes out, 2/1.08 s, the last of it by `finish`.
+    ///
+    /// The expected numbers are the formula's, worked here, not read from what is tested.
+    #[cfg(feature = "keylock")]
+    #[test]
+    fn key_lock_keeps_the_pitch_and_the_place() {
+        const RATE: u32 = 48_000;
+        const SPEED: f64 = 1.08;
+        let dir = std::env::temp_dir().join(format!("gmuse-player-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone-and-burst.wav");
+        let frames = 2 * RATE;
+        let at = |i: u32| -> f32 {
+            let t = f64::from(i) / f64::from(RATE);
+            if t < 0.8 {
+                (t * 440.0 * std::f64::consts::TAU).sin() as f32 * 0.3
+            } else if (1.0..1.005).contains(&t) {
+                0.9
+            } else {
+                0.0
+            }
+        };
+        let mut w: Vec<u8> = Vec::new();
+        let data = frames * 4;
+        for part in [
+            &b"RIFF"[..],
+            &(36 + data).to_le_bytes(),
+            b"WAVEfmt ",
+            &16u32.to_le_bytes(),
+        ] {
+            w.extend_from_slice(part);
+        }
+        w.extend_from_slice(&1u16.to_le_bytes());
+        w.extend_from_slice(&2u16.to_le_bytes());
+        w.extend_from_slice(&RATE.to_le_bytes());
+        w.extend_from_slice(&(RATE * 4).to_le_bytes());
+        w.extend_from_slice(&4u16.to_le_bytes());
+        w.extend_from_slice(&16u16.to_le_bytes());
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&data.to_le_bytes());
+        for i in 0..frames {
+            let v = (at(i) * 32_767.0) as i16;
+            w.extend_from_slice(&v.to_le_bytes());
+            w.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(&path, w).unwrap();
+
+        let play = |locked: bool| -> Vec<f32> {
+            let mut t = open(
+                &path,
+                &codec_registry(),
+                RATE,
+                2,
+                Quality::Balanced,
+                1.0,
+                SPEED,
+            )
+            .expect("opens");
+            retune(&mut t, locked, RATE, Quality::Balanced).expect("tuned");
+            assert_eq!(
+                t.stretch.is_some(),
+                locked,
+                "a stretcher only with key lock"
+            );
+            let mut out = Vec::new();
+            while let Some(chunk) = decode_chunk(&mut t).expect("decodes") {
+                out.extend_from_slice(&chunk);
+            }
+            if let Some(st) = t.stretch.as_mut() {
+                st.finish(SPEED, &mut out);
+            }
+            out.as_chunks::<2>().0.iter().map(|f| f[0]).collect()
+        };
+        let rises = |x: &[f32]| x.windows(2).filter(|p| p[0] <= 0.0 && p[1] > 0.0).count();
+        let second = |out: &[f32], from: f64, to: f64| {
+            let (a, b) = (
+                (from * f64::from(RATE)) as usize,
+                (to * f64::from(RATE)) as usize,
+            );
+            rises(&out[a..b]) as f64 / (to - from)
+        };
+
+        let free = play(false);
+        let heard = second(&free, 0.2, 0.6);
+        assert!(
+            (heard - 440.0 * SPEED).abs() < 5.0,
+            "unlocked, {heard} a second"
+        );
+
+        let locked = play(true);
+        let heard = second(&locked, 0.2, 0.6);
+        assert!(
+            (heard - 440.0).abs() < 5.0,
+            "locked, {heard} a second, not 440"
+        );
+
+        let want = 2.0 / SPEED * f64::from(RATE);
+        assert!(
+            (locked.len() as f64 - want).abs() < 200.0,
+            "{} frames out, wanted {want:.0}",
+            locked.len()
+        );
+
+        // The burst: the first frame past half its own peak, after the tone has gone.
+        let after = (0.85 * f64::from(RATE)) as usize;
+        let peak = locked[after..].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.3, "the burst came out at {peak}");
+        let found = after
+            + locked[after..]
+                .iter()
+                .position(|x| x.abs() > peak / 2.0)
+                .expect("a burst");
+        let when = found as f64 / f64::from(RATE);
+        assert!(
+            (when - 1.0 / SPEED).abs() < 0.003,
+            "the burst came out at {when:.4} s, not {:.4}",
+            1.0 / SPEED
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Pull `n` device frames out of a track.

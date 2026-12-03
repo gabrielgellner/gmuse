@@ -31,6 +31,8 @@ pub enum Knob {
     Filter,
     /// Whether the player is on the cue bus.
     Pfl,
+    /// The player's speed moved without its pitch (#501).
+    KeyLock,
     Deck(DeckId, DeckKnob),
 }
 
@@ -114,7 +116,7 @@ impl Knob {
         let mut out: Vec<Knob> = SettingKey::ALL.iter().map(|k| Knob::Setting(*k)).collect();
         out.extend([Knob::Volume, Knob::Speed, Knob::Tempo]);
         out.extend(Band::ALL.map(Knob::Eq));
-        out.extend([Knob::Filter, Knob::Pfl]);
+        out.extend([Knob::Filter, Knob::Pfl, Knob::KeyLock]);
         for deck in DeckId::ALL {
             out.extend(
                 [
@@ -239,6 +241,12 @@ impl Knob {
                     on(false),
                     "the player in the cue",
                 ),
+                Knob::KeyLock => (
+                    "keylock".into(),
+                    Kind::Switch,
+                    on(false),
+                    "the player's speed without its pitch",
+                ),
                 Knob::Deck(deck, k) => {
                     let (what, kind, default, meaning) = match k {
                         DeckKnob::Trim => (
@@ -360,6 +368,7 @@ impl Knob {
             Knob::Eq(band) => format!("eq {} {text}", band.label()),
             Knob::Filter => format!("sweep {text}"),
             Knob::Pfl => format!("pfl {text}"),
+            Knob::KeyLock => format!("keylock {text}"),
             Knob::Deck(deck, k) => match k {
                 DeckKnob::Speed => format!("deck {} speed {text}", deck.label()),
                 DeckKnob::Fader => {

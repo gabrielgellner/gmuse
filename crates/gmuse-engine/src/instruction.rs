@@ -72,6 +72,8 @@ pub enum Instruction {
     Filter(f32),
     /// **Pre-fader listen on the player's channel** — #412: it also goes to the cue bus.
     Pfl(Switch),
+    /// **Key lock on the player's channel** — #501: its speed moves without its pitch.
+    KeyLock(Switch),
     /// **How the program and cue buses reach the outputs** — #412. A setting.
     Routing(crate::audio::Routing),
     /// **The cue mix**, 0.0 all program to 1.0 all cue — #412. A setting.

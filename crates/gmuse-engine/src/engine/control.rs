@@ -545,6 +545,23 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 }
                 false
             }
+            // **The player's key lock** (#501): refused in a build without it, said on `engine`.
+            Ok(Ask::Do(Instruction::KeyLock(to))) => {
+                let on = match to {
+                    crate::instruction::Switch::On => true,
+                    crate::instruction::Switch::Off => false,
+                    crate::instruction::Switch::Flip => !player.keylock(),
+                };
+                if let Err(why) = player.set_keylock(on)
+                    && let Some(engine) = engine.get().and_then(|weak| weak.upgrade())
+                {
+                    engine.publish(&Event::new(
+                        Topic::Engine,
+                        serde_json::json!({ "keylock": on, "refused": why.to_string() }),
+                    ));
+                }
+                false
+            }
             // **A mode, here too** (#453): leaving can be refused, and is said on `engine`.
             Ok(Ask::Do(Instruction::Enter(to))) => {
                 held.resuming = None;
@@ -1158,7 +1175,9 @@ fn hand_back(player: &PlayerHandle, held: &mut Held) -> Result<(), String> {
         )
     })?;
     let at = player.deck_position(deck).unwrap_or_default();
-    // **The channel carries over**, as it did on the way in: speed, level and strip.
+    // **The channel carries over**, as it did on the way in: speed, level and strip — and key
+    // lock (#501), so a deck at +4% without its pitch is a player at +4% without it.
+    let _ = player.set_keylock(player.deck_keylock(deck));
     player.set_speed(player.deck_rate(deck));
     player.set_volume(player.deck_fader(deck));
     let mixing = player.mixing();
@@ -1386,6 +1405,15 @@ fn apply(
         Instruction::Deck(deck, op) => {
             // The loop above takes decks first, to say a refusal; this is for any other caller.
             let _ = player.deck_do(deck, op);
+            false
+        }
+        // The loop above takes key lock first, to say a refusal; this is for any other caller.
+        Instruction::KeyLock(to) => {
+            let _ = player.set_keylock(match to {
+                crate::instruction::Switch::On => true,
+                crate::instruction::Switch::Off => false,
+                crate::instruction::Switch::Flip => !player.keylock(),
+            });
             false
         }
         // **The mixer** — #412. Nothing the queue or the playhead cares about.
@@ -2091,9 +2119,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         held.sounding = Some((cue, false));
+        // **Key lock goes with it** (#501), where the build has it.
+        let lock = crate::audio::deck::KEY_LOCK;
+        assert_eq!(player.set_keylock(lock), Ok(()));
+        assert!(!player.deck_keylock(DeckId::A), "deck a was locked already");
 
         assert_eq!(enter(&player, &mut held, Mode::Dj), Ok(()));
         assert_eq!(player.mode(), Mode::Dj);
+        assert_eq!(
+            player.deck_keylock(DeckId::A),
+            lock,
+            "the key lock stayed behind"
+        );
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         // The grid is said by the loader once the render step has the buffer, a tick after.
         while !player.deck_playing(DeckId::A) || player.deck_grid(DeckId::A).is_none() {
@@ -2273,6 +2310,10 @@ mod tests {
             player.deck_recording(DeckId::A).is_some()
         });
         player.set_deck_rate(DeckId::A, 1.02);
+        // **And its key lock comes back with it** (#501).
+        let lock = crate::audio::deck::KEY_LOCK;
+        assert_eq!(player.set_deck_keylock(DeckId::A, lock), Ok(()));
+        assert!(!player.keylock(), "the player was locked already");
         player.deck_play(DeckId::A, true);
         wait("deck a never started", &|| {
             player.deck_started(DeckId::A) > player.deck_started(DeckId::B)
@@ -2291,6 +2332,7 @@ mod tests {
         wait("the speed did not carry", &|| {
             (player.speed() - 1.02).abs() < 1e-6
         });
+        assert_eq!(player.keylock(), lock, "the key lock did not come back");
         assert_eq!(held.resuming, Some(at));
 
         // **The queue's load, as the tick does it**: the track, there, paused.

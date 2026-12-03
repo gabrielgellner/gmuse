@@ -43,6 +43,7 @@ pub(super) fn now(ui: &Ui, ctx: &Context<'_>, knob: Knob) -> Option<Reading> {
         Knob::Eq(band) => mixing().map(|m| band_db(&m.eq, band)),
         Knob::Filter => mixing().map(|m| percent(f64::from(m.filter))),
         Knob::Pfl => mixing().map(|m| Reading::Switch(m.pfl)),
+        Knob::KeyLock => mixing().map(|m| Reading::Switch(m.keylock)),
         Knob::Deck(deck, k) => mixing().and_then(|m| {
             let d = m.decks[deck.index()];
             Some(match k {

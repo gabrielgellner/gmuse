@@ -62,6 +62,7 @@ pub const VERBS: &[&str] = &[
     "only",
     "other-pane",
     "pfl",
+    "keylock",
     "record",
     "dj",
     "listen",
@@ -264,6 +265,7 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "eq" => eq_spec(rest)?,
         "sweep" => Command::Sweep(sweep_spec(rest)?),
         "pfl" => Command::Pfl(pfl_spec(rest)?),
+        "keylock" => Command::KeyLock(keylock_spec(rest)?),
         "record" => Command::Record(record_spec(rest)?),
         "dj" => Command::Enter(crate::audio::Mode::Dj),
         "listen" => Command::Enter(crate::audio::Mode::Listen),
@@ -884,6 +886,16 @@ fn pfl_spec(rest: &str) -> Result<Option<bool>, ParseError> {
     }
 }
 
+/// `keylock`, `keylock on`, `keylock off` — #501: bare flips it.
+fn keylock_spec(rest: &str) -> Result<Option<bool>, ParseError> {
+    match rest.trim() {
+        "" => Ok(None),
+        "on" => Ok(Some(true)),
+        "off" => Ok(Some(false)),
+        other => Err(ParseError::Bad(other.into(), "keylock, on or off")),
+    }
+}
+
 fn sweep_spec(rest: &str) -> Result<f32, ParseError> {
     let text = rest.trim().trim_end_matches('%').trim();
     let pct: f32 = match text {
@@ -1341,6 +1353,9 @@ pub fn format(cmd: &Command) -> String {
         Command::Pfl(None) => "pfl".into(),
         Command::Pfl(Some(true)) => "pfl on".into(),
         Command::Pfl(Some(false)) => "pfl off".into(),
+        Command::KeyLock(None) => "keylock".into(),
+        Command::KeyLock(Some(true)) => "keylock on".into(),
+        Command::KeyLock(Some(false)) => "keylock off".into(),
         Command::Tempo(Some(t)) => format!("tempo {t}"),
         Command::Tempo(None) => "tempo off".into(),
         Command::Speed(p) if *p > 0.0 => format!("speed +{p}"),
@@ -1689,6 +1704,9 @@ mod tests {
             ("pfl", Command::Pfl(None)),
             ("pfl on", Command::Pfl(Some(true))),
             ("pfl off", Command::Pfl(Some(false))),
+            ("keylock", Command::KeyLock(None)),
+            ("keylock on", Command::KeyLock(Some(true))),
+            ("keylock off", Command::KeyLock(Some(false))),
             (
                 "set routing=split",
                 Command::Set {

@@ -99,6 +99,9 @@ pub fn describe(cmd: &Command) -> String {
         Command::Pfl(None) => "pre-listen on or off".into(),
         Command::Pfl(Some(true)) => "pre-listen on".into(),
         Command::Pfl(Some(false)) => "pre-listen off".into(),
+        Command::KeyLock(None) => "key lock on or off".into(),
+        Command::KeyLock(Some(true)) => "key lock on".into(),
+        Command::KeyLock(Some(false)) => "key lock off".into(),
         Command::Enter(crate::audio::Mode::Dj) => {
             "into DJ mode, taking what plays onto deck a".into()
         }

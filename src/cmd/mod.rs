@@ -944,6 +944,9 @@ pub enum Command {
     /// **`pfl`: pre-fader listen on the player's channel** — #412. `pfl on`, `pfl off`, and
     /// bare `pfl` flips it. Not `cue`, which is the cue point (D-14).
     Pfl(Option<bool>),
+    /// **`keylock`: the player's speed without its pitch** — #501. `keylock on`, `keylock off`,
+    /// and bare `keylock` flips it, as a deck's does.
+    KeyLock(Option<bool>),
     /// **`record` starts recording the program bus, `record stop` stops it** — #412. No path:
     /// a file goes in the recordings directory of whoever is playing, named for when.
     Record(bool),

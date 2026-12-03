@@ -276,6 +276,12 @@ pub trait Transport {
     /// **Pre-fader listen on the player's channel** — #412: `None` flips it.
     fn set_pfl(&self, to: Option<bool>);
 
+    /// **Key lock on the player** — #501: `None` flips it; `Err` is why not, as a sentence. A
+    /// default that refuses, so a transport with no player to lock says so rather than nothing.
+    fn set_keylock(&self, _to: Option<bool>) -> Result<(), String> {
+        Err("no player here to lock the key of".into())
+    }
+
     /// **Record the program bus, or stop** — #412. What happened comes back as news: an
     /// event from a player in this process, a notice from an engine.
     fn record(&self, on: bool);
@@ -514,6 +520,10 @@ impl Transport for crate::audio::PlayerHandle {
     fn set_pfl(&self, to: Option<bool>) {
         let on = to.unwrap_or(!crate::audio::PlayerHandle::pfl(self));
         crate::audio::PlayerHandle::set_pfl(self, on);
+    }
+    fn set_keylock(&self, to: Option<bool>) -> Result<(), String> {
+        let on = to.unwrap_or(!crate::audio::PlayerHandle::keylock(self));
+        crate::audio::PlayerHandle::set_keylock(self, on).map_err(|e| e.to_string())
     }
     fn set_routing(&self, to: crate::audio::Routing) {
         crate::audio::PlayerHandle::set_routing(self, to);
