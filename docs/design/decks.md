@@ -367,10 +367,11 @@ Recorded in the brief's Decision Log.
 
 ## 10. Rehearsing a mix: the ghost
 
-**Status: proposal, step 1 built** (#514). A deck holds its whole track in memory (§1), so a second playhead on the same
-buffer costs a read and an interpolation — no decoder, no file, no loader. That is what makes this possible: **while the
-room hears deck a carry on, the headphones can hear deck a somewhere else** — near its end, where the mix out will be —
-and the next track can be practised against it, as many times as it takes, before the moment arrives.
+**Status: proposal, step 1 built** (#514); milestone _Rehearsing a mix_ holds the rest. A deck holds its whole track in
+memory (§1), so a second playhead on the same buffer costs a read and an interpolation — no decoder, no file, no loader.
+That is what makes this possible: **while the room hears deck a carry on, the headphones can hear deck a somewhere
+else** — near its end, where the mix out will be — and the next track can be practised against it, as many times as it
+takes, before the moment arrives.
 
 It is slip mode turned inside out. Slip keeps the real position running unheard while you hear another; a ghost keeps
 the real position heard while you hear another in the cue.
@@ -405,12 +406,13 @@ the real position heard while you hear another in the cue.
 1. **The ghost** (#514): a playhead, cue only, trim only; `deck a ghost [on|off|<time>|±beats]`; its place on the wire
    (`mixing.decks[].ghost`) and a second line on the waveform. Listening to this decides whether the rest is worth it —
    b can already be started by ear with pfl.
-2. **Sync to the ghost**: while a deck has one, the other deck's sync and synced start follow the ghost rather than the
-   deck, so b lands 1 on 1 against what the headphones hear.
-3. **Rehearsal as a mixer state**: b held out of the program so a fader pushed up in practice is silent in the room; the
-   ghost a strip of its own, with a's EQ keys addressing it; leaving puts b back on its cue.
-4. **Keeping it**: the ghost's place as a hot cue in one key, and a's beat line counting down to it.
-5. Later, and not promised: the rehearsal's moves recorded into the performance log (§8 step 7) and played back live.
+2. **Sync to the ghost** (#531): while a deck has one, the other deck's sync and synced start follow the ghost rather
+   than the deck, so b lands 1 on 1 against what the headphones hear.
+3. **Rehearsal as a mixer state** (#532): b held out of the program so a fader pushed up in practice is silent in the
+   room; the ghost a strip of its own, with a's EQ keys addressing it; leaving puts b back on its cue.
+4. **Keeping it** (#533): the ghost's place as a hot cue in one key, and a's beat line counting down to it.
+5. Later, and not promised (#535): the rehearsal's moves recorded into the performance log (§8 step 7) and played back
+   live.
 
 ### What step 1 built (#514)
 
@@ -429,7 +431,7 @@ the real position heard while you hear another in the cue.
   `c`, `z` and `v` for the ghost.
 - **Measured** in the running player (`examples/what_speed_costs`, `deck-ghost` against `deck`, 30 s each, two runs):
   0.72–0.76% of a core for a deck, 0.96–1.02% with its ghost, so about 0.25% — what a plain deck's read costs.
-- **Not yet**: a key-locked deck's ghost is varispeed, so it moves its pitch with the speed; the stretcher is the
+- **Not yet** (#534): a key-locked deck's ghost is varispeed, so it moves its pitch with the speed; the stretcher is the
   deck's, and a second is a second of everything it costs.
 
 ### Not in it
