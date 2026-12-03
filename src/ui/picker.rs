@@ -204,6 +204,12 @@ pub struct Picker {
     pub count: String,
     /// Set until the first ranking, which puts the cursor on the `current` row.
     pub fresh: bool,
+    /// **Where its list is scrolled** — #493: the same [`Scroll`](super::Scroll) every list
+    /// view keeps, so `^d`, `zz` and the rest move it as they move those.
+    pub scroll: super::Scroll,
+    /// **A chord part-typed in the list** — #493: `g` waiting for `g`, `z` for `z`. Resolved
+    /// through the bindings, so the list's motions are the ones `:bind` gives the views.
+    pub chord: Vec<crate::cmd::keys::Key>,
 }
 
 impl Source {
@@ -231,6 +237,8 @@ impl Picker {
             opened_on: source.focus(),
             count: String::new(),
             fresh: true,
+            scroll: super::Scroll::default(),
+            chord: Vec::new(),
         }
     }
 
