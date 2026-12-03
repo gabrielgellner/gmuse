@@ -93,6 +93,17 @@ pub(super) fn knob_at(mode: Mode, selected: usize) -> Option<Knob> {
     fields(mode).get(selected).map(|(_, k)| *k)
 }
 
+/// **The fields of the strip `selected` is in** — #496: `j`, `k`, `gg` and `G` keep to the
+/// column they are in, as the strips are drawn side by side, and `h`/`l` cross between them.
+pub(super) fn column(mode: Mode, selected: usize) -> std::ops::Range<usize> {
+    let all = fields(mode);
+    let Some((strip, _)) = all.get(selected) else {
+        return 0..all.len();
+    };
+    let start = all.iter().position(|(s, _)| s == strip).unwrap_or(0);
+    start..start + strip.knobs().len()
+}
+
 /// **`h` and `l`: the same row in the next strip over**, or its last row if it is shorter.
 pub(super) fn across(mode: Mode, selected: usize, right: bool) -> usize {
     let strips = Strip::of(mode);

@@ -3943,6 +3943,35 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
     // One place, so a new editing command cannot forget to be undoable.
     remember(ui, &cmd);
 
+    // **In the mixer a motion keeps to its strip** — #496. The strips stand side by side, so
+    // `G` on deck a is the bottom of deck a, not deck b's last field; `h` and `l` cross.
+    if ui.view() == View::Mixer
+        && matches!(
+            cmd,
+            Command::Down
+                | Command::Up
+                | Command::Top
+                | Command::Bottom
+                | Command::PageDown
+                | Command::PageUp
+                | Command::HalfPageDown
+                | Command::HalfPageUp
+        )
+    {
+        let column = mixer::column(ui.live, cursor);
+        let last = column.end.saturating_sub(1).max(column.start);
+        let to = match cmd {
+            Command::Down => (cursor + n).min(last),
+            Command::Up => cursor.saturating_sub(n).max(column.start),
+            Command::Bottom => {
+                count.map_or(last, |row| (column.start + row.saturating_sub(1)).min(last))
+            }
+            Command::PageDown | Command::HalfPageDown => last,
+            _ => column.start,
+        };
+        set_cursor(ui, to);
+        return;
+    }
     match cmd {
         // ---- navigation
         Command::Down => set_cursor(ui, (cursor + n).min(len.saturating_sub(1))),
@@ -16169,6 +16198,64 @@ mod tests {
         follow_the_meters(&mut ui, &ctx);
         assert_eq!(meters(&noted), ["meters on", "meters off"]);
         assert_eq!(ui.tick(Instant::now()), Duration::from_millis(200));
+    }
+
+    /// **In the mixer a motion keeps to its strip** — #496. On deck a, `G` is deck a's last
+    /// field and `j` past it stays there; `l` crosses to deck b's, and `gg` is deck b's first;
+    /// `3G` is the third field of the strip it is in. Each answer is the knob, written out.
+    #[test]
+    fn in_the_mixer_a_motion_keeps_to_its_strip() {
+        use crate::audio::deck::DeckId::{A, B};
+        use crate::cmd::param::{DeckKnob, Knob};
+        let store = fixture();
+        let noted = Noted::default();
+        *noted.3.lock().unwrap() = Some(a_mixing());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        follow_the_meters(&mut ui, &ctx);
+        let here = |ui: &Ui| mixer::knob_at(ui.live, ui.mixer_sel);
+        press(&mut ui, &ctx, "<leader> 4 g g");
+        assert_eq!(here(&ui), Some(Knob::Deck(A, DeckKnob::Position)));
+        press(&mut ui, &ctx, "G");
+        assert_eq!(
+            here(&ui),
+            Some(Knob::Deck(A, DeckKnob::KeyLock)),
+            "G left deck a"
+        );
+        press(&mut ui, &ctx, "j j");
+        assert_eq!(
+            here(&ui),
+            Some(Knob::Deck(A, DeckKnob::KeyLock)),
+            "j walked into deck b"
+        );
+        press(&mut ui, &ctx, "l");
+        assert_eq!(here(&ui), Some(Knob::Deck(B, DeckKnob::KeyLock)));
+        press(&mut ui, &ctx, "g g");
+        assert_eq!(
+            here(&ui),
+            Some(Knob::Deck(B, DeckKnob::Position)),
+            "gg left deck b"
+        );
+        press(&mut ui, &ctx, "k");
+        assert_eq!(
+            here(&ui),
+            Some(Knob::Deck(B, DeckKnob::Position)),
+            "k walked into deck a"
+        );
+        press(&mut ui, &ctx, "3 G");
+        assert_eq!(
+            here(&ui),
+            Some(Knob::Deck(B, DeckKnob::Eq(crate::audio::Band::High)))
+        );
+        press(&mut ui, &ctx, "h 2 j");
+        assert_eq!(
+            here(&ui),
+            Some(Knob::Deck(A, DeckKnob::Eq(crate::audio::Band::Low)))
+        );
     }
 
     /// **The mixer's fields take the settings' keys, and `h`/`l` cross the strips** — #424.
