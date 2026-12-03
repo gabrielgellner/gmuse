@@ -643,9 +643,13 @@ impl Transport for Remote {
                         .collect::<crate::audio::deck::Overview>()
                 })
             });
-        // Remembered even when it is `None`, so a deck with no overview is asked once a load
-        // and not once a frame.
-        self.heard.lock().expect("heard").overviews[deck.index()] = Some((asked.clone(), length));
+        // **An answer of none is not kept** (#495): a deck with a length holds a track, and every
+        // track has an overview, so none is the engine not having it yet — asked again next frame
+        // rather than remembered for this track.
+        if asked.is_some() {
+            self.heard.lock().expect("heard").overviews[deck.index()] =
+                Some((asked.clone(), length));
+        }
         asked
     }
 
@@ -675,7 +679,10 @@ impl Transport for Remote {
                         .collect::<crate::audio::deck::Overview>()
                 })
             });
-        self.heard.lock().expect("heard").details[deck.index()] = Some((asked.clone(), length));
+        // Not kept when none, as the overview is not (#495).
+        if asked.is_some() {
+            self.heard.lock().expect("heard").details[deck.index()] = Some((asked.clone(), length));
+        }
         asked
     }
 
