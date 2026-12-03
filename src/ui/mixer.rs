@@ -465,16 +465,25 @@ fn waveform_lines(
         let rgb = super::theme::rgb_of(style.fg);
         let id = WAVEFORM_ID + deck.index() as u32;
         let head_id = HEAD_ID + deck.index() as u32;
-        let line = super::theme::rgb_of(theme.get(theme::Role::Playhead).fg);
-        let head = waveform::playhead(d.at.unwrap_or(0.0), length, columns);
+        // The line in the role's foreground, edged in its background: the base where a theme
+        // gives none, so the edge is always darker than the waveform it crosses.
+        let playhead = theme.get(theme::Role::Playhead);
+        let colours = (
+            super::theme::rgb_of(playhead.fg),
+            playhead
+                .bg
+                .map_or(super::theme::BASE, |bg| super::theme::rgb_of(Some(bg))),
+        );
+        let cell = ui.cell;
+        let head = waveform::playhead(d.at.unwrap_or(0.0), length, columns, cell);
         let mut pictures = ui.pictures.borrow_mut();
-        pictures.want(id, waveform::key(&glance, columns, ROWS, rgb), || {
-            waveform::picture(&glance, columns, ROWS, rgb)
+        pictures.want(id, waveform::key(&glance, columns, ROWS, cell, rgb), || {
+            waveform::picture(&glance, columns, ROWS, cell, rgb)
         });
         pictures.want(
             head_id,
-            waveform::head_key(&glance, columns, ROWS, rgb, line, head),
-            || waveform::head_picture(&glance, columns, ROWS, rgb, line, head),
+            waveform::head_key(&glance, columns, ROWS, cell, rgb, colours, head),
+            || waveform::head_picture(&glance, columns, ROWS, cell, rgb, colours, head),
         );
         let placed = ratatui::style::Style::new().fg(id_color(id));
         let head_placed = ratatui::style::Style::new().fg(id_color(head_id));

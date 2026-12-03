@@ -929,6 +929,9 @@ pub struct Ui {
     /// **The images a draw asked for, and what the terminal already has** — sent between
     /// frames, by the loop that owns the terminal.
     pub pictures: std::cell::RefCell<graphics::Pictures>,
+    /// **A cell's size in the terminal's pixels**, read before each frame where images are
+    /// drawn, so a picture is made at the size it is shown and never scaled.
+    pub cell: waveform::Cell,
     /// The page last built, and what it was built for — #128.
     ///
     /// **A frame redraws every 200ms whether or not anything moved**, and
@@ -1059,6 +1062,7 @@ impl Ui {
             meter_at: None,
             graphics: false,
             pictures: std::cell::RefCell::default(),
+            cell: waveform::Cell::default(),
             // **The fact log starts folded** (#128). Eleven facts is fine
             // and eleven hundred is not, and what a reader opened the panel
             // for is almost never the log. One keystroke opens it.
@@ -1583,6 +1587,11 @@ where
         //
         // Only frames over the threshold, so a quiet session writes nothing.
         let began = Instant::now();
+        if ui.graphics
+            && let Ok(size) = ratatui::crossterm::terminal::window_size()
+        {
+            ui.cell = waveform::Cell::of_window(size.columns, size.rows, size.width, size.height);
+        }
         terminal.draw(|frame| draw(frame, ui, ctx))?;
         // **The images the frame placed, sent if the terminal has not got them** — #426. The
         // placeholders are already on screen; the terminal fills them in when the image lands.
