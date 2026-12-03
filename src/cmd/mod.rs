@@ -36,9 +36,12 @@ pub enum Context {
     Settings,
     /// View 4, the mixer (#424).
     Mixer,
-    /// Transport mode's keymap (#33). Not a view — a *mode*, so it is the one
-    /// context that does not fall through to `Common`.
+    /// Transport mode's keymap (#33). Not a view — a *mode*, so it does not fall
+    /// through to `Common`.
     Transport,
+    /// **Deck mode** — #517, `deck-navigation.md` N-8: transport mode while the engine is
+    /// mixing, whose keys move the focused deck. A mode too, so it does not fall through.
+    Deck,
 }
 
 impl Context {
@@ -53,6 +56,7 @@ impl Context {
             Context::Settings => "settings",
             Context::Mixer => "mixer",
             Context::Transport => "transport",
+            Context::Deck => "deck",
         }
     }
 
@@ -67,6 +71,7 @@ impl Context {
             "settings" => Context::Settings,
             "mixer" => Context::Mixer,
             "transport" => Context::Transport,
+            "deck" => Context::Deck,
             _ => return None,
         })
     }
@@ -78,7 +83,7 @@ impl Context {
     /// inherited, `j` would still navigate in the mode where it is volume —
     /// which is the whole thing the mode exists to stop.
     pub fn inherits_common(self) -> bool {
-        !matches!(self, Context::Transport)
+        !matches!(self, Context::Transport | Context::Deck)
     }
 }
 
@@ -980,6 +985,9 @@ pub enum Command {
     /// **`focus`, `focus a`, `focus b ghost`** — #516: which target the deck keys move.
     /// `focus` alone, or `focus next`, is the next one.
     Focus(gmuse_engine::instruction::FocusTo),
+    /// **`deck focused toggle`** — #517: a deck verb for whichever deck or ghost has the focus,
+    /// resolved by the engine (transport-keymap-spec D-5), never by the view.
+    FocusedDeck(DeckVerb),
     /// **`deck a play`, `deck b load`, `deck a speed +2`** — #416. A deck is a channel of the
     /// mixer with a whole track in memory; the deck comes first because every verb needs one.
     Deck(crate::audio::deck::DeckId, DeckVerb),

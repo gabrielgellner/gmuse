@@ -1306,6 +1306,37 @@ impl PlayerHandle {
         Ok(())
     }
 
+    /// **Do one thing to the focused target** — #517, deck mode's keys, resolved here against
+    /// the focus this holds (transport-keymap-spec D-5). Focused on a deck it is [`Self::deck_do`];
+    /// focused on a ghost, **the transport verbs are the ghost's** — play, pause, toggle and cue
+    /// its own transport, a jump or a jog or a seek its place — and the channel's knobs (fader,
+    /// EQ, pfl, trim, sync, key lock, marks) stay its deck's, a ghost having none of its own.
+    /// Returns the deck it acted on, for a refusal to name.
+    pub fn focused_do(
+        &self,
+        op: crate::instruction::DeckOp,
+    ) -> (deck::DeckId, Result<(), DeckRefused>) {
+        use crate::instruction::{DeckOp, Ghost, Switch};
+        let focus = self.focus();
+        let deck = focus.deck();
+        if !focus.ghost() {
+            return (deck, self.deck_do(deck, op));
+        }
+        let ghost = match op {
+            DeckOp::Play => Ghost::Play(Switch::On),
+            DeckOp::Pause => Ghost::Play(Switch::Off),
+            DeckOp::Toggle => Ghost::Play(Switch::Flip),
+            DeckOp::Cue => Ghost::Cue,
+            DeckOp::Jump(by) | DeckOp::Jog(by) => Ghost::By(by),
+            DeckOp::Seek(SeekTo::Absolute(to)) => Ghost::At(to.as_secs_f64()),
+            DeckOp::Seek(SeekTo::Relative(by)) => {
+                Ghost::At(self.deck(deck).ghost_place().unwrap_or_default() + by)
+            }
+            other => return (deck, self.deck_do(deck, other)),
+        };
+        (deck, self.deck_ghost(deck, ghost))
+    }
+
     /// **A deck's ghost** — #514, `decks.md` §10. Refused on an empty deck, which has no
     /// track for it to be somewhere in.
     ///
@@ -1329,7 +1360,7 @@ impl PlayerHandle {
         let grid = self.deck_grid(deck);
         let home = || ghost_home(grid.as_ref(), length);
         // Where it is, or where it starts from if it is off.
-        let from = || match d.ghost_seconds() {
+        let from = || match d.ghost_place() {
             Some(at) if on => at,
             _ => home(),
         };
@@ -2797,6 +2828,76 @@ pub(crate) mod tests {
         assert!(
             player.deck_position(DeckId::B).unwrap() < at,
             "a load starts at the top"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **The focused target takes deck mode's verbs** — #517. Focused on deck a, `toggle` plays
+    /// and pauses the deck. Focused on a's ghost, the transport verbs are the ghost's — `toggle`
+    /// plays the ghost and **not the deck**, a jump moves the ghost — while the fader, a channel
+    /// knob, is still the deck's. On an empty deck b the refusal names b.
+    #[test]
+    fn the_focused_target_takes_deck_modes_verbs() {
+        use crate::instruction::{DeckOp, Fader, FocusTo, Ghost, Switch};
+        use deck::{DeckId, DeckNews, Known};
+        use mixing::Focus;
+        let dir = std::env::temp_dir().join(format!("gmuse-focused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 90);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        player
+            .load_deck(DeckId::A, track.clone(), Known::default(), true)
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        let a = || player.mixing().decks[0];
+        assert_eq!(player.focused_do(DeckOp::Toggle), (DeckId::A, Ok(())));
+        assert!(a().playing, "focused on a, toggle did not play a");
+        player.focused_do(DeckOp::Toggle).1.unwrap();
+        assert!(!a().playing);
+
+        player
+            .deck_do(DeckId::A, DeckOp::Ghost(Ghost::Switch(Switch::On)))
+            .unwrap();
+        player.set_focus(FocusTo::To(Focus::AGhost)).unwrap();
+        player.focused_do(DeckOp::Toggle).1.unwrap();
+        assert!(
+            a().ghost_playing,
+            "focused on the ghost, toggle did not play it"
+        );
+        assert!(!a().playing, "focused on the ghost, toggle played the deck");
+        player.focused_do(DeckOp::Toggle).1.unwrap();
+        // A jump moves the ghost — a bar back with no grid is four seconds, from 30 s.
+        player.focused_do(DeckOp::Jump(-4.0)).1.unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(
+            a().ghost.is_some_and(|at| (at - 26.0).abs() < 1e-6),
+            "the ghost is at {:?}",
+            a().ghost
+        );
+        assert!(a().at.is_some_and(|at| at < 1.0), "the jump moved the deck");
+        player.focused_do(DeckOp::Fader(Fader::To(0.5))).1.unwrap();
+        assert_eq!(
+            a().fader,
+            0.5,
+            "the fader is a channel knob, and the deck's"
+        );
+
+        player.set_focus(FocusTo::To(Focus::B)).unwrap();
+        assert_eq!(
+            player.focused_do(DeckOp::Jump(4.0)),
+            (DeckId::B, Err(DeckRefused::Empty(DeckId::B)))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

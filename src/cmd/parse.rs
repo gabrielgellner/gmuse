@@ -280,6 +280,12 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
                 })?,
             ),
         }),
+        // **The focused deck** (#517): any deck verb, for the target the engine has focused.
+        "deck" if rest.split_whitespace().next() == Some("focused") => {
+            let verb = rest.trim_start().trim_start_matches("focused");
+            let (_, verb) = deck_spec(&format!("a {verb}"))?;
+            Command::FocusedDeck(verb)
+        }
         "deck" => match deck_kill(rest)? {
             Some(kill) => kill,
             None => {
@@ -1442,6 +1448,9 @@ pub fn format(cmd: &Command) -> String {
             };
             format!("deck {} {said}", deck.label())
         }
+        // **As the named deck's, with the target swapped** (#517), so the two cannot drift.
+        Command::FocusedDeck(verb) => format(&Command::Deck(crate::audio::deck::DeckId::A, *verb))
+            .replacen("deck a ", "deck focused ", 1),
         Command::Enter(mode) => mode.label().into(),
         Command::Focus(gmuse_engine::instruction::FocusTo::Next) => "focus next".into(),
         Command::Focus(gmuse_engine::instruction::FocusTo::To(focus)) => {
@@ -1722,6 +1731,19 @@ mod tests {
                 "deck a keylock on",
                 Command::Deck(DeckId::A, DeckVerb::KeyLock(Some(true))),
             ),
+            // **The focused deck** (#517): any deck verb, the target left to the engine.
+            (
+                "deck focused toggle",
+                Command::FocusedDeck(DeckVerb::Toggle),
+            ),
+            (
+                "deck focused jump -4",
+                Command::FocusedDeck(DeckVerb::Jump(-4.0)),
+            ),
+            (
+                "deck focused ghost cue",
+                Command::FocusedDeck(DeckVerb::Ghost(crate::cmd::GhostSpec::Cue)),
+            ),
             // **The ghost** (#514): a switch, a time, or signed steps — `8` is a time and `+8`
             // a move, so the sign is what decides.
             (
@@ -1835,6 +1857,8 @@ mod tests {
             "deck a seek",
             "deck a pfl maybe",
             "deck a ghost maybe",
+            "deck focused",
+            "deck focused fly",
             "deck a ghost +",
             "deck a ghost -0",
         ] {

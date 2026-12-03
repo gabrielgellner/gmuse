@@ -1344,6 +1344,11 @@ impl Ui {
     pub fn context(&self) -> crate::cmd::Context {
         match self.mode {
             crate::cmd::Mode::Normal => self.view().context(),
+            // **Deck mode** (#517): transport mode while mixing moves the focused deck, the
+            // player being silent then (decks.md §1). Listen mode's transport is untouched.
+            crate::cmd::Mode::Transport if self.live == crate::audio::Mode::Dj => {
+                crate::cmd::Context::Deck
+            }
             crate::cmd::Mode::Transport => crate::cmd::Context::Transport,
         }
     }
@@ -4471,6 +4476,26 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 ui.notify(why);
             }
         }
+        // **The focused deck** — #517. A load takes the selection onto it: the view has the
+        // selection and the engine does not, so this one reads the focus it was last told.
+        Command::FocusedDeck(crate::cmd::DeckVerb::Load { force }) => {
+            let Some(deck) = ctx.player.and_then(|p| p.mixing()).map(|m| m.focus.deck()) else {
+                ui.notify("no decks here to load onto");
+                return;
+            };
+            execute(
+                ui,
+                ctx,
+                Command::Deck(deck, crate::cmd::DeckVerb::Load { force }),
+            );
+        }
+        Command::FocusedDeck(verb) => {
+            if let Some(p) = ctx.player
+                && let Err(why) = p.deck_focused(verb)
+            {
+                ui.notify(why);
+            }
+        }
         // **The focus** — #516, whoever has the decks has it.
         Command::Focus(to) => {
             if let Some(p) = ctx.player
@@ -4890,6 +4915,28 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         // **Hot cues as marks** (#467): on the deck the cursor is on, as vim's `m` and `'`.
         Command::MarkHere(letter) | Command::RecallHere(letter) => {
             let marking = matches!(cmd, Command::MarkHere(_));
+            // **In deck mode, on the focused deck** (#517), wherever the cursor is.
+            if ui.context() == crate::cmd::Context::Deck {
+                match letter {
+                    None => {
+                        ui.awaiting = Some(if marking {
+                            Awaiting::Mark
+                        } else {
+                            Awaiting::Recall
+                        })
+                    }
+                    Some(c) => execute(
+                        ui,
+                        ctx,
+                        Command::FocusedDeck(if marking {
+                            crate::cmd::DeckVerb::Mark(c)
+                        } else {
+                            crate::cmd::DeckVerb::Recall(c)
+                        }),
+                    ),
+                }
+                return;
+            }
             let Some(crate::cmd::param::Knob::Deck(deck, _)) = field_here(ui) else {
                 ui.notify("hot cues are a deck's: put the cursor on one in the mixer");
                 return;
@@ -14174,7 +14221,9 @@ mod tests {
             // The binding must be reachable through lookup from somewhere the
             // user can actually be — a view, or a mode.
             ui.set_view(match bctx {
-                crate::cmd::Context::Common | crate::cmd::Context::Transport => View::Tree,
+                crate::cmd::Context::Common
+                | crate::cmd::Context::Transport
+                | crate::cmd::Context::Deck => View::Tree,
                 // **The `View`, not a `ViewId`** — since #284 the queue has no
                 // number, and a context still has to name somewhere the keys
                 // can be.
@@ -14188,6 +14237,11 @@ mod tests {
             });
             if bctx == crate::cmd::Context::Transport {
                 ui.mode = crate::cmd::Mode::Transport;
+            }
+            // **Deck mode is transport mode while mixing** (#517).
+            if bctx == crate::cmd::Context::Deck {
+                ui.mode = crate::cmd::Mode::Transport;
+                ui.live = crate::audio::Mode::Dj;
             }
             // The table holds resolved keys; the default string says
             // `<leader>`. Resolving here is what makes them comparable.
@@ -16447,6 +16501,69 @@ mod tests {
             !sent.contains(&format!("i={},", 0x42_00)),
             "the whole waveform was sent again for the line's move"
         );
+    }
+
+    /// **Transport mode while mixing is deck mode** — #517, deck-navigation N-8. Mixing, the
+    /// badge says `DECK a`, `x` is the focused deck's toggle, `m a` its mark and `Tab` the
+    /// focus — each seen to reach the transport as the line it sends. **Listening, the same
+    /// `x` is the player's**, as it always was: the instrument that deck mode is a context of
+    /// its own, and not every key in transport mode swallowed by it.
+    #[test]
+    fn transport_mode_while_mixing_is_deck_mode() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        *noted.3.lock().unwrap() = Some(mixing);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        follow_the_meters(&mut ui, &ctx);
+        ui.mode = crate::cmd::Mode::Transport;
+        assert_eq!(ui.context(), crate::cmd::Context::Deck);
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains(" DECK a "),
+            "the badge does not say deck mode:\n{out}"
+        );
+        for (keys, want) in [
+            ("x", "deck focused toggle"),
+            ("c", "deck focused cue"),
+            ("z", "deck focused jump -4"),
+            ("m a", "deck focused mark a"),
+            ("' a", "deck focused recall a"),
+            ("tab", "focus next"),
+        ] {
+            press(&mut ui, &ctx, keys);
+            assert!(
+                noted.asked().iter().any(|a| a == want),
+                "{keys:?} did not send {want:?}: {:?}",
+                noted.asked()
+            );
+        }
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains(" DECK b "),
+            "the badge does not follow the focus:\n{out}"
+        );
+
+        // **Listening, transport mode is the player's.**
+        noted.3.lock().unwrap().as_mut().unwrap().mode = crate::audio::Mode::Listen;
+        follow_the_meters(&mut ui, &ctx);
+        assert_eq!(ui.context(), crate::cmd::Context::Transport);
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "x");
+        let after = noted.asked()[before..].to_vec();
+        assert!(
+            after.iter().any(|a| a == "toggle" || a == "pause")
+                && !after.iter().any(|a| a.starts_with("deck focused")),
+            "listening, x went to the deck: {after:?}"
+        );
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(out.contains(" TRANSPORT "), "{out}");
     }
 
     /// **The focus is on the badge and on its strip's title, and `<leader> Tab` moves it** —
@@ -23999,6 +24116,13 @@ mod tests {
     impl transport::Transport for Noted {
         fn mixing(&self) -> Option<crate::audio::mixing::Mixing> {
             self.3.lock().expect("noted").clone()
+        }
+        /// **Notes the line** — #517, so a deck mode key can be seen to reach the transport.
+        fn deck_focused(&self, verb: crate::cmd::DeckVerb) -> Result<(), String> {
+            self.note(&crate::cmd::parse::format(
+                &crate::cmd::Command::FocusedDeck(verb),
+            ));
+            Ok(())
         }
         /// **Moves the focus it answers with**, as an engine would, so a key can be seen to
         /// reach it — #516.

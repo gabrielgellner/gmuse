@@ -306,6 +306,20 @@ pub const DEFAULTS: &[&str] = &[
     // Out of the *mode* is `escape`; out of the *player* is `:q`, and it is
     // deliberately not a keystroke — see the note beside the search bindings.
     "bind transport ? help",
+    // ── deck mode (#517) ───────────────────────────────────────────────────
+    // Transport mode while mixing, `deck-navigation.md` §4: the player is silent then, so
+    // the bare letters move the focused deck — or its ghost, focused on one. The row is
+    // D-7's: `z` a bar back, `x` play, `c` cue. `v` is kept for visual mode (#537), and the
+    // motions (`h l j k { }`, #518) come next.
+    "bind deck escape mode normal",
+    "bind deck x deck focused toggle",
+    "bind deck space deck focused toggle",
+    "bind deck c deck focused cue",
+    "bind deck z deck focused jump -4",
+    "bind deck tab focus",
+    "bind deck m mark",
+    "bind deck ' recall",
+    "bind deck ? help",
     // modes
     "bind common s toggle shuffle",
     "bind common r toggle repeat",

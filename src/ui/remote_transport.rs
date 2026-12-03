@@ -571,6 +571,14 @@ impl Transport for Remote {
         Ok(())
     }
 
+    /// The engine's focused deck — #517. A refusal comes back as news.
+    fn deck_focused(&self, verb: crate::cmd::DeckVerb) -> Result<(), String> {
+        self.line(&crate::cmd::parse::format(
+            &crate::cmd::Command::FocusedDeck(verb),
+        ));
+        Ok(())
+    }
+
     /// The engine's focus — #516. A refusal comes back as news.
     fn focus(&self, to: gmuse_engine::instruction::FocusTo) -> Result<(), String> {
         self.line(&crate::cmd::parse::format(&crate::cmd::Command::Focus(to)));

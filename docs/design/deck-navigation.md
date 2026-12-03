@@ -133,6 +133,13 @@ Focus
   o              the other deck, for the next key
 ```
 
+**Built so far** (#516, #517): the focus, `tab`, and deck mode's transport row and marks — `x` and `space`, `c`, `z`,
+`m`, `'` — on the focused target, the badge reading `DECK a`. **On a ghost the row is the ghost's**: `x` its own
+transport, `c` its cue, `z` its place, while the channel's knobs (fader, EQ, pfl) stay the deck's. A focused verb
+crosses the wire as `deck focused …` and is resolved by the engine. A ghost moved twice faster than a callback lands
+where both moves put it: the handle moves on from where the last move is going, not from where the render step has got
+to.
+
 **The mixer's position field keeps its keys** (`=`, `-`, `+`, `_`, #467): it is a field like the others, turned by the
 keys every field turns by. Deck mode is the fast path; the field is the one that is always there.
 

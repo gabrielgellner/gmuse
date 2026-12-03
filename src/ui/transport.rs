@@ -299,6 +299,12 @@ pub trait Transport {
         Err("no decks here to focus".into())
     }
 
+    /// **Something done to the focused deck or ghost** — #517, deck mode's keys. The engine
+    /// resolves the focus (D-5); `Err` is why not. Refused by default, as `focus` is.
+    fn deck_focused(&self, _verb: crate::cmd::DeckVerb) -> Result<(), String> {
+        Err("no decks here to act on".into())
+    }
+
     /// **Something done to a deck** — #416. Not a load, which takes [`Transport::load_deck`].
     /// `Err` is why not, as a sentence — a sync that cannot be kept (#444). An attached
     /// engine says that as news instead, because the line is sent without waiting.
@@ -529,6 +535,18 @@ impl Transport for crate::audio::PlayerHandle {
     }
     fn focus(&self, to: gmuse_engine::instruction::FocusTo) -> Result<(), String> {
         crate::audio::PlayerHandle::set_focus(self, to).map_err(|e| e.to_string())
+    }
+    fn deck_focused(&self, verb: crate::cmd::DeckVerb) -> Result<(), String> {
+        // Through the same translation an engine applies, so the two cannot differ.
+        match crate::cmd::instruction::instruction_of(&crate::cmd::Command::FocusedDeck(verb)) {
+            Ok(gmuse_engine::instruction::Instruction::Focused(op)) => {
+                crate::audio::PlayerHandle::focused_do(self, op)
+                    .1
+                    .map_err(|e| e.to_string())
+            }
+            Ok(_) => Ok(()),
+            Err(why) => Err(why.into()),
+        }
     }
     fn set_pfl(&self, to: Option<bool>) {
         let on = to.unwrap_or(!crate::audio::PlayerHandle::pfl(self));
