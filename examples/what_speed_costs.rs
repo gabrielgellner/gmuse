@@ -23,7 +23,8 @@
 //! `decks-eq` is both playing with each deck's strip engaged and a trim off unity (#452),
 //! so the strips cost `decks-eq` less `decks`. `decks-lock` is both playing key-locked (#482),
 //! so key lock costs `decks-lock` less `decks`. `lock` is the player playing key-locked (#501), so
-//! its key lock costs `lock` less the same speed with no mode.
+//! its key lock costs `lock` less the same speed with no mode. `deck-ghost` is one deck playing
+//! with its ghost on (#514), so a ghost costs `deck-ghost` less `deck`.
 use std::time::{Duration, Instant};
 
 use gmuse::audio::{PlayerConfig, PlayerEvent, PlayerHandle, TrackSource, null};
@@ -42,7 +43,7 @@ fn main() {
     let recording = mode.as_deref() == Some("rec");
     // On the decks rather than the player: how many, and whether they play.
     let (decks, deck_plays) = match mode.as_deref() {
-        Some("deck") => (1, true),
+        Some("deck") | Some("deck-ghost") => (1, true),
         Some("decks") | Some("decks-eq") | Some("decks-lock") => (2, true),
         Some("held") => (1, false),
         Some("held2") => (2, false),
@@ -107,6 +108,11 @@ fn main() {
     }
     for deck in &DeckId::ALL[..decks] {
         player.deck_play(*deck, deck_plays);
+    }
+    if mode.as_deref() == Some("deck-ghost") {
+        player
+            .deck_ghost(DeckId::A, gmuse_engine::instruction::Ghost::At(1.0))
+            .expect("a loaded deck");
     }
     if decks == 0 {
         player.load(TrackSource {

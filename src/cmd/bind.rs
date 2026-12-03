@@ -397,6 +397,10 @@ pub const DEFAULTS: &[&str] = &[
     "bind common \"<leader> a 1\" deck a kill high",
     "bind common \"<leader> a 2\" deck a kill mid",
     "bind common \"<leader> a 3\" deck a kill low",
+    // **The ghost** — #514, `decks.md` §10: `g` brings it in or takes it away, `G` sends it
+    // eight bars back, which is what practising a transition again is.
+    "bind common \"<leader> a g\" deck a ghost",
+    "bind common \"<leader> a G\" deck a ghost -32",
     "bind common \"<leader> b l\" deck b load",
     "bind common \"<leader> b L\" deck b load force",
     "bind common \"<leader> b x\" deck b toggle",
@@ -410,6 +414,8 @@ pub const DEFAULTS: &[&str] = &[
     "bind common \"<leader> b 1\" deck b kill high",
     "bind common \"<leader> b 2\" deck b kill mid",
     "bind common \"<leader> b 3\" deck b kill low",
+    "bind common \"<leader> b g\" deck b ghost",
+    "bind common \"<leader> b G\" deck b ghost -32",
     // **View 4's fields take view 5's keys** — #424, one set for every field. `h` and `l`
     // cross the strips, which are panes side by side.
     "bind mixer = step +",

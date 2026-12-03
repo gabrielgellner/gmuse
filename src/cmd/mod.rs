@@ -213,6 +213,20 @@ pub enum DeckVerb {
     Mark(char),
     /// `recall a` goes to it.
     Recall(char),
+    /// **The ghost** — #514: `ghost` on or off, `ghost on`, `ghost off`, `ghost 5:20` there,
+    /// `ghost +8` moved as a jog moves.
+    Ghost(GhostSpec),
+}
+
+/// What `deck a ghost` was told — #514.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GhostSpec {
+    /// On or off, or `None` for whichever it is not.
+    Switch(Option<bool>),
+    /// Seconds into the track.
+    At(f64),
+    /// Steps of the track, as `jog`'s: beats with a grid, seconds without.
+    By(f64),
 }
 
 /// `vol +10%`, `vol 50%`, `vol -5`.

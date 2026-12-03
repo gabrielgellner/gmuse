@@ -15233,6 +15233,7 @@ mod tests {
             trim: 0.0,
             eq: crate::audio::mixing::Eq::flat(),
             filter: 0.0,
+            ghost: None,
         };
         let noted = Noted::default();
         *noted.3.lock().unwrap() = Some(Mixing {
@@ -15498,6 +15499,7 @@ mod tests {
             trim: 0.0,
             eq: crate::audio::mixing::Eq::flat(),
             filter: 0.0,
+            ghost: None,
         };
         Mixing {
             // **Mixing**, since most of what these tests draw is a deck (#453).
@@ -16432,6 +16434,78 @@ mod tests {
         assert!(
             !sent.contains(&format!("i={},", 0x42_00)),
             "the whole waveform was sent again for the line's move"
+        );
+    }
+
+    /// **A deck's ghost is a pink line of its own and a time beside the clock** — #514. Deck a
+    /// at 0:30 of 5:00 with its ghost at 2:30: the ghost's cell is half way along, in its own
+    /// image's colour, apart from the playhead's a tenth of the way; and the clock line says
+    /// `ghost 2:30`. Without one, neither is there — the instrument that the colour and the
+    /// words are the ghost's and not something always drawn.
+    #[test]
+    fn a_decks_ghost_is_a_line_of_its_own_and_a_time() {
+        let store = fixture();
+        let noted = Noted::default();
+        *noted.3.lock().unwrap() = Some(a_mixing());
+        noted.5.lock().unwrap()[0] = Some((0..512).map(|_| 128).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        press(&mut ui, &ctx, "<leader> 4");
+        follow_the_meters(&mut ui, &ctx);
+        ui.graphics = true;
+        let cells = |ui: &Ui| {
+            let mut terminal = Terminal::new(TestBackend::new(130, 34)).unwrap();
+            terminal.draw(|f| draw(f, ui, &ctx)).unwrap();
+            let buf = terminal.backend().buffer().clone();
+            let placed: Vec<(usize, ratatui::style::Color)> = buf
+                .content()
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.symbol().starts_with(graphics::PLACEHOLDER))
+                .map(|(i, c)| (i, c.fg))
+                .collect();
+            (placed, render(ui, &ctx, 130, 34))
+        };
+        let (before, out) = cells(&ui);
+        let ghostly = |placed: &[(usize, ratatui::style::Color)]| {
+            placed
+                .iter()
+                .filter(|(_, fg)| *fg == graphics::id_color(0x42_04))
+                .map(|(i, _)| *i)
+                .collect::<Vec<_>>()
+        };
+        assert!(ghostly(&before).is_empty(), "a ghost's cell with no ghost");
+        assert!(
+            !out.contains("ghost"),
+            "a ghost's time with no ghost:\n{out}"
+        );
+
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].ghost = Some(150.0);
+        let (placed, out) = cells(&ui);
+        assert!(
+            out.contains("ghost 2:30"),
+            "the ghost's time is not said:\n{out}"
+        );
+        let ghost = ghostly(&placed);
+        assert_eq!(ghost.len(), 2, "the ghost's cell is not in both rows");
+        let first = placed[0].0;
+        let row: Vec<_> = placed.iter().filter(|(i, _)| *i - first < 130).collect();
+        let columns = row.len();
+        assert!(columns > 40, "too few cells to be a waveform: {columns}");
+        assert_eq!(ghost[0] - first, columns / 2, "the ghost is not half way");
+        let head = placed
+            .iter()
+            .find(|(_, fg)| *fg == graphics::id_color(0x42_02))
+            .unwrap()
+            .0;
+        assert_eq!(
+            head - first,
+            columns / 10,
+            "the playhead moved for the ghost"
         );
     }
 
@@ -22943,10 +23017,10 @@ mod tests {
         // panel names is the view, so a person learns the position, not the syntax.
         assert!(out.contains("1  the library"), "{out}");
         // **And each deck, by its name** (#439): a prefix with that deck's verbs under it.
-        // Thirteen each: load, load force, play, cue, pfl, sync, a bar back and on, three kills
-        // (#507), and a beat back and on (#509).
-        assert!(out.contains("a  +13 more"), "{out}");
-        assert!(out.contains("b  +13 more"), "{out}");
+        // Fifteen each: load, load force, play, cue, pfl, sync, a bar back and on, three kills
+        // (#507), a beat back and on (#509), and the ghost in and back (#514).
+        assert!(out.contains("a  +15 more"), "{out}");
+        assert!(out.contains("b  +15 more"), "{out}");
         assert!(out.contains("3  playlists"), "{out}");
     }
 

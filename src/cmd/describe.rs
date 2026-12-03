@@ -129,6 +129,12 @@ pub fn describe(cmd: &Command) -> String {
                 }
                 DeckVerb::Jump(beats) if *beats < 0.0 => format!("deck {d} back {} beats", -beats),
                 DeckVerb::Jump(beats) => format!("deck {d} on {beats} beats"),
+                DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(None)) => {
+                    format!("deck {d} somewhere else in the headphones, or not")
+                }
+                DeckVerb::Ghost(crate::cmd::GhostSpec::By(by)) if *by < 0.0 => {
+                    format!("deck {d}'s ghost back {} beats", -by)
+                }
                 _ => format!("deck {}", args()),
             }
         }

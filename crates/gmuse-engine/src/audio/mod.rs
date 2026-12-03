@@ -1293,6 +1293,49 @@ impl PlayerHandle {
             DeckOp::Sync(Switch::On) => return self.set_deck_sync(deck, true),
             DeckOp::Sync(Switch::Off) => return self.set_deck_sync(deck, false),
             DeckOp::Sync(Switch::Flip) => return self.set_deck_sync(deck, !self.deck_sync(deck)),
+            DeckOp::Ghost(ghost) => return self.deck_ghost(deck, ghost),
+        }
+        Ok(())
+    }
+
+    /// **A deck's ghost** — #514, `decks.md` §10. Refused on an empty deck, which has no
+    /// track for it to be somewhere in.
+    pub fn deck_ghost(
+        &self,
+        deck: deck::DeckId,
+        ghost: crate::instruction::Ghost,
+    ) -> Result<(), DeckRefused> {
+        use crate::instruction::{Ghost, Switch};
+        if !self.deck_loaded(deck) {
+            return Err(DeckRefused::Empty(deck));
+        }
+        let d = self.deck(deck);
+        let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+        let on = d.ghost.load(Ordering::Relaxed);
+        let length = self.deck_duration(deck).map_or(0.0, |d| d.as_secs_f64());
+        let grid = self.deck_grid(deck);
+        // Where it is, or where it starts from if it is off.
+        let from = || match d.ghost_seconds() {
+            Some(at) if on => at,
+            _ => ghost_home(grid.as_ref(), length),
+        };
+        let to = match ghost {
+            Ghost::Switch(Switch::Off) => None,
+            Ghost::Switch(Switch::Flip) if on => None,
+            Ghost::Switch(Switch::On) if on => return Ok(()),
+            Ghost::Switch(_) => Some(from()),
+            Ghost::At(at) => Some(at),
+            Ghost::By(by) => Some(match &grid {
+                Some(grid) => grid.beat_seconds(jog_to(grid, from(), by)),
+                None => from() + by,
+            }),
+        };
+        match to {
+            Some(at) => {
+                d.ghost_seek(at * rate);
+                d.ghost.store(true, Ordering::Relaxed);
+            }
+            None => d.ghost.store(false, Ordering::Relaxed),
         }
         Ok(())
     }
@@ -2027,6 +2070,7 @@ impl PlayerHandle {
                     high: band(&self.deck(d).eq_high),
                 },
                 filter: band(&self.deck(d).filter),
+                ghost: self.deck(d).ghost_seconds(),
             }),
             mode: self.mode(),
         }
@@ -2178,6 +2222,24 @@ fn cue_from_paused_is_the_same_answer_twice() {
 /// grid, so a deck cued by jogging is on a beat and its playhead can sit on the 1. Off the
 /// grid, the first step is to the beat it is moving towards; on it, a step is a beat. A
 /// whole number of bars steps by bars, onto the bars' own lines — the downbeats.
+/// **Where a ghost starts** — #514: **32 bars before the last downbeat**, which is where an
+/// outro begins, or a minute before the end with no grid; never before the top. The mix out is
+/// what a ghost is for, and the end of a track is where that is.
+pub fn ghost_home(grid: Option<&deck::Grid>, length: f64) -> f64 {
+    const BARS: f64 = 32.0;
+    let at = match grid {
+        Some(grid) => {
+            let phase = f64::from(grid.bar_phase);
+            // The last beat in the track, then back to the bar it opens or is in.
+            let last = grid.beats_at(length).floor();
+            let downbeat = phase + ((last - phase) / 4.0).floor() * 4.0;
+            grid.beat_seconds(downbeat - BARS * 4.0)
+        }
+        None => length - 60.0,
+    };
+    at.max(0.0)
+}
+
 fn jog_to(grid: &deck::Grid, at: f64, by: f64) -> f64 {
     // A hair either side of a beat is on it: a playhead set from a beat's seconds comes
     // back from frames a rounding off.
@@ -2636,6 +2698,129 @@ pub(crate) mod tests {
             player.deck_position(DeckId::B).unwrap() < at,
             "a load starts at the top"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Where a ghost starts** — #514: 32 bars before the last downbeat, a minute before the
+    /// end with no grid, and never before the top. At 120 a beat is half a second, so a 300 s
+    /// track's last beat is beat 600, a downbeat; 128 beats before it is beat 472, at 236 s.
+    #[test]
+    fn a_ghost_starts_32_bars_before_the_last_downbeat() {
+        let grid = deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        };
+        assert_eq!(ghost_home(Some(&grid), 300.0), 236.0);
+        // **A bar's phase moves the downbeats**: with the 1 on beat 1, the last downbeat in
+        // 300 s is beat 597, and 32 bars before it beat 469.
+        let shifted = deck::Grid {
+            bar_phase: 1,
+            ..grid
+        };
+        assert_eq!(ghost_home(Some(&shifted), 300.0), 234.5);
+        assert_eq!(ghost_home(None, 300.0), 240.0);
+        assert_eq!(ghost_home(Some(&grid), 30.0), 0.0, "not before the top");
+        assert_eq!(ghost_home(None, 30.0), 0.0);
+    }
+
+    /// **A ghost is placed, moved and taken away through the handle** — #514. A 90 s track at
+    /// 120: its ghost comes in at 26 s (beat 180, back 128), on again does not move it, eight
+    /// bars back lands on a downbeat, off takes it away, and a load takes it away too.
+    #[test]
+    fn a_ghost_is_placed_moved_and_taken_away() {
+        use crate::instruction::{DeckOp, Ghost, Switch};
+        use deck::{DeckId, DeckNews, Grid, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-ghost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 90);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let a = DeckId::A;
+        assert_eq!(
+            player.deck_do(a, DeckOp::Ghost(Ghost::Switch(Switch::On))),
+            Err(DeckRefused::Empty(a)),
+            "an empty deck has nowhere for a ghost to be"
+        );
+        let load = |grid: Option<Grid>| {
+            player
+                .load_deck(
+                    a,
+                    track.clone(),
+                    Known {
+                        grid,
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "never loaded");
+                if let Ok(PlayerEvent::Deck {
+                    news: DeckNews::Loaded { .. },
+                    ..
+                }) = player.events().recv_timeout(Duration::from_millis(100))
+                {
+                    break;
+                }
+            }
+        };
+        let settle = || std::thread::sleep(Duration::from_millis(60));
+        // The ghost runs in real time, so it is a little past where it was put.
+        let near = |want: f64| {
+            let at = player.mixing().decks[0].ghost;
+            assert!(
+                at.is_some_and(|at| at >= want && at < want + 0.5),
+                "the ghost is at {at:?}, not {want}"
+            );
+        };
+        load(Some(Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        }));
+        assert_eq!(
+            player.mixing().decks[0].ghost,
+            None,
+            "a ghost before asking"
+        );
+        player
+            .deck_do(a, DeckOp::Ghost(Ghost::Switch(Switch::Flip)))
+            .unwrap();
+        settle();
+        near(26.0);
+        // **On while on is where it is**, not back home.
+        std::thread::sleep(Duration::from_millis(250));
+        player
+            .deck_do(a, DeckOp::Ghost(Ghost::Switch(Switch::On)))
+            .unwrap();
+        settle();
+        near(26.25);
+        // **Eight bars back is onto a downbeat**: from just into bar 13 (26 s is beat 52), back
+        // to the downbeat it is in and seven more — bar 6, beat 24, 12 s — as a jog counts.
+        player.deck_do(a, DeckOp::Ghost(Ghost::By(-32.0))).unwrap();
+        settle();
+        near(12.0);
+        player
+            .deck_do(a, DeckOp::Ghost(Ghost::Switch(Switch::Off)))
+            .unwrap();
+        settle();
+        assert_eq!(player.mixing().decks[0].ghost, None, "off left it on");
+        player.deck_do(a, DeckOp::Ghost(Ghost::At(40.0))).unwrap();
+        settle();
+        near(40.0);
+        // **A load takes it away**, and with no grid it comes back a minute from the end.
+        load(None);
+        assert_eq!(player.mixing().decks[0].ghost, None, "the load left it on");
+        player
+            .deck_do(a, DeckOp::Ghost(Ghost::Switch(Switch::On)))
+            .unwrap();
+        settle();
+        near(30.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
