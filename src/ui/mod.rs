@@ -16348,10 +16348,42 @@ mod tests {
             .filter(|c| c.symbol().starts_with(graphics::PLACEHOLDER))
             .map(|c| c.fg)
             .collect();
-        assert!(!placed.is_empty());
         assert!(
-            placed.iter().all(|fg| *fg == graphics::id_color(0x42_00)),
-            "a placeholder is not in deck a's image colour"
+            placed.len() > 2 * columns - 4,
+            "too few placeholders to be the waveform"
+        );
+        // **The playhead is a cell of its own image** in each row, and every other cell is the
+        // waveform's.
+        let head: Vec<_> = placed
+            .iter()
+            .filter(|fg| **fg == graphics::id_color(0x42_02))
+            .collect();
+        assert_eq!(head.len(), 2, "the playhead's cell is not in both rows");
+        assert!(
+            placed
+                .iter()
+                .all(|fg| *fg == graphics::id_color(0x42_00) || *fg == graphics::id_color(0x42_02)),
+            "a placeholder is in neither deck a's waveform's colour nor its playhead's"
+        );
+        // Where it is, by the cell's place in the buffer: a tenth of the way, as the ruler had.
+        let row_of_head = buf
+            .content()
+            .iter()
+            .position(|c| c.fg == graphics::id_color(0x42_02))
+            .unwrap();
+        let first = buf
+            .content()
+            .iter()
+            .position(|c| c.symbol().starts_with(graphics::PLACEHOLDER))
+            .unwrap();
+        assert_eq!(
+            row_of_head - first,
+            columns / 10,
+            "the line is not a tenth of the way"
+        );
+        assert!(
+            !out.contains('▲'),
+            "the ruler still marks what the line does:\n{out}"
         );
         let mut sent = Vec::new();
         ui.pictures.borrow_mut().send(&mut sent).unwrap();
@@ -16361,6 +16393,10 @@ mod tests {
             "deck a's image was not sent"
         );
         assert!(
+            sent.contains(&format!("i={}", 0x42_02)),
+            "deck a's playhead was not sent"
+        );
+        assert!(
             !sent.contains(&format!("i={}", 0x42_01)),
             "deck b's was, with nothing on it"
         );
@@ -16368,6 +16404,25 @@ mod tests {
         assert!(
             !ui.pictures.borrow().pending(),
             "the same waveform was asked for twice"
+        );
+        // **A pixel's move sends the playhead's cell and not the waveform.** Less than a cell,
+        // so the ruler's `▲` could not have shown it.
+        let length = noted.3.lock().unwrap().as_ref().unwrap().decks[0]
+            .length
+            .unwrap();
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].at =
+            Some(30.0 + 1.5 * length / (columns * 8) as f64);
+        let _ = render(&ui, &ctx, 130, 34);
+        let mut sent = Vec::new();
+        ui.pictures.borrow_mut().send(&mut sent).unwrap();
+        let sent = String::from_utf8(sent).unwrap();
+        assert!(
+            sent.contains(&format!("i={}", 0x42_02)),
+            "the line moved a pixel and its cell was not sent again"
+        );
+        assert!(
+            !sent.contains(&format!("i={},", 0x42_00)),
+            "the whole waveform was sent again for the line's move"
         );
     }
 

@@ -428,12 +428,17 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
 
 /// The first of the two ids a deck's waveform is sent under; deck b's is the next.
 const WAVEFORM_ID: u32 = 0x00_42_00;
+/// The first of the two ids a deck's playhead cell is sent under, after the waveforms'.
+const HEAD_ID: u32 = WAVEFORM_ID + 2;
 
 /// **A deck's waveform and the ruler under it** — #426, or nothing with nothing on the deck.
 ///
 /// In pixels where the terminal draws images — asked for here and sent by the loop between
-/// frames, once a load — and in eighth-blocks where it does not. The playhead is the ruler's
-/// `▲`, so a playing track never asks for a new image.
+/// frames, once a load — and in eighth-blocks where it does not. **In pixels the playhead is a
+/// line across the waveform**, placed to the pixel: the cell it is in is an image of its own,
+/// that cell's slice of the waveform with the line through it, so a playing track sends one
+/// cell as the line moves and never the waveform again. In text it is the ruler's `▲`, to the
+/// column; the ruler keeps the hot cues either way.
 fn waveform_lines(
     ui: &Ui,
     ctx: &Context<'_>,
@@ -452,20 +457,34 @@ fn waveform_lines(
         return Vec::new();
     }
     let style = theme.get(theme::Role::Waveform);
+    let d = mixing.decks[deck.index()];
+    let length = d.length.unwrap_or(0.0);
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(ROWS + 1);
     if ui.graphics {
+        use super::graphics::{id_color, placeholder_cells};
         let rgb = super::theme::rgb_of(style.fg);
         let id = WAVEFORM_ID + deck.index() as u32;
-        ui.pictures
-            .borrow_mut()
-            .want(id, waveform::key(&glance, columns, ROWS, rgb), || {
-                waveform::picture(&glance, columns, ROWS, rgb)
-            });
-        let placed = ratatui::style::Style::new().fg(super::graphics::id_color(id));
+        let head_id = HEAD_ID + deck.index() as u32;
+        let line = super::theme::rgb_of(theme.get(theme::Role::Playhead).fg);
+        let head = waveform::playhead(d.at.unwrap_or(0.0), length, columns);
+        let mut pictures = ui.pictures.borrow_mut();
+        pictures.want(id, waveform::key(&glance, columns, ROWS, rgb), || {
+            waveform::picture(&glance, columns, ROWS, rgb)
+        });
+        pictures.want(
+            head_id,
+            waveform::head_key(&glance, columns, ROWS, rgb, line, head),
+            || waveform::head_picture(&glance, columns, ROWS, rgb, line, head),
+        );
+        let placed = ratatui::style::Style::new().fg(id_color(id));
+        let head_placed = ratatui::style::Style::new().fg(id_color(head_id));
+        let column = head.0;
         for row in 0..ROWS {
             lines.push(Line::from(vec![
                 Span::raw("  "),
-                Span::styled(super::graphics::placeholder_row(row, columns), placed),
+                Span::styled(placeholder_cells(row, 0..column), placed),
+                Span::styled(placeholder_cells(row, 0..1), head_placed),
+                Span::styled(placeholder_cells(row, column + 1..columns), placed),
             ]));
         }
     } else {
@@ -473,10 +492,9 @@ fn waveform_lines(
             lines.push(Line::from(vec![Span::raw("  "), Span::styled(row, style)]));
         }
     }
-    let d = mixing.decks[deck.index()];
-    let length = d.length.unwrap_or(0.0);
     let mut ruler: Vec<char> = waveform::ruler(d.at.unwrap_or(0.0), length, columns)
         .chars()
+        .map(|c| if c == '▲' && ui.graphics { '·' } else { c })
         .collect();
     // **The hot cues, by letter, where they are** (#467) — under the playhead's mark, which
     // stays the one thing on its column.

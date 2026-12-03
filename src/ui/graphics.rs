@@ -326,8 +326,14 @@ const CHUNK: usize = 4096;
 
 /// **A line of placeholders** for row `row` of an image `columns` cells wide.
 pub fn placeholder_row(row: usize, columns: usize) -> String {
-    let columns = columns.min(MOST_CELLS);
-    (0..columns)
+    placeholder_cells(row, 0..columns)
+}
+
+/// **Placeholders for columns `columns` of row `row`**, so another image can take a cell in the
+/// middle of a row — the playhead's, over a deck's waveform.
+pub fn placeholder_cells(row: usize, columns: std::ops::Range<usize>) -> String {
+    let columns = columns.start.min(MOST_CELLS)..columns.end.min(MOST_CELLS);
+    columns
         .flat_map(|column| {
             [
                 PLACEHOLDER,
