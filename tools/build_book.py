@@ -210,6 +210,13 @@ INTERACTION = [
                 source="guides",
             ),
             Doc(
+                file="rehearsing-a-mix.md",
+                title="Rehearsing a mix",
+                standing="**A guide.** Practising a mix out in the headphones with a deck's ghost, "
+                "while the room hears the deck carry on.",
+                source="guides",
+            ),
+            Doc(
                 file="format-strings.md",
                 title="Writing the lines",
                 standing="**A guide.** The format language, which the config, the `:` line and "
