@@ -845,23 +845,41 @@ impl Decks {
         }
         let j = 1 - i;
         let other = &self.decks[j];
+        let me = &self.decks[i];
         let beat_of = || {
             let theirs = other.buffer.as_ref()?;
             let grid = theirs.grid?;
-            self.decks[i].buffer.as_ref()?.grid?;
+            let mine = me.buffer.as_ref()?;
+            let my_grid = mine.grid?;
             let source = f64::from(theirs.rate);
             let step = plans[j].rate.max(0.0) * source / f64::from(device_rate.max(1));
             let now = grid.beats_at(other.playhead / source);
             let then = grid.beats_at((other.playhead + step * frames as f64) / source);
-            Some((now, then))
+            // **Where in its bar this deck is waiting** (#509), 0 its 1 to 3 its 4 — and only
+            // where the two tempos are as is: at half or double a bar of one is not a bar of the
+            // other, and the start stays on the next beat.
+            let as_is =
+                super::sync::follow(plans[j].rate, &grid, &my_grid).is_some_and(|f| f.ratio == 1.0);
+            let place = as_is.then(|| {
+                let mine_at = my_grid.beats_at(me.playhead / f64::from(mine.rate));
+                (mine_at - f64::from(my_grid.bar_phase))
+                    .round()
+                    .rem_euclid(4.0)
+            });
+            Some((now, then, f64::from(grid.bar_phase), place))
         };
         let waiting =
             shared[i].sync.load(Ordering::Relaxed) && shared[j].playing.load(Ordering::Relaxed);
-        let (now, then) = match beat_of() {
+        let (now, then, their_phase, place) = match beat_of() {
             Some(span) if waiting => span,
             _ => return Some(0),
         };
-        let next = now.ceil();
+        // **On the other deck's beat at the same place in its bar** (#509): a deck cued on its 1
+        // comes in on the other's 1, so a synced start is 1 on 1 and not merely on a beat.
+        let mut next = now.ceil();
+        if let Some(place) = place {
+            next += (place - (next - their_phase).rem_euclid(4.0)).rem_euclid(4.0);
+        }
         if next >= then {
             return None;
         }
@@ -1804,6 +1822,81 @@ mod tests {
         assert!(
             (began - beat as f64).abs() < 1e-6,
             "deck b began at frame {began}, not {beat}"
+        );
+    }
+
+    /// **A synced start lands 1 on 1** — #509. Deck a at 120, its first beat on its first frame
+    /// and a 1, so its beats fall every half second and its bars start at 0, 2 and 4 s; it plays
+    /// from 0.1 s, so the next beat it reaches is its 2, at 0.5 s. Deck b at 120 is armed as a
+    /// starts. Cued on its own 1, b must let a's 0.5, 1.0 and 1.5 s go by and come in on a's 1 at
+    /// 2.0 s; cued a second in, on its 3, on a's 3 at 1.0 s. The beat-only start came in on a's
+    /// 0.5 s both times. And where b's 1 is, is b's grid's to say. Each start is read back from b's
+    /// own playhead, in a's seconds.
+    #[test]
+    fn a_synced_start_lands_on_the_same_place_in_the_bar() {
+        const FROM: f64 = 0.1;
+        let start = |cue_seconds: f64, b_phase: u8, a_phase: u8, b_bpm: f64| -> f64 {
+            let (mut rt, mut handoff, shared) = renderer(2);
+            let mut a_track = measured(120.0, 0.0, 6, 1);
+            if let Some(grid) = a_track.grid.as_mut() {
+                grid.bar_phase = a_phase;
+            }
+            put(&mut handoff, DeckId::A, a_track);
+            let mut b_track = measured(b_bpm, 0.0, 6, 2);
+            if let Some(grid) = b_track.grid.as_mut() {
+                grid.bar_phase = b_phase;
+            }
+            put(&mut handoff, DeckId::B, b_track);
+            run(&mut rt, 2, 1);
+            let (a, b) = (&shared.decks[0], &shared.decks[1]);
+            b.seek(cue_seconds * f64::from(DEVICE));
+            a.seek(FROM * f64::from(DEVICE));
+            run(&mut rt, 2, 1);
+            assert_eq!(b.playhead(), cue_seconds * f64::from(DEVICE), "b's cue");
+            assert_eq!(a.playhead(), FROM * f64::from(DEVICE), "a's place");
+            b.sync.store(true, Ordering::Relaxed);
+            a.playing.store(true, Ordering::Relaxed);
+            b.armed.store(true, Ordering::Relaxed);
+            let mut periods = 0;
+            while !b.playing.load(Ordering::Relaxed) {
+                run(&mut rt, 2, 1);
+                periods += 1;
+                assert!(periods < 1000, "deck b never started");
+            }
+            // Where a was when b began: a's start, what has passed, less what b has moved since.
+            let moved = b.playhead() - cue_seconds * f64::from(DEVICE);
+            (FROM * f64::from(DEVICE) + (periods * PERIOD) as f64 - moved) / f64::from(DEVICE)
+        };
+        let on_its_one = start(0.0, 0, 0, 120.0);
+        assert!(
+            (on_its_one - 2.0).abs() < 1e-6,
+            "cued on its 1, deck b came in at a's {on_its_one} s, not a's 1 at 2 s"
+        );
+        let on_its_three = start(1.0, 0, 0, 120.0);
+        assert!(
+            (on_its_three - 1.0).abs() < 1e-6,
+            "cued on its 3, deck b came in at a's {on_its_three} s, not a's 3 at 1 s"
+        );
+        // **Its own grid says where its 1 is**: a grid whose bars open on beat 1, cued there
+        // (0.5 s in), is cued on its 1, and comes in on a's 1 at 2 s.
+        let phased = start(0.5, 1, 0, 120.0);
+        assert!(
+            (phased - 2.0).abs() < 1e-6,
+            "cued on its 1 a beat into the track, deck b came in at a's {phased} s, not 2 s"
+        );
+        // And a's: a grid whose bars open on beat 1 has its next 1 at 0.5 s, so b cued on its 1
+        // comes in there, and not at 2 s.
+        let theirs = start(0.0, 0, 1, 120.0);
+        assert!(
+            (theirs - 0.5).abs() < 1e-6,
+            "deck a's 1 is at 0.5 s by its grid, and deck b came in at a's {theirs} s"
+        );
+        // **At half the tempo a bar is not a bar**: b at 60 beside a's 120, cued on its 1, comes
+        // in on a's next beat at 0.5 s, as a start did before.
+        let half = start(0.0, 0, 0, 60.0);
+        assert!(
+            (half - 0.5).abs() < 1e-6,
+            "at half the tempo, deck b came in at a's {half} s, not the next beat at 0.5 s"
         );
     }
 

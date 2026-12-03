@@ -163,8 +163,10 @@ pitch.
 speed too small to hear; a large one, which is what starting a synced deck or syncing mid-track finds, is a jump to the
 beat.
 
-**A synced deck started while the other plays waits for the other's next beat**, and starts on it to the sample. So the
-way to bring a track in is: set its cue on a beat, sync it, and press play; it comes in on the beat. Pressing `x` again
+**A synced deck started while the other plays waits for the other's beat at the same place in the bar**, and starts on
+it to the sample: cued on its 1 it comes in on the other's 1, cued on its 3 on the other's 3. So the way to bring a
+track in is: set its cue on its 1, sync it, and press play; it comes in 1 on 1, waiting up to a bar for it. At half or
+double the other's tempo a bar of one is not a bar of the other, and it comes in on the next beat. Pressing `x` again
 while it waits — or pausing, or cue — cancels the start rather than starting it.
 
 It needs both tracks' **beat grids**, which `gmuse-tools beats` measures and `gmuse shelf apply` records — a track
@@ -223,6 +225,14 @@ anywhere else.
     <leader>a v      deck a a bar on
     <leader>b z      the same, for deck b
     <leader>b v
+    <leader>a [      deck a a beat back
+    <leader>a ]      deck a a beat on
+    <leader>b [      the same, for deck b
+    <leader>b ]
+
+**A beat is how a track on the beat but not on the 1 is put right**: if the kicks match but its 1 falls on the other's
+2, `<leader>b [` moves it back one and the 1s meet. Sync keeps beats rather than bars, so it holds the deck wherever the
+nudge leaves it — and a synced start already comes in 1 on 1, so this is for a track started some other way.
 
 A **beatjump** moves the playhead by whole beats of the track's grid — four is a bar — so a synced deck is still on the
 beat after it. `:deck a jump -8` and `:deck a jump +16` take any number, a fraction included. It needs the track's beat

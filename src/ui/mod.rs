@@ -15913,6 +15913,27 @@ mod tests {
         assert!(ui.status.contains("both decks"), "{}", ui.status);
     }
 
+    /// **`<leader>a ]` and `<leader>b [` nudge a deck a beat** — #509: on and back, each the deck
+    /// its prefix names, as the engine is asked.
+    #[test]
+    fn the_nudge_keys_move_a_deck_a_beat() {
+        let store = fixture();
+        let noted = Noted::default();
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        press(&mut ui, &ctx, "<leader> a ]");
+        press(&mut ui, &ctx, "<leader> b [");
+        press(&mut ui, &ctx, "<leader> a [");
+        assert_eq!(
+            noted.asked(),
+            ["deck a Jump(1.0)", "deck b Jump(-1.0)", "deck a Jump(-1.0)"]
+        );
+    }
+
     /// **The decks mirror, their meters meeting in the middle** — #465. Deck a's fader is just
     /// outside its meter at its right edge — five cells in from its border — and deck b's is
     /// the mirror, five in from its left border. Read off the bottom row inside the boxes,
@@ -22845,9 +22866,10 @@ mod tests {
         // panel names is the view, so a person learns the position, not the syntax.
         assert!(out.contains("1  the library"), "{out}");
         // **And each deck, by its name** (#439): a prefix with that deck's verbs under it.
-        // Eleven each: load, load force, play, cue, pfl, sync, two jumps, and three kills (#507).
-        assert!(out.contains("a  +11 more"), "{out}");
-        assert!(out.contains("b  +11 more"), "{out}");
+        // Thirteen each: load, load force, play, cue, pfl, sync, a bar back and on, three kills
+        // (#507), and a beat back and on (#509).
+        assert!(out.contains("a  +13 more"), "{out}");
+        assert!(out.contains("b  +13 more"), "{out}");
         assert!(out.contains("3  playlists"), "{out}");
     }
 
