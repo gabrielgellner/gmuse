@@ -52,6 +52,11 @@ pub struct Mixing {
     pub recording: bool,
     /// Deck a, then deck b.
     pub decks: [Deck; 2],
+    /// **Which target the deck keys move** — #516, `deck-navigation.md` N-3: a deck, or a
+    /// deck's ghost while it has one. The engine's, so every view agrees (transport-keymap-spec
+    /// D-5).
+    #[serde(default)]
+    pub focus: Focus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -122,6 +127,74 @@ pub struct Deck {
     /// **Whether the ghost plays** — its own transport, apart from `playing`.
     #[serde(default)]
     pub ghost_playing: bool,
+}
+
+/// **A focus target** — #516: deck a or b, or one's ghost. On the wire as `"a"`, `"b"`,
+/// `"a_ghost"`, `"b_ghost"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Focus {
+    #[default]
+    A,
+    B,
+    AGhost,
+    BGhost,
+}
+
+impl Focus {
+    /// In `Tab`'s order (N-4): a, its ghost, b, its ghost.
+    pub const ALL: [Focus; 4] = [Focus::A, Focus::AGhost, Focus::B, Focus::BGhost];
+
+    pub fn of(deck: super::deck::DeckId, ghost: bool) -> Focus {
+        match (deck, ghost) {
+            (super::deck::DeckId::A, false) => Focus::A,
+            (super::deck::DeckId::A, true) => Focus::AGhost,
+            (super::deck::DeckId::B, false) => Focus::B,
+            (super::deck::DeckId::B, true) => Focus::BGhost,
+        }
+    }
+
+    /// The deck it is, or whose ghost it is.
+    pub fn deck(self) -> super::deck::DeckId {
+        match self {
+            Focus::A | Focus::AGhost => super::deck::DeckId::A,
+            Focus::B | Focus::BGhost => super::deck::DeckId::B,
+        }
+    }
+
+    pub fn ghost(self) -> bool {
+        matches!(self, Focus::AGhost | Focus::BGhost)
+    }
+
+    /// `a`, `a ghost` — as the line spells it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Focus::A => "a",
+            Focus::B => "b",
+            Focus::AGhost => "a ghost",
+            Focus::BGhost => "b ghost",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Focus> {
+        let mut words = text.split_whitespace();
+        let deck = super::deck::DeckId::parse(words.next()?)?;
+        let ghost = match words.next() {
+            None => false,
+            Some("ghost") => true,
+            Some(_) => return None,
+        };
+        words.next().is_none().then_some(Focus::of(deck, ghost))
+    }
+
+    /// **The next target after this one** (N-4), skipping a ghost `there` says is not there.
+    pub fn next(self, there: impl Fn(super::deck::DeckId) -> bool) -> Focus {
+        let at = Focus::ALL.iter().position(|f| *f == self).unwrap_or(0);
+        (1..=Focus::ALL.len())
+            .map(|step| Focus::ALL[(at + step) % Focus::ALL.len()])
+            .find(|f| !f.ghost() || there(f.deck()))
+            .unwrap_or(self)
+    }
 }
 
 /// **How far a deck may stray from where it should be** before that is news.
@@ -229,6 +302,7 @@ mod tests {
             ghost_playing: false,
         };
         Mixing {
+            focus: Focus::A,
             mode: crate::audio::Mode::Listen,
             speed: 1.0,
             tempo: None,
@@ -410,5 +484,52 @@ mod tests {
         let mut late = said.clone();
         late.decks[0].ghost = Some(299.0);
         assert_eq!(late.advanced(after).decks[0].ghost, Some(300.0));
+    }
+
+    /// **Focus moves a, a's ghost, b, b's ghost, skipping a ghost that is not there** — #516,
+    /// deck-navigation N-4. The instrument is the full cycle with both ghosts there, so the
+    /// skips are skips and not a cycle that never visits a ghost.
+    #[test]
+    fn focus_moves_in_order_skipping_absent_ghosts() {
+        use crate::audio::deck::DeckId;
+        let walk = |there: fn(DeckId) -> bool| {
+            let mut at = Focus::A;
+            (0..4)
+                .map(|_| {
+                    at = at.next(there);
+                    at
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            walk(|_| true),
+            [Focus::AGhost, Focus::B, Focus::BGhost, Focus::A],
+            "with both ghosts there"
+        );
+        assert_eq!(walk(|_| false), [Focus::B, Focus::A, Focus::B, Focus::A]);
+        assert_eq!(
+            walk(|d| d == DeckId::B),
+            [Focus::B, Focus::BGhost, Focus::A, Focus::B]
+        );
+    }
+
+    /// **A focus is said and read back in the line's words, and on the wire in snake case.**
+    #[test]
+    fn a_focus_reads_back_what_it_says() {
+        for focus in Focus::ALL {
+            assert_eq!(Focus::parse(focus.label()), Some(focus), "{focus:?}");
+        }
+        assert_eq!(Focus::parse("c"), None);
+        assert_eq!(Focus::parse("a ghostly"), None);
+        assert_eq!(Focus::parse("a ghost ghost"), None);
+        assert_eq!(
+            serde_json::to_string(&Focus::BGhost).unwrap(),
+            "\"b_ghost\""
+        );
+        // A view from before #516 sends no focus, and reads deck a.
+        let mut said = serde_json::to_value(idle()).unwrap();
+        said.as_object_mut().unwrap().remove("focus");
+        let read: Mixing = serde_json::from_value(said).unwrap();
+        assert_eq!(read.focus, Focus::A);
     }
 }

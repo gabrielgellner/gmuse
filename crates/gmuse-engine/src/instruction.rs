@@ -88,6 +88,8 @@ pub enum Instruction {
     /// **Something done to a deck** — #416. Loading one is not here: it names a recording,
     /// which an `Instruction` cannot carry, and goes as `deck.load`.
     Deck(crate::audio::deck::DeckId, DeckOp),
+    /// **Which target the deck keys move** — #516, `deck-navigation.md` N-3.
+    Focus(FocusTo),
     /// Skip forward, which the engine answers from the queue it owns.
     Next,
     /// **And backward, which is the pool's previous.** Not the inverse of `Next`:
@@ -146,6 +148,14 @@ pub enum DeckOp {
     KeyLock(Switch),
     /// **The deck's ghost** — #514, `decks.md` §10: a second playhead, heard on the cue only.
     Ghost(Ghost),
+}
+
+/// **Where the focus goes** — #516, `deck-navigation.md` N-3 and N-4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusTo {
+    /// The next target, a ghost skipped when it is not there.
+    Next,
+    To(crate::audio::mixing::Focus),
 }
 
 /// What to do with a deck's ghost — #514.

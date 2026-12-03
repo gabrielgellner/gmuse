@@ -292,6 +292,13 @@ pub trait Transport {
         Ok(())
     }
 
+    /// **Move the deck keys' focus** — #516. `Err` is why not, as a sentence: onto a ghost
+    /// that is not there. Refused by default, so a double with no decks says so rather than
+    /// accepting a focus it cannot hold.
+    fn focus(&self, _to: gmuse_engine::instruction::FocusTo) -> Result<(), String> {
+        Err("no decks here to focus".into())
+    }
+
     /// **Something done to a deck** — #416. Not a load, which takes [`Transport::load_deck`].
     /// `Err` is why not, as a sentence — a sync that cannot be kept (#444). An attached
     /// engine says that as news instead, because the line is sent without waiting.
@@ -519,6 +526,9 @@ impl Transport for crate::audio::PlayerHandle {
         }
         PlayerHandle::set_mode(self, mode);
         Ok(())
+    }
+    fn focus(&self, to: gmuse_engine::instruction::FocusTo) -> Result<(), String> {
+        crate::audio::PlayerHandle::set_focus(self, to).map_err(|e| e.to_string())
     }
     fn set_pfl(&self, to: Option<bool>) {
         let on = to.unwrap_or(!crate::audio::PlayerHandle::pfl(self));

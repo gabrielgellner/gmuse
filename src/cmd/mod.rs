@@ -977,6 +977,9 @@ pub enum Command {
     /// **`dj` and `listen`: into DJ mode, and back** — #453. Entering hands what is playing
     /// to deck a without a gap.
     Enter(crate::audio::Mode),
+    /// **`focus`, `focus a`, `focus b ghost`** — #516: which target the deck keys move.
+    /// `focus` alone, or `focus next`, is the next one.
+    Focus(gmuse_engine::instruction::FocusTo),
     /// **`deck a play`, `deck b load`, `deck a speed +2`** — #416. A deck is a channel of the
     /// mixer with a whole track in memory; the deck comes first because every verb needs one.
     Deck(crate::audio::deck::DeckId, DeckVerb),

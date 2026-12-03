@@ -545,6 +545,24 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 }
                 false
             }
+            // **The focus** (#516): onto a ghost that is not there is refused, said on `engine`.
+            Ok(Ask::Do(Instruction::Focus(to))) => {
+                if let Err(why) = player.set_focus(to)
+                    && let Some(engine) = engine.get().and_then(|weak| weak.upgrade())
+                {
+                    engine.publish(&Event::new(
+                        Topic::Engine,
+                        serde_json::json!({
+                            "focus": match to {
+                                crate::instruction::FocusTo::Next => "next",
+                                crate::instruction::FocusTo::To(focus) => focus.label(),
+                            },
+                            "refused": why.to_string(),
+                        }),
+                    ));
+                }
+                false
+            }
             // **The player's key lock** (#501): refused in a build without it, said on `engine`.
             Ok(Ask::Do(Instruction::KeyLock(to))) => {
                 let on = match to {
@@ -1405,6 +1423,11 @@ fn apply(
         Instruction::Deck(deck, op) => {
             // The loop above takes decks first, to say a refusal; this is for any other caller.
             let _ = player.deck_do(deck, op);
+            false
+        }
+        // The loop above takes the focus first, to say a refusal; this is for any other caller.
+        Instruction::Focus(to) => {
+            let _ = player.set_focus(to);
             false
         }
         // The loop above takes key lock first, to say a refusal; this is for any other caller.

@@ -106,6 +106,19 @@ pub fn describe(cmd: &Command) -> String {
             "into DJ mode, taking what plays onto deck a".into()
         }
         Command::Enter(crate::audio::Mode::Listen) => "back to listening".into(),
+        Command::Focus(gmuse_engine::instruction::FocusTo::Next) => {
+            "the deck keys to the next deck or ghost".into()
+        }
+        Command::Focus(gmuse_engine::instruction::FocusTo::To(focus)) => {
+            format!(
+                "the deck keys to {}",
+                if focus.ghost() {
+                    format!("deck {}'s ghost", focus.deck().label())
+                } else {
+                    format!("deck {}", focus.deck().label())
+                }
+            )
+        }
         Command::Record(true) => "record".into(),
         Command::Record(false) => "stop recording".into(),
         // **Said as what it does to that deck** — #439, so which-key under `<leader>a` reads

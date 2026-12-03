@@ -66,6 +66,7 @@ pub const VERBS: &[&str] = &[
     "record",
     "dj",
     "listen",
+    "focus",
     "deck",
     "split",
     "sweep",
@@ -270,6 +271,15 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "record" => Command::Record(record_spec(rest)?),
         "dj" => Command::Enter(crate::audio::Mode::Dj),
         "listen" => Command::Enter(crate::audio::Mode::Listen),
+        // **The focus** (#516): a target, or the next one.
+        "focus" => Command::Focus(match rest.trim() {
+            "" | "next" => gmuse_engine::instruction::FocusTo::Next,
+            target => gmuse_engine::instruction::FocusTo::To(
+                crate::audio::mixing::Focus::parse(target).ok_or_else(|| {
+                    ParseError::Bad(target.into(), "focus, next, a, b, a ghost or b ghost")
+                })?,
+            ),
+        }),
         "deck" => match deck_kill(rest)? {
             Some(kill) => kill,
             None => {
@@ -1433,6 +1443,10 @@ pub fn format(cmd: &Command) -> String {
             format!("deck {} {said}", deck.label())
         }
         Command::Enter(mode) => mode.label().into(),
+        Command::Focus(gmuse_engine::instruction::FocusTo::Next) => "focus next".into(),
+        Command::Focus(gmuse_engine::instruction::FocusTo::To(focus)) => {
+            format!("focus {}", focus.label())
+        }
         Command::Record(true) => "record".into(),
         Command::Record(false) => "record stop".into(),
         Command::Pfl(None) => "pfl".into(),
@@ -1824,6 +1838,32 @@ mod tests {
             "deck a ghost +",
             "deck a ghost -0",
         ] {
+            assert!(super::command(bad).is_err(), "{bad} was accepted");
+        }
+    }
+
+    /// **`focus` parses to a target or the next, and writes itself back** — #516.
+    #[test]
+    fn focus_parses_and_round_trips() {
+        use crate::audio::mixing::Focus;
+        use gmuse_engine::instruction::FocusTo;
+        for (line, want) in [
+            ("focus", FocusTo::Next),
+            ("focus next", FocusTo::Next),
+            ("focus a", FocusTo::To(Focus::A)),
+            ("focus B", FocusTo::To(Focus::B)),
+            ("focus b ghost", FocusTo::To(Focus::BGhost)),
+        ] {
+            let got = super::command(line).unwrap_or_else(|e| panic!("{line}: {e:?}"));
+            assert_eq!(got, Command::Focus(want), "{line}");
+            assert_eq!(
+                super::command(&super::format(&got)).expect("round trip"),
+                got,
+                "{}",
+                super::format(&got)
+            );
+        }
+        for bad in ["focus c", "focus a ghostly", "focus ghost"] {
             assert!(super::command(bad).is_err(), "{bad} was accepted");
         }
     }

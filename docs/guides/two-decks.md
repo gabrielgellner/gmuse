@@ -121,6 +121,15 @@ offers three:
 
 The routing and the cue mix are in view 5 with the other settings.
 
+## Which deck the keys move
+
+    <leader><Tab>    the next deck or ghost: a, a's ghost, b, b's ghost
+
+**One deck has the focus**, and the deck keys of deck mode (coming next) move it. It shows twice: on the badge, `DJ a`,
+and as `◆` on its strip's title — `deck a ◆ ghost` when it is a's ghost. A ghost that is not there is skipped, and a
+focus on a ghost that goes away moves to its deck. `:focus b` and `:focus a ghost` name one; `:focus` alone is the next.
+The engine holds it, so every view and `gmuse ctl` agree on it.
+
 ## Rehearsing a mix: the ghost
 
 **A ghost is the deck the room is hearing, somewhere else, in your headphones only** — a second playhead on the same
