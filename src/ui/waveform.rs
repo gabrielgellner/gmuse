@@ -2,8 +2,9 @@
 //!
 //! Drawn from the deck's overview (512 peaks, from the loader): in pixels with kitty's graphics
 //! where the terminal has them, mirrored about a centre line as a DJ program draws one, and in
-//! eighth-blocks rising from the bottom where it has not. Either way a ruler beneath says where
-//! the playhead is, so the image never changes while the track plays and is sent once a load.
+//! eighth-blocks rising from the bottom where it has not. In pixels the playhead is a line across
+//! it, to the pixel: the waveform is sent once a load, and only the one cell the line is in is
+//! sent again as it moves. In text a ruler beneath says where it is, to the column.
 
 use std::hash::{Hash, Hasher};
 
@@ -30,27 +31,101 @@ fn peak(overview: &[u8], part: usize, parts: usize) -> f32 {
 /// **The waveform in pixels**, `columns` by `rows` cells, mirrored about its middle, in `rgb`
 /// on a clear background.
 pub fn picture(overview: &[u8], columns: usize, rows: usize, rgb: [u8; 3]) -> Picture {
-    let (width, height) = (columns * ACROSS, rows * DOWN);
-    let mut rgba = vec![0u8; width * height * 4];
+    Picture {
+        width: columns * ACROSS,
+        height: rows * DOWN,
+        rgba: paint(
+            overview,
+            columns * ACROSS,
+            0..columns * ACROSS,
+            rows * DOWN,
+            rgb,
+        ),
+        columns,
+        rows,
+    }
+}
+
+/// **Pixels `xs` of a waveform `width` pixels across**, `height` down — the one painter, so the
+/// playhead's cell is cut from exactly the picture it sits in.
+fn paint(
+    overview: &[u8],
+    width: usize,
+    xs: std::ops::Range<usize>,
+    height: usize,
+    rgb: [u8; 3],
+) -> Vec<u8> {
+    let across = xs.len();
+    let mut rgba = vec![0u8; across * height * 4];
     let middle = height as f32 / 2.0;
-    for x in 0..width {
+    for (i, x) in xs.enumerate() {
         let reach = peak(overview, x, width) * middle;
         for y in 0..height {
             let from_middle = (y as f32 + 0.5 - middle).abs();
             if from_middle <= reach.max(0.5) && reach > 0.0 {
-                let at = (y * width + x) * 4;
+                let at = (y * across + i) * 4;
                 rgba[at..at + 3].copy_from_slice(&rgb);
                 rgba[at + 3] = 255;
             }
         }
     }
+    rgba
+}
+
+/// **Where the playhead is, to the pixel**: its cell, and which of that cell's pixels across.
+/// Before the top (a lead-in, #475) is the first pixel and past the end is the last, so the
+/// line never leaves the waveform.
+pub fn playhead(at: f64, length: f64, columns: usize) -> (usize, usize) {
+    let width = columns * ACROSS;
+    if length <= 0.0 || width == 0 {
+        return (0, 0);
+    }
+    let x = ((at / length).clamp(0.0, 1.0) * width as f64) as usize;
+    let x = x.min(width - 1);
+    (x / ACROSS, x % ACROSS)
+}
+
+/// **The playhead's cell**: the slice of the waveform under cell `column`, with a line the
+/// height of the cell at pixel `pixel` of it, in `line`. One cell across, so moving the line is
+/// sending this rather than the whole waveform again.
+pub fn head_picture(
+    overview: &[u8],
+    columns: usize,
+    rows: usize,
+    rgb: [u8; 3],
+    line: [u8; 3],
+    (column, pixel): (usize, usize),
+) -> Picture {
+    let (width, height) = (columns * ACROSS, rows * DOWN);
+    let from = column * ACROSS;
+    let mut rgba = paint(overview, width, from..from + ACROSS, height, rgb);
+    let pixel = pixel.min(ACROSS - 1);
+    for y in 0..height {
+        let at = (y * ACROSS + pixel) * 4;
+        rgba[at..at + 3].copy_from_slice(&line);
+        rgba[at + 3] = 255;
+    }
     Picture {
-        width,
+        width: ACROSS,
         height,
         rgba,
-        columns,
+        columns: 1,
         rows,
     }
+}
+
+/// What a playhead's cell shows, as one number: it changes as the line moves a pixel.
+pub fn head_key(
+    overview: &[u8],
+    columns: usize,
+    rows: usize,
+    rgb: [u8; 3],
+    line: [u8; 3],
+    at: (usize, usize),
+) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (overview, columns, rows, rgb, line, at).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// What a picture shows, as one number, so the same waveform is not sent twice.
@@ -126,6 +201,60 @@ mod tests {
         assert_eq!(ruler(30.0, 300.0, 10), "·▲········");
         assert_eq!(ruler(300.0, 300.0, 4), "···▲", "the end is the last column");
         assert_eq!(ruler(0.0, 0.0, 3), "▲··");
+    }
+
+    /// **The playhead is placed to the pixel**, eight to a cell, where the ruler's `▲` had
+    /// only the cell.
+    #[test]
+    fn the_playhead_is_placed_to_the_pixel() {
+        // 10 cells is 80 pixels: 0:30 of 5:00 is pixel 8, cell 1's first.
+        assert_eq!(playhead(30.0, 300.0, 10), (1, 0));
+        // Three pixels on is the same cell as far as the ruler knows, and not the same line.
+        assert_eq!(playhead(30.0 + 3.0 * 300.0 / 80.0, 300.0, 10), (1, 3));
+        assert_eq!(
+            playhead(300.0, 300.0, 10),
+            (9, 7),
+            "the end is the last pixel"
+        );
+        assert_eq!(playhead(-2.0, 300.0, 10), (0, 0), "a lead-in is the first");
+        assert_eq!(playhead(5.0, 0.0, 10), (0, 0));
+    }
+
+    /// **The playhead's cell is the waveform's own slice with the line through it**: the
+    /// silent half stays clear except for the line, the loud half stays full around it.
+    #[test]
+    fn the_playheads_cell_is_its_slice_of_the_waveform_with_a_line() {
+        let (rgb, line) = ([1, 2, 3], [9, 9, 9]);
+        let whole = picture(&half(), 4, 2, rgb);
+        let pixel = |p: &Picture, x: usize, y: usize| {
+            let at = (y * p.width + x) * 4;
+            p.rgba[at..at + 4].to_vec()
+        };
+        // Cell 3 is in the silent half; cell 0 in the loud.
+        let quiet = head_picture(&half(), 4, 2, rgb, line, (3, 5));
+        assert_eq!((quiet.width, quiet.height, quiet.columns), (8, 32, 1));
+        for y in 0..32 {
+            assert_eq!(pixel(&quiet, 5, y), [9, 9, 9, 255], "the line, row {y}");
+            for x in (0..8).filter(|x| *x != 5) {
+                assert_eq!(pixel(&quiet, x, y), pixel(&whole, 24 + x, y), "({x}, {y})");
+            }
+        }
+        assert!(
+            (0..32).all(|y| pixel(&quiet, 4, y)[3] == 0),
+            "silence is clear"
+        );
+        let loud = head_picture(&half(), 4, 2, rgb, line, (0, 0));
+        assert_eq!(pixel(&loud, 1, 0), pixel(&whole, 1, 0));
+        assert_eq!(
+            pixel(&loud, 1, 0),
+            [1, 2, 3, 255],
+            "the waveform is drawn beside it"
+        );
+        assert_ne!(
+            head_key(&half(), 4, 2, rgb, line, (3, 5)),
+            head_key(&half(), 4, 2, rgb, line, (3, 6)),
+            "a pixel's move is a new cell"
+        );
     }
 
     #[test]
