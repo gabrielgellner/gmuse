@@ -608,3 +608,8 @@ plex write="":
     else
         uv run gmuse-tools plex push
     fi
+
+# Drive the release build in a kitty window of its own, on a library and a silent engine of its own:
+# just live start, keys, ctl, screen, shot, stop
+live *args:
+    scripts/live.sh {{args}}
