@@ -389,6 +389,10 @@ pub const DEFAULTS: &[&str] = &[
     "bind common \"<leader> a s\" deck a sync",
     "bind common \"<leader> a z\" deck a jump -4",
     "bind common \"<leader> a v\" deck a jump +4",
+    // **A beat back or on** — #509: a track in on the beat but not on the 1, put there. Sync keeps
+    // beats, not bars, so it holds the deck where the nudge left it.
+    "bind common \"<leader> a [\" deck a jump -1",
+    "bind common \"<leader> a ]\" deck a jump +1",
     // **A deck's kills, top to bottom as its strip has them** — #507: 1 the highs, 3 the lows.
     "bind common \"<leader> a 1\" deck a kill high",
     "bind common \"<leader> a 2\" deck a kill mid",
@@ -401,6 +405,8 @@ pub const DEFAULTS: &[&str] = &[
     "bind common \"<leader> b s\" deck b sync",
     "bind common \"<leader> b z\" deck b jump -4",
     "bind common \"<leader> b v\" deck b jump +4",
+    "bind common \"<leader> b [\" deck b jump -1",
+    "bind common \"<leader> b ]\" deck b jump +1",
     "bind common \"<leader> b 1\" deck b kill high",
     "bind common \"<leader> b 2\" deck b kill mid",
     "bind common \"<leader> b 3\" deck b kill low",
