@@ -264,6 +264,13 @@ INTERACTION = [
                 split=True,
             ),
             Doc(
+                file="deck-navigation.md",
+                title="Moving through a track",
+                standing="**Proposal, not built.** Vim's motions on a deck: bars as lines, beats as "
+                "columns, one focused deck.",
+                split=True,
+            ),
+            Doc(
                 file="decks.md",
                 title="What a deck is",
                 standing="**Proposal, not built** (#399). Decks, the mixer, routing on one stereo out "

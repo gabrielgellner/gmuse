@@ -51,6 +51,11 @@ recorder taps the program bus and nothing else**, so a laptop with one stereo ou
 record clean; and **a track's tempo is precise while a deck's target can be a whole number**, with sync done by the beat
 grid rather than by stored BPM.
 
+[`docs/design/deck-navigation.md`](docs/design/deck-navigation.md) is a **proposal, not built**: moving through a deck's
+track. Read it before binding a key to a deck or adding a way to move a playhead — the rule it turns on is that **bars
+are lines and beats are columns**, one focused deck takes the motions, and a motion on a paused deck lands on the grid
+while on a playing one it keeps the phase.
+
 [`docs/design/access-layers.md`](docs/design/access-layers.md) is a **proposal, partly built**: which layer inside the
 librarian may talk to which — the log, the projection, the query, the adapters. Read it before adding anything to a read
 path. The rule it turns on is that **a read never touches the filesystem and never folds the log**.

@@ -1,0 +1,175 @@
+# Moving through a track: a deck's motions
+
+**Status: proposal, not built.** Milestone _Deck navigation_ on the tracker holds the steps, #516–#524; §8 lists them.
+
+A deck can already be moved: the mixer's position field jogs it, `<leader>a z` and `v` jump it a bar, `m` and `'` set
+and recall hot cues. Each of those was added for its own reason, and together they are three key sets for one job,
+behind a two-key prefix, with no counts. This is the design that replaces them with one vocabulary: **vim's motions,
+with bars as lines and beats as columns**, acting on one focused deck.
+
+It is the deck half of [`transport-keymap-spec.md`](transport-keymap-spec.md), which already decided the shape (D-3's
+target deck, D-4's `Other`, D-5's focus as engine state, D-15's mode-gated letters, D-18's counts) and was never built
+for decks: `<leader>a` and `<leader>b` (#439) were built instead, as a stopgap the spec's model "can sit on top of".
+This document is the part that model left open — which motions, in what unit, and what a motion means on a deck that is
+playing. [`tree-navigation-design.md`](tree-navigation-design.md) is the same exercise for the library tree, and its
+rule holds here: **where an edge case is unclear, do what vim does.**
+
+## 1. A track is a buffer: bars are lines, beats are columns
+
+A track with a beat grid is a document of bars, and vim's motions map onto it with almost nothing left over:
+
+| vim               | the buffer          | a deck                                    |
+| ----------------- | ------------------- | ----------------------------------------- |
+| `h` `l`           | a column            | **a beat**                                |
+| `j` `k`           | a line              | **a bar**, `j` later as a line is lower   |
+| `{` `}`           | a paragraph         | **a phrase**, eight bars by default       |
+| `0` `$`           | the line's ends     | **the bar's downbeat, and its last beat** |
+| `gg` `G`, `{n}G`  | first, last, line n | **bar 1, the last bar, bar n**            |
+| `m{a-z}` `'{a-z}` | marks               | **hot cues** — built (#467)               |
+| `]'` `['`         | next, previous mark | **the next and previous hot cue**         |
+| `''`, `C-o`       | the jumplist        | **back to before a jump**, and older ones |
+| a count           | repeats the motion  | `4j` is four bars, `3}` three phrases     |
+
+**Bar 1 is the grid's first downbeat**, not the top of the file: the bar numbers are the ones the beat line already
+shows (#450), so `33G` goes to the bar the screen calls 33. Before it is bar 0 and below, which is the lead-in (#475).
+
+**A track with no grid has no bars**, and its motions fall back to time as the jog already does: a beat is a second, a
+bar four, a phrase thirty-two. The fallback is honest about being one — the status line says `no grid` where the bar
+number would be — rather than pretending a second is a beat.
+
+**`[[` and `]]` are kept for sections**: an intro, a drop, a breakdown, once something can say where they are. That is
+structure analysis, which §1 of the brief has decided in and nothing yet measures; the keys wait for it rather than
+being spent on something nearer.
+
+## 2. One key, and the deck's state says which meaning
+
+There are two ways to move a deck by a beat, and the codebase has both (#445, #467): a **jog** lands on the grid — from
+between two beats, `=` goes to the next beat — and a **beatjump** moves by exactly a beat and keeps the phase it had.
+They are different because they are for different moments:
+
+- **A paused deck is being cued.** Cueing wants grid positions: the 1 of a bar, a phrase's start. A beatjump from a
+  playhead a hair off the beat stays a hair off it.
+- **A playing deck is being heard.** Moving it by anything but whole beats from where it is puts it off the beat, which
+  the room hears, and which sync then jumps back.
+
+**N-1. A motion on a paused deck lands on the grid; on a playing deck it keeps the phase.** One key set, and the meaning
+the moment wants. Derivation: the two existing key sets each exist for one of these moments, and each is wrong in the
+other — so the deck's run state, which the engine holds, decides, and the sender never does (D-8's reason).
+
+**N-2. On a playing deck a motion waits for the beat** (D-11's `When`, resolved RT-side per D-12): a beat or a bar at
+the next beat, a phrase or more at the next bar. Until scheduled jumps exist (§8, step 7) it is immediate, and keeps the
+phase, which is already musically right; waiting is what makes it land _on_ the beat as well as in phase.
+
+## 3. Focus: which deck the keys move
+
+**N-3. Focus is engine state** (D-5), on the wire with the mixing, so every view and `gmuse ctl` agree on what `j`
+moves. It names a **target**: deck a, deck b, or a deck's ghost while it has one ([`decks.md`](decks.md) §10).
+
+**N-4. `Tab` moves focus to the next target**, in the order a, a's ghost, b, b's ghost, skipping a ghost that is not
+there. Focus on a ghost that is taken away falls back to its deck.
+
+**N-5. A ghost is a target, so its keys are the deck's.** Focused on a's ghost, `x` plays the ghost, `c` cues it, `j`
+moves it a bar — every motion and the transport row, with nothing of its own. The `<leader>a g` prefix (#514) keeps `g`
+to bring a ghost in and take it away; its `x`, `c`, `z` and `v` become the focused ghost's ordinary keys.
+
+**N-6. `o` is the other deck, once** (D-4's `Other`): `o x` starts the deck that is not focused and leaves focus where
+it was. The register-prefix pattern the spec names, on a key vim spends on something this mode has no use for. _Taste:_
+`o` is a guess at a mnemonic; the derivation is only that it must be a one-shot prefix and not a mode.
+
+**N-7. Focus is drawn** (D-16): the focused strip's border lit, and the mode label naming the target — `-- DECK a --`,
+`-- DECK a ghost --` — so a key never moves a deck you did not mean.
+
+## 4. Where the keys live
+
+**N-8. Deck mode is transport mode while mixing.** Transport mode's letters are the player's today: `h` and `l` seek ten
+seconds, `j` and `k` are the volume. In DJ mode the player is silent (decks.md §1), so those meanings have nothing to
+act on, and transport mode's keys become the focused target's: a `Context::Deck`, active in transport mode while the
+engine's mode is DJ, falling through to nothing as transport does (D-15). Listen mode's bindings are untouched.
+
+The keymap, in deck mode:
+
+```
+Motions                         (a count repeats any of them)
+  h / l          a beat back / on
+  k / j          a bar back / on
+  { / }          a phrase back / on
+  0 / $          the bar's downbeat / its last beat
+  gg / G         bar 1 / the last bar;  {n}G  bar n
+  ]' / ['        next / previous hot cue
+  '' , C-o       back to before the last jump; older jumps
+
+Transport row                   (as D-7's table, for the focused target)
+  z / v          a bar back / on — the row's own spelling of k and j
+  x              pause or play
+  c              cue
+
+Marks
+  m{a-z}         set a hot cue at the playhead
+  '{a-z}         go to it
+
+Focus
+  Tab            the next target
+  o              the other deck, for the next key
+```
+
+**The mixer's position field keeps its keys** (`=`, `-`, `+`, `_`, #467): it is a field like the others, turned by the
+keys every field turns by. Deck mode is the fast path; the field is the one that is always there.
+
+**`<leader>a` and `<leader>b` stay** as the way to reach a deck from any view without entering a mode — the stopgap
+becomes the one-shot form, the way `:deck a …` is the line's.
+
+## 5. The jumplist
+
+**N-9. A jump is a motion of a phrase or more, a bar address, or a mark** — `{`, `}`, `gg`, `G`, `{n}G`, `'a`, `]'` — as
+vim counts `{` and `G` and marks as jumps and `j` and `w` as not. Before each, the target's position is pushed onto its
+jumplist; `''` returns to the last, `C-o` walks back through older ones. Fifty entries, as vim's default.
+
+**`C-i` is not bound, because to a terminal it is `Tab`.** They are one byte unless the kitty keyboard protocol's
+_disambiguate_ flag is pushed, and gmuse pushes only `REPORT_EVENT_TYPES` (spec §8) — the other flags change how every
+key is encoded. `Tab` is focus (N-4), which is pressed far more often than vim's forward jump; O-5 is whether the
+forward walk earns a key of its own.
+
+**It belongs to the target and lives in the engine**, beside its hot cues (#467), for N-3's reason: a jumplist a view
+keeps is one another view cannot walk. A load clears it, as it clears the marks.
+
+## 6. On the wire
+
+Two deck operations, resolved by the engine against the grid (D-12) and the run state (N-1):
+
+- **`move`** — a unit (beat, bar, phrase) and a signed count.
+- **`go`** — an address: a bar number, the bar's downbeat or last beat, bar 1, the last bar, a mark, the next or
+  previous mark, or a step through the jumplist.
+
+Both take a target — `a`, `b`, a ghost, `focused`, `other` (O-8: `DeckSel` goes in) — so a motion typed in deck mode and
+one sent by `gmuse ctl 'deck focused move bar +4'` are the same instruction. The count is parsed by the keymap (D-18)
+and lands in the operation's count, never as text.
+
+The exact line grammar is the implementation's to settle; what this fixes is that **a motion is data with a unit**, not
+a verb per key, so a MIDI encoder's tick, a key and a typed line all reach the same two operations.
+
+## 7. Open questions
+
+- **O-1. How long is a phrase?** Eight bars is the common case in the music this is for, and sixteen and thirty-two are
+  real. A setting, `phrase_bars`, defaulting to 8 — or should a track's own structure, once measured, say?
+- **O-2. Does `$` earn its place?** The bar's last beat is where a fill sits, but a one-beat motion from the next
+  downbeat (`j` then `h`) reaches it too. Kept for vim's sake until it proves useless.
+- **O-3. Visual mode for loops.** `v` in vim selects; here it is the transport row's "on". A loop region selected by
+  motions is the natural extension and wants a key that is not `v` — `V`, for a line-wise (bar-wise) selection, is the
+  candidate.
+- **O-4. `n` and `N`** are left for search — the next drop, the next quiet bar — once there is something to search by.
+- **O-5. A key for the jumplist forward.** `C-i` is `Tab` (§5). `g C-o`, or nothing until someone misses it.
+
+## 8. Order of work
+
+Milestone _Deck navigation_. Each step is useful on its own, as decks.md §8's are:
+
+1. **Focus in the engine** (#516; N-3, N-4, N-7): a focused target on the mixing, `Tab`, and the border and label that
+   show it.
+2. **Deck mode** (#517; N-8): `Context::Deck`, and the transport row and marks addressing the focused target.
+3. **Motions with counts** (#518; §1, N-1): `h l j k { }`, a grid or time, paused on the grid and playing in phase.
+4. **Bar addresses** (#519; §1): `0 $ gg G {n}G`, bar 1 at the grid's first downbeat.
+5. **Hot cues as motions, and the jumplist** (#520; §5): `]'` `['`, `''`, `C-o`.
+6. **The ghost as a target** (#521; N-5): the ghost's keys become the deck's.
+7. **Motions on the beat** (#522; N-2): a playing deck's motion scheduled for the next beat or bar.
+8. **The other deck, once** (#523; N-6): `o`.
+9. **A guide** (#524), _Moving through a track_, once 1–5 are there to teach.
