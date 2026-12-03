@@ -4471,6 +4471,14 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 ui.notify(why);
             }
         }
+        // **The focus** — #516, whoever has the decks has it.
+        Command::Focus(to) => {
+            if let Some(p) = ctx.player
+                && let Err(why) = p.focus(to)
+            {
+                ui.notify(why);
+            }
+        }
         // **The recorder** — #412, whoever has the mixer has it.
         Command::Record(on) => {
             if let Some(p) = ctx.player {
@@ -15238,6 +15246,7 @@ mod tests {
         };
         let noted = Noted::default();
         *noted.3.lock().unwrap() = Some(Mixing {
+            focus: crate::audio::mixing::Focus::A,
             mode: crate::audio::Mode::Listen,
             speed: 1.04,
             tempo: None,
@@ -15504,6 +15513,7 @@ mod tests {
             ghost_playing: false,
         };
         Mixing {
+            focus: crate::audio::mixing::Focus::A,
             // **Mixing**, since most of what these tests draw is a deck (#453).
             mode: crate::audio::Mode::Dj,
             speed: 1.04,
@@ -16436,6 +16446,60 @@ mod tests {
         assert!(
             !sent.contains(&format!("i={},", 0x42_00)),
             "the whole waveform was sent again for the line's move"
+        );
+    }
+
+    /// **The focus is on the badge and on its strip's title, and `<leader> Tab` moves it** —
+    /// #516, deck-navigation N-4, N-7. Deck a focused: `DJ a`, and `deck a ◆` with no `◆` on b.
+    /// The key goes through the binding to the transport, which moves it to b; then a's ghost,
+    /// once it has one. The instrument is that `◆` is found at all before it is looked for on
+    /// the other strip.
+    #[test]
+    fn the_focus_is_drawn_and_tab_moves_it() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        *noted.3.lock().unwrap() = Some(mixing);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        press(&mut ui, &ctx, "<leader> 4");
+        follow_the_meters(&mut ui, &ctx);
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains(" DJ a "),
+            "the badge does not name the focus:\n{out}"
+        );
+        assert!(
+            out.contains("deck a ◆"),
+            "deck a is not marked focused:\n{out}"
+        );
+        assert!(!out.contains("deck b ◆"), "deck b is marked too:\n{out}");
+
+        press(&mut ui, &ctx, "<leader> tab");
+        assert!(
+            noted.asked().iter().any(|a| a == "focus next"),
+            "the key did not reach the transport: {:?}",
+            noted.asked()
+        );
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(out.contains(" DJ b ") && out.contains("deck b ◆"), "{out}");
+        assert!(!out.contains("deck a ◆"), "deck a kept its mark:\n{out}");
+
+        // From b the order wraps to a, then a's ghost — a, a's ghost, b, b's ghost (N-4).
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].ghost = Some(100.0);
+        press(&mut ui, &ctx, "<leader> tab");
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(out.contains(" DJ a "), "b's next is not a:\n{out}");
+        press(&mut ui, &ctx, "<leader> tab");
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains(" DJ a ghost ") && out.contains("deck a ◆ ghost"),
+            "a's ghost is not the focus after a:\n{out}"
         );
     }
 
@@ -23935,6 +23999,19 @@ mod tests {
     impl transport::Transport for Noted {
         fn mixing(&self) -> Option<crate::audio::mixing::Mixing> {
             self.3.lock().expect("noted").clone()
+        }
+        /// **Moves the focus it answers with**, as an engine would, so a key can be seen to
+        /// reach it — #516.
+        fn focus(&self, to: gmuse_engine::instruction::FocusTo) -> Result<(), String> {
+            self.note(&crate::cmd::parse::format(&crate::cmd::Command::Focus(to)));
+            if let Some(m) = self.3.lock().expect("noted").as_mut() {
+                let ghosts = m.decks.map(|d| d.ghost.is_some());
+                m.focus = match to {
+                    gmuse_engine::instruction::FocusTo::Next => m.focus.next(|d| ghosts[d.index()]),
+                    gmuse_engine::instruction::FocusTo::To(focus) => focus,
+                };
+            }
+            Ok(())
         }
         fn meters(&self) -> Option<crate::audio::meter::Meters> {
             *self.4.lock().expect("noted")

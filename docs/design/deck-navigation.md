@@ -89,8 +89,10 @@ meaning was spelled twice, and `v` is what a vim hand reaches for to select. So 
 motions extend it, snapped to the grid, and `escape` drops it (#537). Acting on a selection waits for loops: a loop over
 the region first, a ghost looping it second. `z` keeps its "a bar back" — the pinky's backward, in both modes.
 
-**N-7. Focus is drawn** (D-16): the focused strip's border lit, and the mode label naming the target — `-- DECK a --`,
-`-- DECK a ghost --` — so a key never moves a deck you did not mean.
+**N-7. Focus is drawn** (D-16): `◆` on the focused strip's title — `deck a ◆`, `deck a ◆ ghost` — and the DJ badge
+naming the target, `DJ a`, so a key never moves a deck you did not mean. _Built in #516, revised from_ "the focused
+strip's border lit": the mixer's lit border is already its cursor, and two meanings for one border is the ambiguity this
+rule exists to prevent. Deck mode's label (#517) names it too.
 
 ## 4. Where the keys live
 

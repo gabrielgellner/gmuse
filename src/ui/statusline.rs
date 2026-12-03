@@ -90,9 +90,16 @@ pub fn status<'a>(ui: &'a Ui, ctx: &Context<'_>) -> Paragraph<'a> {
     // player, which is paused on whatever it handed over.
     // (A notice no longer hides what is playing — #425. It is the second row's now.)
     if ui.live == crate::audio::Mode::Dj {
-        spans.push(Span::styled(" DJ ", theme.get(Role::BadgeDj)));
+        // **And which target the deck keys move** (#516, deck-navigation N-7), on the badge
+        // that says mixing, so it is in the same glance.
+        let mixing = ctx.player.and_then(|p| p.mixing());
+        let badge = match &mixing {
+            Some(m) => format!(" DJ {} ", m.focus.label()),
+            None => " DJ ".into(),
+        };
+        spans.push(Span::styled(badge, theme.get(Role::BadgeDj)));
         spans.push(Span::raw(" "));
-        if let Some(mixing) = ctx.player.and_then(|p| p.mixing()) {
+        if let Some(mixing) = mixing {
             for (deck, d) in crate::audio::deck::DeckId::ALL.iter().zip(mixing.decks) {
                 let clock = match (d.at, d.length) {
                     (Some(at), Some(length)) => format!(

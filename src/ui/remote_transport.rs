@@ -148,8 +148,9 @@ fn notice_of(body: &serde_json::Value) -> Option<Notice> {
         };
         return Some(Notice::Deck(said));
     }
-    // **A refused mode** (#453), or the player's key lock (#501): already a sentence.
-    if (body["mode"].is_string() || body["keylock"].is_boolean())
+    // **A refused mode** (#453), the player's key lock (#501), or a focus (#516): already a
+    // sentence.
+    if (body["mode"].is_string() || body["keylock"].is_boolean() || body["focus"].is_string())
         && let Some(why) = body["refused"].as_str()
     {
         return Some(Notice::Deck(why.to_string()));
@@ -570,6 +571,12 @@ impl Transport for Remote {
         Ok(())
     }
 
+    /// The engine's focus — #516. A refusal comes back as news.
+    fn focus(&self, to: gmuse_engine::instruction::FocusTo) -> Result<(), String> {
+        self.line(&crate::cmd::parse::format(&crate::cmd::Command::Focus(to)));
+        Ok(())
+    }
+
     /// The engine's player, so the engine's `keylock` — #501. A refusal comes back as news.
     fn set_keylock(&self, to: Option<bool>) -> Result<(), String> {
         self.line(match to {
@@ -796,6 +803,11 @@ mod tests {
         let refused = said(serde_json::json!({ "deck": "b", "refused": "deck b is playing" }));
         assert_eq!(refused, "deck b is playing");
         assert_eq!(notice_of(&serde_json::json!({ "deck": "a" })), None);
+        // **A refused focus** (#516), as the engine says it.
+        let focus = said(
+            serde_json::json!({ "focus": "a ghost", "refused": "deck a has no ghost to focus" }),
+        );
+        assert_eq!(focus, "deck a has no ghost to focus");
     }
 
     /// **A `playback.get` snapshot seeds the cache the same way an event does** —

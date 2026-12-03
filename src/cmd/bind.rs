@@ -397,6 +397,9 @@ pub const DEFAULTS: &[&str] = &[
     "bind common \"<leader> a 1\" deck a kill high",
     "bind common \"<leader> a 2\" deck a kill mid",
     "bind common \"<leader> a 3\" deck a kill low",
+    // **The focus** — #516, `deck-navigation.md` N-4: the next deck or ghost the deck keys
+    // move. Bare `Tab` is deck mode's (#517); everywhere else it is the next pane.
+    "bind common \"<leader> tab\" focus",
     // **The ghost** — #514, `decks.md` §10, behind `g` with its own transport row: `g` again
     // brings it in or takes it away, and `x`, `c`, `z` and `v` are the deck's own letters —
     // play, cue, a bar back and on — for the ghost. Its cue is how a transition is practised

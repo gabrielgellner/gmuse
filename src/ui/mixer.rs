@@ -405,7 +405,16 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
             lines.push(Line::from(spans));
         }
 
-        let title = strip.title();
+        // **The focused target, on its strip's title** (#516, deck-navigation N-7): `◆` on the
+        // deck the deck keys move, and `◆ ghost` when it is the deck's ghost. Not the border,
+        // which is the mixer's cursor.
+        let title = match strip {
+            Strip::Deck(d) if mixing.focus.deck() == d && mixing.focus.ghost() => {
+                format!("{} ◆ ghost", strip.title())
+            }
+            Strip::Deck(d) if mixing.focus.deck() == d => format!("{} ◆", strip.title()),
+            _ => strip.title(),
+        };
         let mine = all.get(selected).is_some_and(|(s, _)| *s == strip);
         let block = pane_block(theme, &title, focused && mine);
         let inner = block.inner(place);

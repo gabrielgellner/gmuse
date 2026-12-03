@@ -68,6 +68,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
         Command::Sweep(pct) => Ok(Instruction::Filter(pct / 100.0)),
         Command::Record(on) => Ok(Instruction::Record(*on)),
         Command::Enter(mode) => Ok(Instruction::Enter(*mode)),
+        Command::Focus(to) => Ok(Instruction::Focus(*to)),
         Command::Deck(deck, verb) => {
             use crate::cmd::DeckVerb;
             use gmuse_engine::instruction::DeckOp;

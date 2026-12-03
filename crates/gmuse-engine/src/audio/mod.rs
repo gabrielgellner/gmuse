@@ -625,6 +625,9 @@ pub struct Shared {
     /// A [`Mode`], as `u8` — #453. Not read by the render step: a mode is which channels are
     /// played, and that is done by playing and pausing them.
     pub mode: AtomicU8,
+    /// **The focus target** — #516: a [`mixing::Focus`]'s place in [`mixing::Focus::ALL`].
+    /// The handle's; the render step never reads it.
+    pub focus: AtomicU8,
     /// **A deck being handed back to the player** — #456: 0 for none, else the deck's index
     /// and one. The handle sets it once the player is paused on that deck's track; the render
     /// step clears it in the buffer that swaps them.
@@ -866,6 +869,7 @@ impl Shared {
             sync_bars: AtomicBool::new(true),
             routing: AtomicU8::new(Routing::Combined as u8),
             mode: AtomicU8::new(Mode::Listen as u8),
+            focus: AtomicU8::new(0),
             handback: AtomicU8::new(0),
             recording: AtomicBool::new(false),
             meters: meter::MeterShared::default(),
@@ -1000,6 +1004,8 @@ pub enum DeckRefused {
     NotAMark(char),
     #[error("this gmuse was built without key lock (the `keylock` feature)")]
     NoKeyLock,
+    #[error("deck {} has no ghost to focus", .0.label())]
+    NoGhost(deck::DeckId),
 }
 
 impl PlayerHandle {
@@ -1222,6 +1228,8 @@ impl PlayerHandle {
         if !force && self.deck_playing(deck) {
             return Err(DeckPlaying(deck));
         }
+        // A load takes the deck's ghost away (#514), and with it the focus on the ghost.
+        self.unfocus_ghost(deck);
         if let Some(tx) = &self.deck_loads {
             let _ = tx.try_send(deck::LoadCmd::Load {
                 deck,
@@ -1335,6 +1343,7 @@ impl PlayerHandle {
         let off = || {
             d.ghost.store(false, Ordering::Relaxed);
             d.ghost_playing.store(false, Ordering::Relaxed);
+            self.unfocus_ghost(deck);
         };
         match ghost {
             Ghost::Switch(Switch::Off) => off(),
@@ -1445,6 +1454,62 @@ impl PlayerHandle {
         } else {
             d.playing.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// **Which target the deck keys move** — #516, `deck-navigation.md` N-3. Focus on a ghost
+    /// that has gone is its deck's, and is put back so: a ghost brought in again later does not
+    /// take the focus with it.
+    pub fn focus(&self) -> mixing::Focus {
+        let held = self.shared.focus.load(Ordering::Relaxed);
+        let focus = mixing::Focus::ALL[usize::from(held) % mixing::Focus::ALL.len()];
+        if focus.ghost() && !self.deck(focus.deck()).ghost.load(Ordering::Relaxed) {
+            let deck = mixing::Focus::of(focus.deck(), false);
+            let _ = self.shared.focus.compare_exchange(
+                held,
+                Self::focus_index(deck),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+            return deck;
+        }
+        focus
+    }
+
+    /// **A focus on `deck`'s ghost goes to the deck** — #516, as the ghost goes. Done where the
+    /// ghost is taken away, so a ghost brought back before anyone reads the focus does not take
+    /// it back with it; [`Self::focus`] does it too, for a ghost that went some other way.
+    fn unfocus_ghost(&self, deck: deck::DeckId) {
+        let _ = self.shared.focus.compare_exchange(
+            Self::focus_index(mixing::Focus::of(deck, true)),
+            Self::focus_index(mixing::Focus::of(deck, false)),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
+    fn focus_index(focus: mixing::Focus) -> u8 {
+        mixing::Focus::ALL
+            .iter()
+            .position(|f| *f == focus)
+            .unwrap_or(0) as u8
+    }
+
+    /// **Move the focus** — #516: to a target, or the next (N-4). Refused onto a ghost that is
+    /// not there.
+    pub fn set_focus(&self, to: crate::instruction::FocusTo) -> Result<(), DeckRefused> {
+        use crate::instruction::FocusTo;
+        let there = |deck: deck::DeckId| self.deck(deck).ghost.load(Ordering::Relaxed);
+        let focus = match to {
+            FocusTo::Next => self.focus().next(there),
+            FocusTo::To(focus) if focus.ghost() && !there(focus.deck()) => {
+                return Err(DeckRefused::NoGhost(focus.deck()));
+            }
+            FocusTo::To(focus) => focus,
+        };
+        self.shared
+            .focus
+            .store(Self::focus_index(focus), Ordering::Relaxed);
+        Ok(())
     }
 
     /// **Listening or mixing** — #453.
@@ -2107,6 +2172,7 @@ impl PlayerHandle {
                     && self.deck(d).ghost_playing.load(Ordering::Relaxed),
             }),
             mode: self.mode(),
+            focus: self.focus(),
         }
     }
 
@@ -2731,6 +2797,65 @@ pub(crate) mod tests {
         assert!(
             player.deck_position(DeckId::B).unwrap() < at,
             "a load starts at the top"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **The focus is the engine's, and follows the ghosts** — #516, deck-navigation N-3, N-4.
+    /// Onto a ghost that is not there is refused; `Next` visits a ghost only while it is
+    /// there; focus on a ghost that goes falls back to its deck, and stays there when a ghost
+    /// comes back. Read from `mixing()`, which is what every view sees.
+    #[test]
+    fn the_focus_is_the_engines_and_follows_the_ghosts() {
+        use crate::instruction::{DeckOp, FocusTo, Ghost, Switch};
+        use deck::{DeckId, DeckNews, Known};
+        use mixing::Focus;
+        let dir = std::env::temp_dir().join(format!("gmuse-focus-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 10);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let focus = || player.mixing().focus;
+        assert_eq!(focus(), Focus::A, "a new engine focuses deck a");
+        assert_eq!(
+            player.set_focus(FocusTo::To(Focus::AGhost)),
+            Err(DeckRefused::NoGhost(DeckId::A))
+        );
+        assert_eq!(focus(), Focus::A, "a refused focus moved it");
+        player.set_focus(FocusTo::Next).unwrap();
+        assert_eq!(focus(), Focus::B, "next skips a ghost that is not there");
+        player
+            .load_deck(DeckId::A, track.clone(), Known::default(), true)
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        let ghost = |op| player.deck_do(DeckId::A, DeckOp::Ghost(op)).unwrap();
+        ghost(Ghost::Switch(Switch::On));
+        player.set_focus(FocusTo::Next).unwrap();
+        assert_eq!(focus(), Focus::A, "from b, next wraps to a");
+        player.set_focus(FocusTo::Next).unwrap();
+        assert_eq!(focus(), Focus::AGhost, "next visits a ghost that is there");
+        // **Gone and back with nobody reading between**: the focus is the deck's, because it
+        // moved as the ghost went and not when someone next looked.
+        ghost(Ghost::Switch(Switch::Off));
+        ghost(Ghost::Switch(Switch::On));
+        assert_eq!(focus(), Focus::A, "a ghost brought back took the focus");
+        player.set_focus(FocusTo::To(Focus::AGhost)).unwrap();
+        ghost(Ghost::Switch(Switch::Off));
+        assert_eq!(
+            focus(),
+            Focus::A,
+            "the ghost went and the focus stayed on it"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
