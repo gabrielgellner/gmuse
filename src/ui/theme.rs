@@ -72,8 +72,8 @@ pub enum Role {
     MeterOver,
     /// **A deck's waveform** — #426, and the playhead's mark under it.
     Waveform,
-    /// **The playhead's line across a deck's waveform** — drawn in pixels, so only its
-    /// foreground is read.
+    /// **The playhead's line across a deck's waveform** — drawn in pixels: the line in the
+    /// foreground, and a pixel's edge either side of it in the background.
     Playhead,
     /// **A channel's fader beside its meter** — #465: the filled part, and the track it
     /// runs in, whose background is what is read.
@@ -378,8 +378,9 @@ impl Default for Theme {
                 Role::MeterOver => Style::default().fg(Color::Red),
                 // The borders' blue: a waveform is the deck's picture, not a level.
                 Role::Waveform => Style::default().fg(Color::Blue),
-                // Frappé's text over the waveform's blue: the one thing on it that moves.
-                Role::Playhead => Style::default().fg(Color::White),
+                // Frappé's text over the waveform's blue, edged in the base so it stands off
+                // it: the one thing on the waveform that moves.
+                Role::Playhead => Style::default().fg(Color::White).bg(Color::Black),
                 Role::Fader => Style::default().fg(Color::Gray),
                 Role::FaderTrack => Style::default().bg(Color::Black),
             };
