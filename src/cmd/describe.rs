@@ -212,6 +212,8 @@ pub fn describe(cmd: &Command) -> String {
         .into(),
         Command::Reset => "back to the default".into(),
         Command::Nothing => "to nothing: its middle, or its lowest".into(),
+        Command::Kill(None) => "kill the band here, or bring it back".into(),
+        Command::Kill(Some(knob)) => format!("kill {}, or bring it back", knob.param().name),
         Command::MarkHere(_) => "a hot cue here, by letter".into(),
         Command::RecallHere(_) => "to a hot cue, by letter".into(),
         Command::Choose => "pick a value".into(),

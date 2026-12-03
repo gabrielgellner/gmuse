@@ -389,6 +389,10 @@ pub const DEFAULTS: &[&str] = &[
     "bind common \"<leader> a s\" deck a sync",
     "bind common \"<leader> a z\" deck a jump -4",
     "bind common \"<leader> a v\" deck a jump +4",
+    // **A deck's kills, top to bottom as its strip has them** — #507: 1 the highs, 3 the lows.
+    "bind common \"<leader> a 1\" deck a kill high",
+    "bind common \"<leader> a 2\" deck a kill mid",
+    "bind common \"<leader> a 3\" deck a kill low",
     "bind common \"<leader> b l\" deck b load",
     "bind common \"<leader> b L\" deck b load force",
     "bind common \"<leader> b x\" deck b toggle",
@@ -397,6 +401,9 @@ pub const DEFAULTS: &[&str] = &[
     "bind common \"<leader> b s\" deck b sync",
     "bind common \"<leader> b z\" deck b jump -4",
     "bind common \"<leader> b v\" deck b jump +4",
+    "bind common \"<leader> b 1\" deck b kill high",
+    "bind common \"<leader> b 2\" deck b kill mid",
+    "bind common \"<leader> b 3\" deck b kill low",
     // **View 4's fields take view 5's keys** — #424, one set for every field. `h` and `l`
     // cross the strips, which are panes side by side.
     "bind mixer = step +",
@@ -405,6 +412,8 @@ pub const DEFAULTS: &[&str] = &[
     "bind mixer _ step --",
     "bind mixer x reset",
     "bind mixer \"d d\" nothing",
+    // **A band out, or back where it was** — #507: vim's toggle, on the band under the cursor.
+    "bind mixer ~ kill",
     "bind mixer K choose",
     "bind mixer enter type",
     "bind mixer i type",

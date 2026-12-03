@@ -335,7 +335,7 @@ impl Knob {
     }
 
     /// Whether this is a band of an isolator, the player's or a deck's — #458.
-    fn is_band(self) -> bool {
+    pub fn is_band(self) -> bool {
         matches!(self, Knob::Eq(_) | Knob::Deck(_, DeckKnob::Eq(_)))
     }
 

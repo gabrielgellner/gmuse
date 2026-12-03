@@ -555,6 +555,9 @@ pub struct Ui {
     /// engine has said anything: the number was frozen at the old level. The status
     /// line reads the transport when it draws, so the label follows the engine.
     pub volume_hint: bool,
+    /// **Where each killed band's knob was** — #507, so `kill` brings it back there. The
+    /// view's, not the engine's: a kill is the knob at its bottom to everyone else.
+    pub unkilled: Vec<(crate::cmd::param::Knob, f64)>,
     /// **Whether a cue preview is running** — #228.
     ///
     /// The view's, not the engine's: the engine is simply playing, and knows
@@ -1082,6 +1085,7 @@ impl Ui {
             queue: Queue::new(),
             playback: Playback::default(),
             volume_hint: false,
+            unkilled: Vec::new(),
             bindings: bind::defaults(),
             leader: crate::config::default_leader(),
             help: None,
@@ -3418,6 +3422,40 @@ fn type_value(ui: &mut Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) {
     });
 }
 
+/// **Where a band's knob is now**, −100 the kill — #507.
+fn band_at(ui: &Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) -> Option<f64> {
+    match reading::now(ui, ctx, knob)? {
+        crate::cmd::param::Reading::Number(at) => Some(at),
+        _ => None,
+    }
+}
+
+/// **Keep where a band is, before it is killed** — #507. A band already killed keeps what was
+/// kept, so a second kill does not forget the way back.
+fn remember_unkilled(ui: &mut Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) {
+    let Some(at) = band_at(ui, ctx, knob) else {
+        return;
+    };
+    if at > -100.0 {
+        ui.unkilled.retain(|(k, _)| *k != knob);
+        ui.unkilled.push((knob, at));
+    }
+}
+
+/// **The kill switch** — #507: a band that is not killed is killed, its place kept; one that
+/// is goes back to its place, or flat if none was kept. `None` with nothing to read it from.
+fn kill_or_back(ui: &mut Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) -> Option<Command> {
+    let at = band_at(ui, ctx, knob)?;
+    let to = if at <= -100.0 {
+        let kept = ui.unkilled.iter().position(|(k, _)| *k == knob);
+        kept.map_or(0.0, |i| ui.unkilled.remove(i).1)
+    } else {
+        remember_unkilled(ui, ctx, knob);
+        -100.0
+    };
+    knob.set(&crate::cmd::param::Reading::Number(to)).ok()
+}
+
 /// **What a pressed `m` or `'` is waiting for a letter to do** — #467.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Awaiting {
@@ -4855,8 +4893,25 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 ),
             }
         }
+        Command::Kill(which) => {
+            let Some(knob) = which.or_else(|| field_here(ui)) else {
+                return;
+            };
+            if !knob.is_band() {
+                ui.notify(format!("{} is not a band to kill", knob.param().name));
+                return;
+            }
+            let Some(cmd) = kill_or_back(ui, ctx, knob) else {
+                return;
+            };
+            execute(ui, ctx, cmd);
+        }
         Command::Nothing => {
             if let Some(knob) = field_here(ui) {
+                // **A band killed by `dd` comes back with `kill`** (#507): where it was is kept.
+                if knob.is_band() {
+                    remember_unkilled(ui, ctx, knob);
+                }
                 match knob.nothing() {
                     Some(cmd) => execute(ui, ctx, cmd),
                     None => ui.notify(format!("{} has no nothing", knob.param().name)),
@@ -16327,6 +16382,87 @@ mod tests {
         assert_eq!(ui.tick(Instant::now()), Duration::from_millis(200));
     }
 
+    /// **A band's kill switch takes it out and puts it back where it was** — #507. Deck a's
+    /// lows at -40 on the knob: `~` kills them, and once the engine says they are killed, `~`
+    /// puts them back at -40 — which the line says as -26 × 0.4² = -4.16 dB, worked here. Deck
+    /// b's lows killed with nothing kept come back flat, by `<leader>b 3`. Deck a's highs at
+    /// +50, killed by `dd` — twice — come back to 6 × 0.5 = +3 dB by `<leader>a 1`. And `~` on a fader
+    /// is not a kill. The engine is a double, its mixing moved by hand as the engine would.
+    #[test]
+    fn a_bands_kill_switch_puts_it_back_where_it_was() {
+        use crate::audio::deck::DeckId::A;
+        use crate::cmd::param::{DeckKnob, Knob};
+        let gain = |db: f32| 10f32.powf(db / 20.0);
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.decks[0].eq.low = gain(-4.16);
+        mixing.decks[0].eq.high = gain(3.0);
+        mixing.decks[1].eq.low = 0.0;
+        *noted.3.lock().unwrap() = Some(mixing.clone());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        follow_the_meters(&mut ui, &ctx);
+        let typed = |ui: &mut Ui, keys: &str| {
+            let before = noted.asked().len();
+            press(ui, &ctx, keys);
+            noted.asked()[before..].to_vec()
+        };
+        let engine_says = |m: &crate::audio::mixing::Mixing| {
+            *noted.3.lock().unwrap() = Some(m.clone());
+        };
+
+        // Deck a's lows: the fifth row of its strip.
+        press(&mut ui, &ctx, "<leader> 4 g g 4 j");
+        assert_eq!(
+            mixer::knob_at(ui.live, ui.mixer_sel),
+            Some(Knob::Deck(A, DeckKnob::Eq(crate::audio::Band::Low)))
+        );
+        assert_eq!(typed(&mut ui, "~"), ["deck a Eq(Some(Low), Kill)"]);
+        mixing.decks[0].eq.low = 0.0;
+        engine_says(&mixing);
+        assert_eq!(
+            typed(&mut ui, "~"),
+            ["deck a Eq(Some(Low), Db(-4.16))"],
+            "not back at -40"
+        );
+
+        // Deck b's lows, killed before this view kept anything: back flat.
+        assert_eq!(
+            typed(&mut ui, "<leader> b 3"),
+            ["deck b Eq(Some(Low), Db(0.0))"]
+        );
+
+        // Deck a's highs, killed by `dd`, come back where they were.
+        press(&mut ui, &ctx, "g g j j");
+        assert_eq!(
+            mixer::knob_at(ui.live, ui.mixer_sel),
+            Some(Knob::Deck(A, DeckKnob::Eq(crate::audio::Band::High)))
+        );
+        assert_eq!(typed(&mut ui, "d d"), ["deck a Eq(Some(High), Kill)"]);
+        mixing.decks[0].eq.high = 0.0;
+        engine_says(&mixing);
+        // **A second kill keeps the way back**: `dd` on a band already out forgets nothing.
+        assert_eq!(typed(&mut ui, "d d"), ["deck a Eq(Some(High), Kill)"]);
+        assert_eq!(
+            typed(&mut ui, "<leader> a 1"),
+            ["deck a Eq(Some(High), Db(3.0))"]
+        );
+
+        // A fader is not a band.
+        press(&mut ui, &ctx, "G k k k k");
+        assert_eq!(
+            mixer::knob_at(ui.live, ui.mixer_sel),
+            Some(Knob::Deck(A, DeckKnob::Fader))
+        );
+        assert_eq!(typed(&mut ui, "~"), Vec::<String>::new());
+        assert!(ui.status.contains("not a band"), "{}", ui.status);
+    }
+
     /// **In the mixer a motion keeps to its strip** — #496. On deck a, `G` is deck a's last
     /// field and `j` past it stays there; `l` crosses to deck b's, and `gg` is deck b's first;
     /// `3G` is the third field of the strip it is in. Each answer is the knob, written out.
@@ -22709,8 +22845,9 @@ mod tests {
         // panel names is the view, so a person learns the position, not the syntax.
         assert!(out.contains("1  the library"), "{out}");
         // **And each deck, by its name** (#439): a prefix with that deck's verbs under it.
-        assert!(out.contains("a  +8 more"), "{out}");
-        assert!(out.contains("b  +8 more"), "{out}");
+        // Eleven each: load, load force, play, cue, pfl, sync, two jumps, and three kills (#507).
+        assert!(out.contains("a  +11 more"), "{out}");
+        assert!(out.contains("b  +11 more"), "{out}");
         assert!(out.contains("3  playlists"), "{out}");
     }
 
@@ -22934,7 +23071,8 @@ mod tests {
 
         press(&mut ui, &ctx, "<leader> ?");
         let _ = render(&ui, &ctx, 80, 24);
-        for _ in 0..40 {
+        // More than enough to reach the end, however long the list grows.
+        for _ in 0..80 {
             press(&mut ui, &ctx, "^d");
             let _ = render(&ui, &ctx, 80, 24);
         }

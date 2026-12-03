@@ -1144,6 +1144,10 @@ pub enum Command {
     MarkHere(Option<char>),
     /// **`'`, then a letter: that deck to its mark** — #467.
     RecallHere(Option<char>),
+    /// **`kill`: an EQ band out, or back where it was** — #507, a DJ mixer's kill switch.
+    /// `kill low` is the player's, `deck a kill low` a deck's, and bare `kill` the band under
+    /// the cursor. Back is where the knob was before the kill, kept by the view, or flat.
+    Kill(Option<crate::cmd::param::Knob>),
     /// **`dd`: the field under the cursor to nothing** — #460, vimtracker's: the middle of a
     /// value either side of none, else its lowest — off, silent, its first choice.
     Nothing,

@@ -78,6 +78,7 @@ pub const VERBS: &[&str] = &[
     "step",
     "reset",
     "nothing",
+    "kill",
     "mark",
     "recall",
     "choose",
@@ -269,10 +270,13 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "record" => Command::Record(record_spec(rest)?),
         "dj" => Command::Enter(crate::audio::Mode::Dj),
         "listen" => Command::Enter(crate::audio::Mode::Listen),
-        "deck" => {
-            let (deck, verb) = deck_spec(rest)?;
-            Command::Deck(deck, verb)
-        }
+        "deck" => match deck_kill(rest)? {
+            Some(kill) => kill,
+            None => {
+                let (deck, verb) = deck_spec(rest)?;
+                Command::Deck(deck, verb)
+            }
+        },
         "vol" => Command::Vol(vol_spec(rest)?),
 
         // Shelf.
@@ -444,6 +448,10 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "step" => step_spec(rest)?,
         "reset" => Command::Reset,
         "nothing" => Command::Nothing,
+        "kill" => Command::Kill(match rest.trim() {
+            "" => None,
+            band => Some(crate::cmd::param::Knob::Eq(band_of(band)?)),
+        }),
         "mark" => Command::MarkHere(letter_spec(rest)?),
         "recall" => Command::RecallHere(letter_spec(rest)?),
         "choose" => Command::Choose,
@@ -899,6 +907,28 @@ fn pfl_spec(rest: &str) -> Result<Option<bool>, ParseError> {
         "off" => Ok(Some(false)),
         other => Err(ParseError::Bad(other.into(), "pfl, on or off")),
     }
+}
+
+/// `low`, `mid` or `high` — a band of an isolator.
+fn band_of(word: &str) -> Result<crate::audio::Band, ParseError> {
+    crate::audio::Band::parse(word)
+        .ok_or_else(|| ParseError::Bad(word.into(), "band: low, mid or high"))
+}
+
+/// **`deck a kill low`** — #507: a deck's band, toggled by the view, so a [`Command::Kill`]
+/// rather than a [`DeckVerb`] the engine would be sent. `None` for any other deck verb.
+fn deck_kill(rest: &str) -> Result<Option<Command>, ParseError> {
+    let mut words = rest.split_whitespace();
+    let (Some(deck), Some("kill")) = (words.next(), words.next()) else {
+        return Ok(None);
+    };
+    let deck = crate::audio::deck::DeckId::parse(deck)
+        .ok_or_else(|| ParseError::Bad(deck.into(), "deck a or deck b"))?;
+    let band = band_of(words.next().unwrap_or(""))?;
+    Ok(Some(Command::Kill(Some(crate::cmd::param::Knob::Deck(
+        deck,
+        crate::cmd::param::DeckKnob::Eq(band),
+    )))))
 }
 
 /// `keylock`, `keylock on`, `keylock off` — #501: bare flips it.
@@ -1522,6 +1552,16 @@ pub fn format(cmd: &Command) -> String {
         ),
         Command::Reset => "reset".into(),
         Command::Nothing => "nothing".into(),
+        Command::Kill(None) => "kill".into(),
+        Command::Kill(Some(crate::cmd::param::Knob::Deck(
+            d,
+            crate::cmd::param::DeckKnob::Eq(b),
+        ))) => {
+            format!("deck {} kill {}", d.label(), b.label())
+        }
+        Command::Kill(Some(crate::cmd::param::Knob::Eq(b))) => format!("kill {}", b.label()),
+        // Only a band is ever parsed into one; anything else is the field under the cursor.
+        Command::Kill(Some(_)) => "kill".into(),
         Command::MarkHere(None) => "mark".into(),
         Command::MarkHere(Some(c)) => format!("mark {c}"),
         Command::RecallHere(None) => "recall".into(),
@@ -2270,6 +2310,7 @@ mod tests {
                 "in" => "in tree down".to_string(),
                 "deck" => "deck a play".to_string(),
                 "step" => "step +".to_string(),
+                "kill" => "kill low".to_string(),
                 "search" | "rsearch" => format!("{verb} text"),
                 other => other.to_string(),
             };
