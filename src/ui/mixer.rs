@@ -260,9 +260,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                 let deck = mixing.decks[d.index()];
                 let (glyph, mut said, loaded) =
                     head_line(deck.playing, deck.armed, deck.at.zip(deck.length));
-                // **And where its ghost is** (#514), beside where the room is.
+                // **And where its ghost is** (#514), beside where the room is, with its own
+                // play state: it has its own transport.
                 if let Some(at) = deck.ghost {
-                    said.push_str(&format!("  ghost {}", signed_clock(at)));
+                    let glyph = if deck.ghost_playing { "▶" } else { "⏸" };
+                    said.push_str(&format!("  ghost {glyph} {}", signed_clock(at)));
                 }
                 Some((glyph, said, loaded))
             }

@@ -132,8 +132,23 @@ pub fn describe(cmd: &Command) -> String {
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(None)) => {
                     format!("deck {d} somewhere else in the headphones, or not")
                 }
+                DeckVerb::Ghost(crate::cmd::GhostSpec::By(-4.0)) => {
+                    format!("deck {d}'s ghost a bar back")
+                }
+                DeckVerb::Ghost(crate::cmd::GhostSpec::By(4.0)) => {
+                    format!("deck {d}'s ghost a bar on")
+                }
                 DeckVerb::Ghost(crate::cmd::GhostSpec::By(by)) if *by < 0.0 => {
                     format!("deck {d}'s ghost back {} beats", -by)
+                }
+                DeckVerb::Ghost(crate::cmd::GhostSpec::By(by)) => {
+                    format!("deck {d}'s ghost on {by} beats")
+                }
+                DeckVerb::Ghost(crate::cmd::GhostSpec::Play(None)) => {
+                    format!("deck {d}'s ghost, pause or play")
+                }
+                DeckVerb::Ghost(crate::cmd::GhostSpec::Cue) => {
+                    format!("deck {d}'s ghost back to its cue, or set it")
                 }
                 _ => format!("deck {}", args()),
             }

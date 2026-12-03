@@ -379,8 +379,12 @@ the real position heard while you hear another in the cue.
 
 - **A ghost is a second playhead on a deck's buffer**, heard on the cue bus and never the program. The recorder taps the
   program (§2), so a rehearsal cannot reach a recording by construction, not by care.
-- **It plays at the deck's speed**, from wherever it was put, whether or not the deck itself is playing. Pausing deck a
-  does not stop its ghost; the room and the headphones are different questions.
+- **It has its own transport, and arrives paused.** Lining it up and getting the next track cued come before playing it,
+  so bringing it in does not start it. It plays at the deck's speed, whether or not the deck itself is playing: pausing
+  deck a does not stop its ghost, nor playing a start it; the room and the headphones are different questions.
+- **Its cue is D-14's**: playing, back to its cue point and paused; paused, its cue point marked where it is. **A ghost
+  moved while paused takes its cue with it**, so where it was lined up is where its cue returns to — which is how a
+  transition is practised again.
 - **It takes the trim and nothing after it.** The strip is performance state the program is hearing (§5): moving deck
   a's EQ to rehearse a bass swap would be heard in the room. A ghost with a strip of its own is step 3.
 - **On and off are declicked**, as a seek is, and so is every move of it.
@@ -388,9 +392,11 @@ the real position heard while you hear another in the cue.
 ### The workflow it is for
 
 1. Deck a plays to the room; the next track is loaded on b.
-2. `deck a ghost` starts a's ghost **32 bars before the end of a's grid** — where an outro is — or a minute before the
-   end with no grid. `deck a ghost 5:20` puts it somewhere else; `deck a ghost +8` moves it by beats, as a jump does.
-3. b is cued with pfl and mixed against the ghost in the headphones while the room hears a.
+2. `<leader>a g g` brings in a's ghost, paused, **32 bars before the end of a's grid** — where an outro is — or a minute
+   before the end with no grid. `z` and `v` under `<leader>a g` move it a bar; `deck a ghost 5:20` puts it somewhere
+   else.
+3. b is cued with pfl. `<leader>a g x` plays the ghost and b is started against it in the headphones, while the room
+   hears a. `<leader>a g c` takes the ghost back to where it was lined up, to go again.
 4. What was found is kept as marks: the ghost's place as a hot cue on a — "mix out here" — and b's entry as its cue.
 5. `deck a ghost off`, and the moment comes round for real.
 
@@ -412,12 +418,15 @@ the real position heard while you hear another in the cue.
   the ghost's own playhead with the deck's interpolator, at the speed the deck's plan has it at, under a declick of its
   own. It is added to the cue bus at the trim as it has glided to (`Mixer::ghost`), and to nothing else.
 - **Placed through the handle**: `deck a ghost` in or out, `on`, `off`, a time, or signed steps as a jog takes them —
-  beats with a grid, landing on the grid, seconds without. Home is `ghost_home`: the last downbeat less 32 bars, a
-  minute before the end with no grid, never before the top. A load takes it away; an empty deck refuses one.
-- **On the wire as `mixing.decks[].ghost`**, a position like `at`: news for landing somewhere or coming and going, not
-  for moving on, and extrapolated at the deck's rate whether the deck plays or not.
+  beats with a grid, landing on the grid, seconds without. **Its own transport**, `play`, `pause`, `toggle` and `cue`,
+  after the author found that a ghost which started as it came in could not be lined up first; it stops itself at the
+  end of the track. Home is `ghost_home`: the last downbeat less 32 bars, a minute before the end with no grid, never
+  before the top. A load takes it away; an empty deck refuses one.
+- **On the wire as `mixing.decks[].ghost` and `ghost_playing`**, a position like `at`: news for landing somewhere or
+  coming and going, not for moving on, and extrapolated at the deck's rate while it plays, whether the deck does or not.
 - **On screen** as a pink line across the waveform, the playhead's own one-cell picture with a second line, and
-  `ghost 3:20` beside the clock. `<leader>a g` brings it in or out and `<leader>a G` sends it back eight bars.
+  `ghost ⏸ 3:20` beside the clock. `<leader>a g` is its prefix: `g` in or out, and the deck's transport letters `x`,
+  `c`, `z` and `v` for the ghost.
 - **Measured** in the running player (`examples/what_speed_costs`, `deck-ghost` against `deck`, 30 s each, two runs):
   0.72–0.76% of a core for a deck, 0.96–1.02% with its ghost, so about 0.25% — what a plain deck's read costs.
 - **Not yet**: a key-locked deck's ghost is varispeed, so it moves its pitch with the speed; the stretcher is the

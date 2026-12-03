@@ -123,24 +123,34 @@ The routing and the cue mix are in view 5 with the other settings.
 
 ## Rehearsing a mix: the ghost
 
-    <leader>a g      deck a's ghost, in or out
-    <leader>a G      deck a's ghost eight bars back
-    <leader>b g      the same, for deck b
-    <leader>b G
+    <leader>a g g    deck a's ghost, in or out
+    <leader>a g x    deck a's ghost, pause or play
+    <leader>a g c    deck a's ghost back to its cue, or set it
+    <leader>a g z    deck a's ghost a bar back
+    <leader>a g v    deck a's ghost a bar on
+    <leader>b g g    the same, for deck b
+    <leader>b g x
+    <leader>b g c
+    <leader>b g z
+    <leader>b g v
 
 **A ghost is the deck the room is hearing, somewhere else, in your headphones only.** While deck a plays on, its ghost
-plays the same track from another place — by default 32 bars before the end of its beat grid, where an outro starts, or
-a minute before the end without one — so the mix out can be practised against the next track before the moment arrives.
-`G` sends it back eight bars to go again.
+holds the same track at another place — by default 32 bars before the end of its beat grid, where an outro starts, or a
+minute before the end without one — so the mix out can be practised against the next track before the moment arrives.
+
+**It arrives paused**, with its own transport under `<leader>a g`: the deck's own letters, for the ghost. Line it up
+with `z` and `v`, get the next track cued on deck b, then `x` to play the ghost and start b against it. **`c` is how you
+go again**: playing, the ghost goes back to its cue and pauses; paused, `c` marks where it is. Moving a paused ghost
+takes its cue with it, so where you line it up is where `c` comes back to.
 
 It is on the cue and never in the mix, so nothing of it reaches the room or a recording. It plays at the deck's speed
 whether the deck is playing or not, and takes the deck's trim but not its EQ: the EQ is what the room hears, and turning
-it to practise a bass swap would be heard there. A pink line on the waveform and `ghost 3:20` beside the time say where
-it is. Loading a track takes it away.
+it to practise a bass swap would be heard there. A pink line on the waveform and `ghost ⏸ 3:20` beside the time say
+where it is and whether it plays. At the end of the track it stops; loading a track takes it away.
 
-`:deck a ghost 5:20` puts it somewhere, `:deck a ghost +8` moves it on eight beats (seconds without a grid), and
-`:deck a ghost off` takes it away. Still to come: the other deck synced to the ghost, and keeping what you found as hot
-cues.
+From the line: `:deck a ghost 5:20` puts it somewhere, `:deck a ghost +8` moves it on eight beats (seconds without a
+grid), `:deck a ghost play`, `pause`, `toggle` and `cue` are its transport, and `:deck a ghost off` takes it away. Still
+to come: the other deck synced to the ghost, and keeping what you found as hot cues.
 
 ## Matching speed
 
