@@ -66,7 +66,16 @@ start)
         >"$folder/import.log" 2>&1
     "$gmuse" -L "$folder/music" engine --null-audio --foreground >"$folder/engine.log" 2>&1 &
     echo $! >"$folder/engine.pid"
-    "$kitty" --config NONE -o allow_remote_control=socket-only --listen-on "unix:$socket" \
+    # **Your terminal's look, and nothing else of its config**: the palette and the font, so
+    # a picture shows the colours you see. The default theme is written through the ANSI
+    # sixteen, so it is the terminal's palette that makes it Frappé. GMUSE_LIVE_KITTY names
+    # other files, space-separated; empty for kitty's own defaults.
+    looks=""
+    for conf in ${GMUSE_LIVE_KITTY-$HOME/.config/kitty/catppuccin-frappe.conf $HOME/.config/kitty/font.conf}; do
+        [ -f "$conf" ] && looks="$looks --config $conf"
+    done
+    # shellcheck disable=SC2086 # one word a file, by design
+    "$kitty" ${looks:---config NONE} -o allow_remote_control=socket-only --listen-on "unix:$socket" \
         -o macos_option_as_alt=yes -o macos_quit_when_last_window_closed=yes \
         -o initial_window_width=163c -o initial_window_height=42c -o remember_window_size=no \
         --directory "$folder" "$gmuse" -L "$folder/music" "$@" >/dev/null 2>&1 &
