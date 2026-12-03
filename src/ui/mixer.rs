@@ -375,10 +375,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
             let (value, unit) = match (&now, &param.kind) {
                 _ if typing.is_some() => (typing.clone().unwrap_or_default(), ""),
                 _ if clock.is_some() => (clock.clone().unwrap_or_default(), ""),
-                (Some(r @ Reading::Number(n)), Kind::Number(range)) => match knob.shown(r) {
-                    Some(said) => (said, ""),
-                    None => (written_reading(&Reading::Number(*n)), range.unit),
-                },
+                // **A band is drawn as its travel, -100 to 100** (#503), as it is stepped and
+                // typed; what that is in dB is the taper's business, not the reader's.
+                (Some(Reading::Number(n)), Kind::Number(range)) => {
+                    (written_reading(&Reading::Number(*n)), range.unit)
+                }
                 (Some(r), _) => (written_reading(r), ""),
                 (None, _) => ("—".into(), ""),
             };

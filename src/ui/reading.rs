@@ -67,7 +67,7 @@ pub(super) fn now(ui: &Ui, ctx: &Context<'_>, knob: Knob) -> Option<Reading> {
 }
 
 /// **A band of a strip, as where its knob is** — the player's or a deck's (#458): −100 the
-/// kill, 0 flat, +100 the most boost. `Knob::shown` says it in dB.
+/// kill, 0 flat, +100 the most boost — and drawn so (#503).
 fn band_db(eq: &crate::audio::mixing::Eq, band: crate::audio::Band) -> Reading {
     let gain = match band {
         crate::audio::Band::Low => eq.low,
