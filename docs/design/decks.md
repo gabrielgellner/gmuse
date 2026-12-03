@@ -5,6 +5,8 @@ that decks decode fully into RAM beside the streaming player, and then defers th
 modelling, what a deck is — is its own design phase."_ This is that phase. It also answers §16's open question 5, output
 routing.
 
+§10, the ghost, is a proposal of its own (#514), and step 1 of it is built.
+
 Settled with the author, and not to be reargued here: **§2's routing** (one bus graph, three ways to send it to
 hardware, and a recorder that hears only the program) and **§3's tempo model** (precise track tempo, whole-number
 targets, sync by grid). Everything else is proposal, and §9 records the four decisions made on it since.
@@ -362,3 +364,69 @@ Recorded in the brief's Decision Log.
 - **Varispeed moves the pitch, like a record.** Key lock is a future direction (time-stretching is hard, or a C++
   dependency) and none of steps 1–6 need it. _Built since, as a per-deck switch over Signalsmith Stretch (#482)._
 - **The player keeps playing when a deck loads**, as the third channel of §1, shown in the mixer like any other.
+
+## 10. Rehearsing a mix: the ghost
+
+**Status: proposal, step 1 built** (#514). A deck holds its whole track in memory (§1), so a second playhead on the same
+buffer costs a read and an interpolation — no decoder, no file, no loader. That is what makes this possible: **while the
+room hears deck a carry on, the headphones can hear deck a somewhere else** — near its end, where the mix out will be —
+and the next track can be practised against it, as many times as it takes, before the moment arrives.
+
+It is slip mode turned inside out. Slip keeps the real position running unheard while you hear another; a ghost keeps
+the real position heard while you hear another in the cue.
+
+### What it is
+
+- **A ghost is a second playhead on a deck's buffer**, heard on the cue bus and never the program. The recorder taps the
+  program (§2), so a rehearsal cannot reach a recording by construction, not by care.
+- **It plays at the deck's speed**, from wherever it was put, whether or not the deck itself is playing. Pausing deck a
+  does not stop its ghost; the room and the headphones are different questions.
+- **It takes the trim and nothing after it.** The strip is performance state the program is hearing (§5): moving deck
+  a's EQ to rehearse a bass swap would be heard in the room. A ghost with a strip of its own is step 3.
+- **On and off are declicked**, as a seek is, and so is every move of it.
+
+### The workflow it is for
+
+1. Deck a plays to the room; the next track is loaded on b.
+2. `deck a ghost` starts a's ghost **32 bars before the end of a's grid** — where an outro is — or a minute before the
+   end with no grid. `deck a ghost 5:20` puts it somewhere else; `deck a ghost +8` moves it by beats, as a jump does.
+3. b is cued with pfl and mixed against the ghost in the headphones while the room hears a.
+4. What was found is kept as marks: the ghost's place as a hot cue on a — "mix out here" — and b's entry as its cue.
+5. `deck a ghost off`, and the moment comes round for real.
+
+### Order of work
+
+1. **The ghost** (#514): a playhead, cue only, trim only; `deck a ghost [on|off|<time>|±beats]`; its place on the wire
+   (`mixing.decks[].ghost`) and a second line on the waveform. Listening to this decides whether the rest is worth it —
+   b can already be started by ear with pfl.
+2. **Sync to the ghost**: while a deck has one, the other deck's sync and synced start follow the ghost rather than the
+   deck, so b lands 1 on 1 against what the headphones hear.
+3. **Rehearsal as a mixer state**: b held out of the program so a fader pushed up in practice is silent in the room; the
+   ghost a strip of its own, with a's EQ keys addressing it; leaving puts b back on its cue.
+4. **Keeping it**: the ghost's place as a hot cue in one key, and a's beat line counting down to it.
+5. Later, and not promised: the rehearsal's moves recorded into the performance log (§8 step 7) and played back live.
+
+### What step 1 built (#514)
+
+- **The render step mixes each deck, then each ghost**, into the scratch the deck has finished with: the buffer read at
+  the ghost's own playhead with the deck's interpolator, at the speed the deck's plan has it at, under a declick of its
+  own. It is added to the cue bus at the trim as it has glided to (`Mixer::ghost`), and to nothing else.
+- **Placed through the handle**: `deck a ghost` in or out, `on`, `off`, a time, or signed steps as a jog takes them —
+  beats with a grid, landing on the grid, seconds without. Home is `ghost_home`: the last downbeat less 32 bars, a
+  minute before the end with no grid, never before the top. A load takes it away; an empty deck refuses one.
+- **On the wire as `mixing.decks[].ghost`**, a position like `at`: news for landing somewhere or coming and going, not
+  for moving on, and extrapolated at the deck's rate whether the deck plays or not.
+- **On screen** as a pink line across the waveform, the playhead's own one-cell picture with a second line, and
+  `ghost 3:20` beside the clock. `<leader>a g` brings it in or out and `<leader>a G` sends it back eight bars.
+- **Measured** in the running player (`examples/what_speed_costs`, `deck-ghost` against `deck`, 30 s each, two runs):
+  0.72–0.76% of a core for a deck, 0.96–1.02% with its ghost, so about 0.25% — what a plain deck's read costs.
+- **Not yet**: a key-locked deck's ghost is varispeed, so it moves its pitch with the speed; the stretcher is the
+  deck's, and a second is a second of everything it costs.
+
+### Not in it
+
+**Listen mode.** The player streams (§1), so a ghost there needs a second decoder. Asking for one from listen mode hands
+over to DJ mode first, which is one gesture and gapless.
+
+**Cue preview** (`<leader>P`), which is the nearer name and a different thing: it plays the player from its cue point
+while held and snaps back, out loud. A ghost is the deck the room is hearing, somewhere else, heard only by you.
