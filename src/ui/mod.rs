@@ -8610,9 +8610,10 @@ pub fn draw(frame: &mut Frame, ui: &Ui, ctx: &Context<'_>) {
                 // would be naming the thing they are *not* coming from.
                 &format!(
                     "{} — keys that work here",
-                    match ui.mode {
-                        crate::cmd::Mode::Normal => ui.view().title(),
-                        crate::cmd::Mode::Transport => "transport",
+                    match ui.context() {
+                        crate::cmd::Context::Deck => "deck",
+                        crate::cmd::Context::Transport => "transport",
+                        _ => ui.view().title(),
                     }
                 ),
             ),
@@ -8675,7 +8676,9 @@ pub fn draw(frame: &mut Frame, ui: &Ui, ctx: &Context<'_>) {
     // Floating over the centre is the difference between a panel that *reports*
     // the mode and one that *is* it. It covers the list on purpose: in transport
     // mode the list is not what your hands are doing.
-    if ui.mode == crate::cmd::Mode::Transport {
+    // **Listen mode's only** (#544): in deck mode the player is silent and the editor in view 4
+    // is the mode's surface, so the player's panel floating over it says the wrong thing.
+    if ui.context() == crate::cmd::Context::Transport {
         draw_transport(frame, body, ui, ctx);
     }
 
@@ -16613,6 +16616,11 @@ mod tests {
             "no readouts:\n{out}"
         );
         assert!(!out.contains("trim"), "the strips are still drawn:\n{out}");
+        // **And not listen mode's player panel** over it — the player is silent while mixing.
+        assert!(
+            !out.contains("-- TRANSPORT --"),
+            "the player's transport panel is over the editor:\n{out}"
+        );
         press(&mut ui, &ctx, "escape");
         let out = render(&ui, &ctx, 130, 34);
         assert!(
