@@ -52,8 +52,8 @@ what "`tab` back to the deck" needed to mean: without it, the next motion would 
 page, the line starting again near the left. Only a page turn sends the waveform again; between turns a moving line is
 one cell redrawn (#511). That is cheap, and it is steadier to read while cueing than a waveform sliding under you.
 
-**A view that scrolls under a fixed centre**, as the in-time panel does, is the other way, and wants the tiles of #525
-to be affordable: an issue of its own, to try once #525 has measured them.
+**A view that scrolls under a fixed centre**, as the in-time panel does, is the other way: built behind `zz` and
+measured in #548 (§6's notes below).
 
 ## 4. Where it lives — decided
 
@@ -100,6 +100,21 @@ pixel width, when it opens or zooms or turns a page.
 - **A row of the whole track under the page**: the overview at the cell's pixels, dim, with the page's stretch lit in
   the waveform's colour and the playhead as a cell cut from it, as the page's are. The picture is sent when the page
   turns; the playhead's cell as it moves. In text, the page's columns lit and `┃` the playhead.
+
+### What step 5 found (#548)
+
+- **Scrolling under a fixed centre is built, behind `zz`** (`:follow scroll`; `zz` again or `:follow page` turns pages).
+  It needs nothing #525 had to prove first: the pages already are images sent once and placed by text, so a scrolling
+  screen is each screen column naming a column of one of two neighbouring pages — the screen moves a column at a time,
+  the pages are sent once each, one ahead, and keep their ids by their place in the track so crossing from one to the
+  next sends only the new one.
+- **Measured**, 64 s of playback at 30 frames a second in the test terminal: paging 26.5 MB, scrolling 31.2 MB — the
+  difference a page sent ahead. A first version sent 64 MB, nearly all of it the whole-track map re-sent as its lit
+  stretch moved a pixel; its edges are now whole cells of the map.
+- **Both are dominated by the moving line**: the playhead's cell is the waveform's full height, re-sent nearly every
+  frame — 21.1 MB of paging's 26.5, about 1.3 MB/s at a real cell size. That is #554's, and is the editor's cost
+  whichever way it follows.
+- **Paging stays the default**, as decided (E-2); which one should be is the author's to say having seen both.
 
 ## 6. Order of work
 

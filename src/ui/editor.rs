@@ -42,6 +42,8 @@ pub struct Window {
     pub length: f64,
 }
 
+pub use crate::cmd::Follow;
+
 /// **How far in the editor is** — #545: a page halved or doubled from a phrase, or the whole
 /// track. `By(0)` is a phrase; `By(1)` half of one, `By(-1)` two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -339,46 +341,28 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
     } else {
         at
     };
-    let window = Window::of(
-        d.grid.as_ref(),
-        d.phrase,
-        target,
-        ui.editor_zoom.get(),
-        length,
-    );
-    // **The peaks across the page, a pixel each** (#545): the engine's, from its fine
-    // overview, or the detail's where nothing answers — one rule either way.
+    let zoom = ui.editor_zoom.get();
+    let window = Window::of(d.grid.as_ref(), d.phrase, target, zoom, length);
     let across = if ui.graphics {
         columns * ui.cell.across
     } else {
         columns
     };
-    let (from, to) = (window.start, window.start + window.length);
-    let asked = Asked {
-        deck: deck.index(),
-        from,
-        to,
-        across,
-        length,
+    // **What the screen shows** (#548): the target's page, or — scrolling — a page's length
+    // with the target at its middle, moved a whole column at a time so every screen column is
+    // one column of a page already drawn.
+    let column_seconds = window.length / columns.max(1) as f64;
+    let scrolling = ui.editor_follow.get() == Follow::Scroll && zoom != Zoom::Whole;
+    let screen = if scrolling {
+        let left = target - window.length / 2.0;
+        let origin = window.start;
+        Window {
+            start: origin + ((left - origin) / column_seconds).round() * column_seconds,
+            length: window.length,
+        }
+    } else {
+        window
     };
-    let held = ui
-        .editor_peaks
-        .borrow()
-        .as_ref()
-        .filter(|(a, _)| *a == asked)
-        .map(|(_, peaks)| peaks.clone());
-    let peaks = held.unwrap_or_else(|| {
-        let peaks = ctx
-            .player
-            .and_then(|p| p.deck_peaks(deck, from, to, across))
-            .filter(|peaks| peaks.len() == across)
-            .unwrap_or_else(|| {
-                crate::audio::window_peaks(&detail, DETAIL_PER_SECOND, from, to, across)
-            });
-        *ui.editor_peaks.borrow_mut() = Some((asked, peaks.clone()));
-        peaks
-    });
-
     let rgb = |role: theme::Role| super::theme::rgb_of(theme.get(role).fg);
     let edge = |role: theme::Role| {
         theme
@@ -399,7 +383,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         cue: rgb(theme::Role::BadgeTransport),
         mark: rgb(theme::Role::StatusPlaying),
     };
-    let page = Page {
+    let page_of = |window: Window| Page {
         window,
         grid: d.grid,
         phrase: d.phrase,
@@ -410,27 +394,89 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         cell: ui.cell,
         ink,
     };
+    // **The peaks across a window, a pixel each** (#545): the engine's, from its fine
+    // overview, or the detail's where nothing answers — one rule either way, and kept by what
+    // was asked so a page drawn frame after frame is asked for once.
+    let peaks_of = |window: Window| -> crate::audio::deck::Overview {
+        let (from, to) = (window.start, window.start + window.length);
+        let asked = Asked {
+            deck: deck.index(),
+            from,
+            to,
+            across,
+            length,
+        };
+        if let Some((_, peaks)) = ui.editor_peaks.borrow().iter().find(|(a, _)| *a == asked) {
+            return peaks.clone();
+        }
+        let peaks = ctx
+            .player
+            .and_then(|p| p.deck_peaks(deck, from, to, across))
+            .filter(|peaks| peaks.len() == across)
+            .unwrap_or_else(|| {
+                crate::audio::window_peaks(&detail, DETAIL_PER_SECOND, from, to, across)
+            });
+        let mut held = ui.editor_peaks.borrow_mut();
+        held.insert(0, (asked, peaks.clone()));
+        held.truncate(3);
+        peaks
+    };
 
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows);
-    let width = across;
-    let head = window.pixel(at, width);
-    let ghost = d.ghost.and_then(|g| window.pixel(g, width));
     if ui.graphics {
         use super::graphics::{id_color, placeholder_cells};
-        let key = page.key(&peaks);
-        let picture = {
-            let mut cached = ui.editor_page.borrow_mut();
-            if cached.as_ref().is_none_or(|(k, _)| *k != key) {
-                *cached = Some((key, page.picture(&peaks)));
-            }
-            cached
-                .as_ref()
-                .map(|(_, p)| p.clone())
-                .unwrap_or_else(|| page.picture(&peaks))
+        // **Which page each screen column is a column of**: one page, or two side by side.
+        let first = ((screen.start - window.start) / window.length).floor();
+        let offset = (((screen.start - window.start) - first * window.length) / column_seconds)
+            .round() as usize;
+        let page_at = |k: f64| Window {
+            start: window.start + k * window.length,
+            length: window.length,
         };
-        let mut pictures = ui.pictures.borrow_mut();
-        pictures.want(PAGE_ID, key, || picture.clone());
+        let shown: Vec<(f64, usize)> = (0..columns)
+            .map(|c| {
+                let at = offset + c;
+                if at < columns {
+                    (first, at)
+                } else {
+                    (first + 1.0, at - columns)
+                }
+            })
+            .collect();
+        // Each page shown, drawn once and kept: its key, its picture, its id.
+        let mut drawn: Vec<(f64, u64, Picture, u32)> = Vec::with_capacity(2);
+        for k in [first, first + 1.0] {
+            if !shown.iter().any(|(page, _)| *page == k) {
+                continue;
+            }
+            let page = page_of(page_at(k));
+            let peaks = peaks_of(page.window);
+            let key = page.key(&peaks);
+            let picture = {
+                let mut cached = ui.editor_page.borrow_mut();
+                match cached.iter().find(|(held, _)| *held == key) {
+                    Some((_, p)) => p.clone(),
+                    None => {
+                        let p = page.picture(&peaks);
+                        cached.insert(0, (key, p.clone()));
+                        cached.truncate(3);
+                        p
+                    }
+                }
+            };
+            // **By the page's place in the track**, not its place on the screen: a page keeps
+            // its id as the screen scrolls past it, so crossing into the next is not a resend.
+            let place = (page.window.start / page.window.length).round() as i64;
+            let id = if place.rem_euclid(2) == 0 {
+                PAGE_ID
+            } else {
+                PAGE_ID + 3
+            };
+            ui.pictures.borrow_mut().want(id, key, || picture.clone());
+            drawn.push((k, key, picture, id));
+        }
         // The moving lines: the ghost under, the playhead over, sharing a cell when they meet.
+        let screen_px = |t: f64| screen.pixel(t, across);
         let line_of = |role: theme::Role, x: usize| {
             (
                 x / ui.cell.across,
@@ -442,10 +488,12 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
             )
         };
         let mut cells: Vec<(usize, Vec<waveform::Line>)> = Vec::with_capacity(2);
-        for (column, mark) in ghost
+        for (column, mark) in d
+            .ghost
+            .and_then(screen_px)
             .map(|x| line_of(theme::Role::Ghost, x))
             .into_iter()
-            .chain(head.map(|x| line_of(theme::Role::Playhead, x)))
+            .chain(screen_px(at).map(|x| line_of(theme::Role::Playhead, x)))
         {
             match cells.iter_mut().find(|(c, _)| *c == column) {
                 Some((_, marks)) => marks.push(mark),
@@ -454,38 +502,73 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         }
         cells.sort_by_key(|(column, _)| *column);
         let ids = [PAGE_ID + 1, PAGE_ID + 2];
-        for ((column, marks), id) in cells.iter().zip(ids) {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            (key, column, marks).hash(&mut hasher);
-            pictures.want(id, hasher.finish(), || {
-                cell_of(&picture, ui.cell, *column, marks)
-            });
+        let mut overrides: Vec<(usize, u32)> = Vec::with_capacity(2);
+        {
+            let mut pictures = ui.pictures.borrow_mut();
+            for ((column, marks), id) in cells.iter().zip(ids) {
+                let (k, page_column) = shown[*column];
+                let Some((_, key, picture, _)) = drawn.iter().find(|(p, ..)| *p == k) else {
+                    continue;
+                };
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                (key, page_column, marks).hash(&mut hasher);
+                pictures.want(id, hasher.finish(), || {
+                    cell_of(picture, ui.cell, page_column, marks)
+                });
+                overrides.push((*column, id));
+            }
         }
-        let placed = Style::new().fg(id_color(PAGE_ID));
+        // **Runs of one image's columns, as text**: a page's placeholders name its own columns,
+        // so a screen that scrolls only renames them.
         for row in 0..rows {
             let mut spans = vec![Span::raw(" ")];
-            let mut from = 0;
-            for ((column, _), id) in cells.iter().zip(ids) {
-                spans.push(Span::styled(placeholder_cells(row, from..*column), placed));
+            let mut c = 0;
+            while c < columns {
+                if let Some((_, id)) = overrides.iter().find(|(at, _)| *at == c) {
+                    spans.push(Span::styled(
+                        placeholder_cells(row, 0..1),
+                        Style::new().fg(id_color(*id)),
+                    ));
+                    c += 1;
+                    continue;
+                }
+                let (k, from) = shown[c];
+                let mut until = c + 1;
+                while until < columns
+                    && shown[until].0 == k
+                    && !overrides.iter().any(|(at, _)| *at == until)
+                {
+                    until += 1;
+                }
+                let id = drawn
+                    .iter()
+                    .find(|(p, ..)| *p == k)
+                    .map_or(PAGE_ID, |(.., id)| *id);
                 spans.push(Span::styled(
-                    placeholder_cells(row, 0..1),
+                    placeholder_cells(row, from..from + (until - c)),
                     Style::new().fg(id_color(id)),
                 ));
-                from = column + 1;
+                c = until;
             }
-            spans.push(Span::styled(placeholder_cells(row, from..columns), placed));
             lines.push(Line::from(spans));
         }
     } else {
+        let peaks = peaks_of(screen);
+        let head = screen.pixel(at, across);
+        let ghost = d.ghost.and_then(|g| screen.pixel(g, across));
         lines = text_page(&peaks, rows, theme, head, ghost);
     }
+    let page = page_of(screen);
     frame.render_widget(Paragraph::new(ruler(&page, columns, theme)), ruler_place);
     frame.render_widget(Paragraph::new(lines), wave_place);
     // **The whole track under it, the page lit on it** (#547): where you are, at a glance.
     if let Some(whole) = ctx.player.and_then(|p| p.deck_overview(deck)) {
+        // **The lit stretch to whole cells of the map** (#548): scrolling moves the screen a
+        // column at a time, and a lit edge moving a pixel would send the map again each time.
+        let cells = columns.max(1) as f64;
         let map = Map {
-            from: window.start / length,
-            to: (window.start + window.length) / length,
+            from: (screen.start / length * cells).floor() / cells,
+            to: ((screen.start + screen.length) / length * cells).ceil() / cells,
             columns,
             cell: ui.cell,
             dim: super::theme::rgb_of(Some(super::theme::mix(
@@ -515,6 +598,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
             focus,
             window,
             ui.editor_zoom.get(),
+            scrolling,
             length,
             theme,
         )),
@@ -730,11 +814,13 @@ fn text_page(
 
 /// **The rows under it**: where the deck is and its grid; the ghost, the cue and the hot cues;
 /// the page and the keys.
+#[allow(clippy::too_many_arguments)]
 fn readouts(
     d: &Deck,
     focus: Focus,
     window: Window,
     zoom: Zoom,
+    scrolling: bool,
     length: f64,
     theme: &theme::Theme,
 ) -> Vec<Line<'static>> {
@@ -795,9 +881,14 @@ fn readouts(
     ]);
     let pages = (length / window.length).ceil().max(1.0) as usize;
     let page = ((window.start.max(0.0) / window.length).floor() as usize + 1).min(pages);
+    let place = if scrolling {
+        "centred".to_string()
+    } else {
+        format!("page {page} of {pages}")
+    };
     let third = Line::from(Span::styled(
         format!(
-            "  page {page} of {pages}, {}   {}   zi zo zoom · tab the next · h l a beat · k j a bar · {{ }} a phrase",
+            "  {place}, {}   {}   zi zo zoom · zz centre · tab the next · h l a beat · k j a bar · {{ }} a phrase",
             zoom.label(window.length),
             if focus.ghost() {
                 "on the ghost"

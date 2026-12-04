@@ -69,6 +69,7 @@ pub const VERBS: &[&str] = &[
     "focus",
     "phrase",
     "zoom",
+    "follow",
     "deck",
     "split",
     "sweep",
@@ -275,6 +276,7 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "listen" => Command::Enter(crate::audio::Mode::Listen),
         // **The deck editor's zoom** (#545), a view's own.
         "zoom" => Command::Zoom(zoom_spec(rest)?),
+        "follow" => Command::Follow(follow_spec(rest)?),
         // **The focused deck's phrase** (#518): `:phrase 16`, as heard.
         "phrase" => Command::FocusedDeck(crate::cmd::DeckVerb::Phrase(phrase_spec(rest)?)),
         // **The focus** (#516): a target, or the next one.
@@ -1008,6 +1010,16 @@ fn deck_kill(rest: &str) -> Result<Option<Command>, ParseError> {
     )))))
 }
 
+/// `follow page`, `follow scroll` — #548; bare turns one into the other.
+fn follow_spec(rest: &str) -> Result<Option<crate::cmd::Follow>, ParseError> {
+    Ok(match rest.trim() {
+        "" => None,
+        "page" => Some(crate::cmd::Follow::Page),
+        "scroll" => Some(crate::cmd::Follow::Scroll),
+        other => return Err(ParseError::Bad(other.into(), "follow, page or scroll")),
+    })
+}
+
 /// `zoom in`, `out`, `whole`, `phrase` — #545; bare is a phrase across.
 fn zoom_spec(rest: &str) -> Result<crate::cmd::ZoomTo, ParseError> {
     Ok(match rest.trim() {
@@ -1518,6 +1530,9 @@ pub fn format(cmd: &Command) -> String {
         // **As the named deck's, with the target swapped** (#517), so the two cannot drift.
         Command::FocusedDeck(verb) => format(&Command::Deck(crate::audio::deck::DeckId::A, *verb))
             .replacen("deck a ", "deck focused ", 1),
+        Command::Follow(None) => "follow".into(),
+        Command::Follow(Some(crate::cmd::Follow::Page)) => "follow page".into(),
+        Command::Follow(Some(crate::cmd::Follow::Scroll)) => "follow scroll".into(),
         Command::Zoom(to) => format!(
             "zoom {}",
             match to {

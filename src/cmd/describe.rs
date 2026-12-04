@@ -106,6 +106,9 @@ pub fn describe(cmd: &Command) -> String {
             "into DJ mode, taking what plays onto deck a".into()
         }
         Command::Enter(crate::audio::Mode::Listen) => "back to listening".into(),
+        Command::Follow(None) => "scroll under a centre, or turn pages".into(),
+        Command::Follow(Some(crate::cmd::Follow::Page)) => "turn pages".into(),
+        Command::Follow(Some(crate::cmd::Follow::Scroll)) => "scroll under a centre".into(),
         Command::Zoom(crate::cmd::ZoomTo::In) => "zoom in, by two".into(),
         Command::Zoom(crate::cmd::ZoomTo::Out) => "zoom out, by two".into(),
         Command::Zoom(crate::cmd::ZoomTo::Whole) => "the whole track".into(),
