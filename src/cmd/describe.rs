@@ -158,6 +158,18 @@ pub fn describe(cmd: &Command) -> String {
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(None)) => {
                     format!("deck {d} somewhere else in the headphones, or not")
                 }
+                DeckVerb::Go(gmuse_engine::instruction::Address::BarStart) => {
+                    format!("deck {d} to its bar's downbeat")
+                }
+                DeckVerb::Go(gmuse_engine::instruction::Address::BarEnd) => {
+                    format!("deck {d} to its bar's last beat")
+                }
+                DeckVerb::Go(gmuse_engine::instruction::Address::First) => {
+                    format!("deck {d} to bar 1, or bar n with a count")
+                }
+                DeckVerb::Go(gmuse_engine::instruction::Address::Last) => {
+                    format!("deck {d} to the last bar, or bar n with a count")
+                }
                 DeckVerb::Move(unit, by) if by.abs() == 1.0 => format!(
                     "deck {d} a {} {}",
                     unit.label(),

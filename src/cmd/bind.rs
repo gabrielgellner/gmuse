@@ -332,6 +332,12 @@ pub const DEFAULTS: &[&str] = &[
     "bind deck j deck focused move bar +1",
     "bind deck { deck focused move phrase -1",
     "bind deck } deck focused move phrase +1",
+    // **Bar addresses** (#519), a line's in vim: `0` the bar's downbeat, `$` its last beat,
+    // `gg` bar 1 and `G` the last, and with a count either is that bar — `33G`.
+    "bind deck 0 deck focused go start",
+    "bind deck $ deck focused go end",
+    "bind deck \"g g\" deck focused go first",
+    "bind deck G deck focused go last",
     "bind deck tab focus",
     "bind deck m mark",
     "bind deck ' recall",

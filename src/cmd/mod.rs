@@ -223,6 +223,8 @@ pub enum DeckVerb {
     Move(gmuse_engine::instruction::Unit, f64),
     /// **This deck's phrase, in bars** — #518: `phrase 16`, until the next load.
     Phrase(u8),
+    /// **A bar address** — #519: `go start`, `go end`, `go first`, `go last`, `go bar 33`.
+    Go(gmuse_engine::instruction::Address),
     /// **The ghost** — #514: `ghost` on or off, `ghost on`, `ghost off`, `ghost 5:20` there,
     /// `ghost +8` moved as a jog moves; and its own transport, `ghost play`, `pause`,
     /// `toggle` and `cue`.

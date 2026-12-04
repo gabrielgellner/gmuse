@@ -156,6 +156,36 @@ pub enum DeckOp {
     Move(Unit, f64),
     /// **This deck's phrase, in bars** — #518, N-10, until the next load.
     Phrase(u8),
+    /// **A bar address** — #519, `deck-navigation.md` §1: `0`, `$`, `gg`, `G`, `{n}G`.
+    Go(Address),
+}
+
+/// **Where a bar address goes** — #519. Bars count from the grid's first downbeat, bar 1, as
+/// the beat line counts them; with no grid a bar is four seconds from the top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Address {
+    /// `0`: the downbeat of the bar the target is in.
+    BarStart,
+    /// `$`: that bar's last beat.
+    BarEnd,
+    /// `gg`: bar 1.
+    First,
+    /// `G`: the last bar the track starts.
+    Last,
+    /// `{n}G`: bar n.
+    Bar(i64),
+}
+
+impl Address {
+    pub fn label(self) -> String {
+        match self {
+            Address::BarStart => "start".into(),
+            Address::BarEnd => "end".into(),
+            Address::First => "first".into(),
+            Address::Last => "last".into(),
+            Address::Bar(n) => format!("bar {n}"),
+        }
+    }
 }
 
 /// **What a motion steps by** — #518: vim's column, line and paragraph, as a track's.

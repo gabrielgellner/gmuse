@@ -783,7 +783,7 @@ fn record_spec(rest: &str) -> Result<bool, ParseError> {
 /// the verb's argument spelled as the player's own verb spells it.
 fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::DeckVerb), ParseError> {
     use crate::cmd::DeckVerb;
-    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync, keylock, jump, trim, eq, sweep, jog, mark, recall, ghost, move or phrase";
+    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync, keylock, jump, trim, eq, sweep, jog, mark, recall, ghost, move, phrase or go";
     let rest = rest.trim();
     let (which, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     if which.is_empty() {
@@ -891,6 +891,7 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
             DeckVerb::Move(unit, steps)
         }
         "phrase" => DeckVerb::Phrase(phrase_spec(arg)?),
+        "go" => DeckVerb::Go(go_spec(arg)?),
         // **The ghost** (#514): a switch, a time, or a signed number of steps — the sign is
         // what tells `ghost +8` (move it) from `ghost 8` (eight seconds in).
         "ghost" => DeckVerb::Ghost(match arg {
@@ -1008,6 +1009,32 @@ fn deck_kill(rest: &str) -> Result<Option<Command>, ParseError> {
         deck,
         crate::cmd::param::DeckKnob::Eq(band),
     )))))
+}
+
+/// `go start`, `go end`, `go first`, `go last`, `go bar 33` — #519.
+fn go_spec(arg: &str) -> Result<gmuse_engine::instruction::Address, ParseError> {
+    use gmuse_engine::instruction::Address;
+    let mut words = arg.split_whitespace();
+    let address = match (words.next(), words.next()) {
+        (Some("start"), None) => Address::BarStart,
+        (Some("end"), None) => Address::BarEnd,
+        (Some("first"), None) => Address::First,
+        (Some("last"), None) => Address::Last,
+        (Some("bar"), Some(n)) => Address::Bar(
+            n.parse::<i64>()
+                .map_err(|_| ParseError::Bad(n.into(), "go bar and a bar number, like 33"))?,
+        ),
+        _ => {
+            return Err(ParseError::Bad(
+                arg.into(),
+                "go start, end, first, last, or bar and a number",
+            ));
+        }
+    };
+    if words.next().is_some() {
+        return Err(ParseError::Bad(arg.into(), "go and one address"));
+    }
+    Ok(address)
 }
 
 /// `follow page`, `follow scroll` — #548; bare turns one into the other.
@@ -1524,6 +1551,7 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Move(unit, by) if *by > 0.0 => format!("move {} +{by}", unit.label()),
                 DeckVerb::Move(unit, by) => format!("move {} {by}", unit.label()),
                 DeckVerb::Phrase(bars) => format!("phrase {bars}"),
+                DeckVerb::Go(address) => format!("go {}", address.label()),
             };
             format!("deck {} {said}", deck.label())
         }
@@ -1846,6 +1874,25 @@ mod tests {
                 Command::Deck(DeckId::A, DeckVerb::Phrase(16)),
             ),
             ("phrase 32", Command::FocusedDeck(DeckVerb::Phrase(32))),
+            // **Bar addresses** (#519).
+            (
+                "deck a go bar 33",
+                Command::Deck(
+                    DeckId::A,
+                    DeckVerb::Go(gmuse_engine::instruction::Address::Bar(33)),
+                ),
+            ),
+            (
+                "deck focused go last",
+                Command::FocusedDeck(DeckVerb::Go(gmuse_engine::instruction::Address::Last)),
+            ),
+            (
+                "deck b go start",
+                Command::Deck(
+                    DeckId::B,
+                    DeckVerb::Go(gmuse_engine::instruction::Address::BarStart),
+                ),
+            ),
             // **The focused deck** (#517): any deck verb, the target left to the engine.
             (
                 "deck focused toggle",
@@ -1981,6 +2028,11 @@ mod tests {
             "deck a phrase 0",
             "deck a phrase 65",
             "phrase eight",
+            "deck a go",
+            "deck a go somewhere",
+            "deck a go bar",
+            "deck a go bar x",
+            "deck a go first last",
             "deck a ghost +",
             "deck a ghost -0",
         ] {

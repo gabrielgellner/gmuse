@@ -139,6 +139,10 @@ Focus
   o              the other deck, for the next key
 ```
 
+**Bar addresses** (#519): `0 $ gg G`, and a count on `G` or `gg` is that bar — one `go` operation resolved by the
+engine, on the downbeat paused and in phase playing, and to the ghost on a playing deck as a motion is. (`z` became the
+editor's view prefix in #545, below.)
+
 **Built so far** (#516, #517, #518): the focus, `tab`, and deck mode's transport row and marks — `x` and `space`, `c`,
 `z`, `m`, `'` — on the focused target, the badge reading `DECK a`; the motions `h l k j { }` with counts, one `move`
 operation each (a count multiplies the steps rather than repeating the key), and `:phrase n` per deck. `z` is `k`'s

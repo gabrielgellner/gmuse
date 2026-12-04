@@ -114,6 +114,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                     DeckVerb::Recall(c) => DeckOp::Recall(*c),
                     DeckVerb::Move(unit, by) => DeckOp::Move(*unit, *by),
                     DeckVerb::Phrase(bars) => DeckOp::Phrase(*bars),
+                    DeckVerb::Go(address) => DeckOp::Go(*address),
                     DeckVerb::Ghost(spec) => DeckOp::Ghost(match spec {
                         crate::cmd::GhostSpec::Switch(to) => {
                             gmuse_engine::instruction::Ghost::Switch(switch(*to))
