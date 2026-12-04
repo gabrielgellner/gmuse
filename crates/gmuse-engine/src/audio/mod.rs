@@ -628,6 +628,9 @@ pub struct Shared {
     /// **The focus target** — #516: a [`mixing::Focus`]'s place in [`mixing::Focus::ALL`].
     /// The handle's; the render step never reads it.
     pub focus: AtomicU8,
+    /// **Whether the focus was put where it is on purpose** — #546, by `tab` or `:focus`.
+    /// A motion on a playing deck goes to its ghost unless its deck was chosen so (E-1).
+    pub focus_chosen: AtomicBool,
     /// **A deck being handed back to the player** — #456: 0 for none, else the deck's index
     /// and one. The handle sets it once the player is paused on that deck's track; the render
     /// step clears it in the buffer that swaps them.
@@ -870,6 +873,7 @@ impl Shared {
             routing: AtomicU8::new(Routing::Combined as u8),
             mode: AtomicU8::new(Mode::Listen as u8),
             focus: AtomicU8::new(0),
+            focus_chosen: AtomicBool::new(false),
             handback: AtomicU8::new(0),
             recording: AtomicBool::new(false),
             meters: meter::MeterShared::default(),
@@ -1366,6 +1370,28 @@ impl PlayerHandle {
         use crate::instruction::{DeckOp, Ghost, Switch};
         let focus = self.focus();
         let deck = focus.deck();
+        // **A motion on a playing deck goes to its ghost** (#546, deck-editor E-1): moving what
+        // the room hears is more often a mistake than not. The focus moves to the ghost —
+        // brought in, paused, at the playhead if there is none — and the motion moves that.
+        // **A deck chosen by `tab` or `:focus` keeps its motions**, so moving a playing deck is
+        // still there, and deliberate.
+        if !focus.ghost()
+            && matches!(op, DeckOp::Move(..))
+            && self.deck_playing(deck)
+            && !self.shared.focus_chosen.load(Ordering::Relaxed)
+        {
+            if !self.deck(deck).ghost.load(Ordering::Relaxed) {
+                let at = self.deck(deck).place().unwrap_or_default();
+                if let Err(why) = self.deck_ghost(deck, Ghost::At(at)) {
+                    return (deck, Err(why));
+                }
+            }
+            self.shared.focus.store(
+                Self::focus_index(mixing::Focus::of(deck, true)),
+                Ordering::Relaxed,
+            );
+            return self.focused_do(op);
+        }
         if !focus.ghost() {
             return (deck, self.deck_do(deck, op));
         }
@@ -1568,6 +1594,10 @@ impl PlayerHandle {
     /// ghost is taken away, so a ghost brought back before anyone reads the focus does not take
     /// it back with it; [`Self::focus`] does it too, for a ghost that went some other way.
     fn unfocus_ghost(&self, deck: deck::DeckId) {
+        // A focus that falls back to a deck was not chosen there (#546).
+        if self.focus() == mixing::Focus::of(deck, true) {
+            self.shared.focus_chosen.store(false, Ordering::Relaxed);
+        }
         let _ = self.shared.focus.compare_exchange(
             Self::focus_index(mixing::Focus::of(deck, true)),
             Self::focus_index(mixing::Focus::of(deck, false)),
@@ -1598,6 +1628,7 @@ impl PlayerHandle {
         self.shared
             .focus
             .store(Self::focus_index(focus), Ordering::Relaxed);
+        self.shared.focus_chosen.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -3156,6 +3187,86 @@ pub(crate) mod tests {
         assert_eq!(
             player.focused_do(DeckOp::Jump(4.0)),
             (DeckId::B, Err(DeckRefused::Empty(DeckId::B)))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A motion on a playing deck goes to its ghost, unless the deck was chosen** — #546,
+    /// deck-editor E-1. Deck a playing, its focus not chosen: `move bar +1` brings a ghost in at
+    /// the playhead, paused, moves it a bar (four seconds with no grid), focuses it, and leaves
+    /// the deck playing where it was. Chosen by `:focus a`, the same motion moves the deck. The
+    /// instrument is a paused deck, whose motion is its own whatever the focus.
+    #[test]
+    fn a_motion_on_a_playing_deck_goes_to_its_ghost() {
+        use crate::instruction::{DeckOp, FocusTo, Unit};
+        use deck::{DeckId, DeckNews, Known};
+        use mixing::Focus;
+        let dir = std::env::temp_dir().join(format!("gmuse-to-ghost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 60);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        player
+            .load_deck(DeckId::A, track.clone(), Known::default(), true)
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        let a = || player.mixing().decks[0];
+        let settle = || std::thread::sleep(Duration::from_millis(60));
+        let bar_on = DeckOp::Move(Unit::Bar, 1.0);
+        // Paused: the deck's own.
+        player.focused_do(bar_on).1.unwrap();
+        settle();
+        assert!(
+            a().at.is_some_and(|at| (at - 4.0).abs() < 1e-6),
+            "{:?}",
+            a().at
+        );
+        assert_eq!(a().ghost, None, "a paused deck's motion made a ghost");
+
+        // Playing, not chosen: to a ghost brought in at the playhead.
+        player.focused_do(DeckOp::Play).1.unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let before = a().at.unwrap();
+        player.focused_do(bar_on).1.unwrap();
+        settle();
+        assert_eq!(
+            player.mixing().focus,
+            Focus::AGhost,
+            "the focus did not go to the ghost"
+        );
+        let ghost = a().ghost.expect("no ghost brought in");
+        assert!(
+            ghost > before + 3.9 && ghost < before + 4.2,
+            "the ghost is at {ghost}, not a bar past {before}"
+        );
+        assert!(!a().ghost_playing, "the ghost came in playing");
+        assert!(
+            a().playing && a().at.is_some_and(|at| at < before + 1.0),
+            "the motion moved the playing deck: {:?}",
+            a().at
+        );
+
+        // Chosen: the deck's again, playing or not.
+        player.set_focus(FocusTo::To(Focus::A)).unwrap();
+        let before = a().at.unwrap();
+        player.focused_do(bar_on).1.unwrap();
+        settle();
+        assert_eq!(player.mixing().focus, Focus::A);
+        assert!(
+            a().at.is_some_and(|at| at > before + 3.9),
+            "a chosen deck's motion did not move it: {:?} from {before}",
+            a().at
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

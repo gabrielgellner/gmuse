@@ -41,6 +41,11 @@ are not motions and stay the deck's: pausing or cueing what plays is not the mis
 
 _This is deck mode's rule, not only the editor's_: the strips and the editor are two views of one mode.
 
+**Built** (#546): the engine remembers whether the focus was **chosen** — put on a deck by `tab` or `:focus` — and a
+motion on a playing deck goes to its ghost only when it was not. A deck's focus at the start, and a focus that falls
+back from a ghost that went, are not chosen; a deck tabbed back to is, and keeps its motions while it plays. That is
+what "`tab` back to the deck" needed to mean: without it, the next motion would go straight back to the ghost.
+
 ## 3. How it follows a playing deck — decided
 
 **E-2. Page by page.** The view holds still and the playhead's line walks across it; at the right edge the view turns a
