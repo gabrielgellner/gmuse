@@ -56,6 +56,20 @@ to be affordable: an issue of its own, to try once #525 has measured them.
 the editor on the focused deck; `escape`, leaving deck mode, brings the strips back. Entering deck mode from another
 view goes to view 4. `tab` changes which deck or ghost the editor shows, as it changes the focus.
 
+### What step 1 built (#544)
+
+- **`src/ui/editor.rs`**, drawn by view 4 in the strips' place while `ui.context()` is deck mode; `:mode transport`
+  while mixing goes to view 4, and `escape` brings the strips back.
+- **A page is a phrase** of the target's grid from a phrase's first downbeat (sixteen seconds with no grid), and turns
+  as the target — the ghost when focused, the deck otherwise — crosses its end.
+- **The page is one picture** at the cell's pixels: bars down its height and beats as ticks top and bottom, behind the
+  waveform from the detail overview; phrase lines, the cue and the hot cues over it. It is sent when what it shows
+  changes — a page turn, a mark set — and cached in the view, so the playhead's and the ghost's cells, cut from it as
+  they move, never paint the page again.
+- **A ruler** of bar numbers (times with no grid), and **three rows**: the deck's time, bar.beat, tempo and phrase; the
+  ghost, the cue and the hot cues; the page and the keys. The cue point is on the wire for it (`mixing.decks[].cue`).
+- **In text** where there are no images: eighth blocks for the window, `┃` the playhead and `│` the ghost.
+
 ## 5. Zoom
 
 `zi` and `zo` zoom in and out by two about the target, `zO` shows the whole track, and `zv` a phrase across the view —
