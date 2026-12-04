@@ -506,7 +506,22 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
             drawn.push((k, key, picture, id));
         }
         // The moving lines: the ghost under, the playhead over, sharing a cell when they meet.
-        let screen_px = |t: f64| screen.pixel(t, across);
+        // **Scrolling, the target holds still in the middle** (#567): the screen moves a whole
+        // column at a time, so the target is up to half a column either side of the middle;
+        // drawn at its own pixel it crept across the middle cell and snapped back at every step,
+        // which reads as a pulse. Every line moves by the target's offset, so the target is the
+        // middle and anything else is where it is against it.
+        let drift = if scrolling {
+            screen
+                .pixel(target, across)
+                .map_or(0, |x| x as i64 - (across / 2) as i64)
+        } else {
+            0
+        };
+        let screen_px = |t: f64| {
+            let x = screen.pixel(t, across)? as i64 - drift;
+            (x >= 0 && (x as usize) < across).then_some(x as usize)
+        };
         let line_of = |role: theme::Role, x: usize| {
             (
                 x / ui.cell.across,

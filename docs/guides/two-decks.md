@@ -217,7 +217,8 @@ another beat, `╋` between them — so a deck cued on the 1 says so, and while 
 **In a terminal that draws images it is drawn in pixels** (#525, #526): each deck's waveform at the cell's own pixels,
 deck a's standing on its tick row and deck b's hanging from its own, the two tick rows meeting in the middle — a beat a
 short tick, a bar a long one, the phrase's first bar in the playing colour and a line through the waveform. The centre
-line is the playhead's, white, at its exact pixel. **Both decks scroll on one clock**, so the picture and the ticks are
+line is the playhead's, white, and holds still: the picture steps a column at a time under it, so it may be up to half a
+column off the line — the same half for both decks. **Both decks scroll on one clock**, so the picture and the ticks are
 the same picture and a beat heard together on both decks sits in the same pixel: a slip is a step between the two tick
 rows, as fine as a few milliseconds. Text stays where there are no images.
 
