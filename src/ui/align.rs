@@ -14,7 +14,8 @@
 //! **In pixels where the terminal draws images** (#525, #526): each deck's waveform and its
 //! ticks are painted into **tiles** fixed in the track, sent once each as the playhead nears
 //! them, and scrolled by changing which tile column each screen cell names — text, no pixels.
-//! The centre line is a one-cell image cut from the tile under it, at its exact pixel.
+//! The centre line is a one-cell image cut from the tile under it, held in the middle of its
+//! cell while the picture steps under it (#567).
 //!
 //! **Both decks scroll on one clock**, the view's: a deck's columns are anchored so that its
 //! column number is the clock's, and so two decks playing step a column at the same moment and
@@ -484,12 +485,16 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
             ui.pictures.borrow_mut().want(id, key, || picture.clone());
             drawn.push((j, key, picture, id));
         }
-        // **The centre line at its pixel**, in a cell cut from the tile under it.
+        // **The centre line in the middle of its cell**, cut from the tile under it. Not at the
+        // playhead's own pixel (#567): the tiles step a whole column, so a line at its pixel
+        // crept across the cell and snapped back at every step — a pulse. Held in the middle,
+        // the waveform is up to half a column off it, the same half for both decks, so a beat
+        // heard together still sits in one column.
         let centre_id = TILE_ID + 4 * i as u32 + 3;
         let j = tile_of(here_column);
         let in_tile = (here_column - j * tile_columns as i64) as usize;
         if let Some((_, key, picture, _)) = drawn.iter().find(|(t, ..)| *t == j) {
-            let pixel = ((here - here.floor()) * ui.cell.across as f64) as usize;
+            let pixel = ui.cell.across / 2;
             let line = super::waveform::Line { pixel, ..head };
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();

@@ -16843,6 +16843,82 @@ mod tests {
     /// 30 frames a second, **the bytes sent scrolling are within a page or two of paging's** —
     /// the same pages, sent once each, one ahead. The instrument is paging's own count, which
     /// must be more than nothing for the comparison to say anything.
+    /// **A playhead under a fixed centre holds still** (#567). The editor scrolling and the
+    /// in-time panel both move their picture a whole column at a time, and a line drawn at the
+    /// playhead's own pixel crept across the middle cell and snapped back at every step — a
+    /// pulse. Held in the middle, the line's cell is the same picture for every move inside
+    /// one column, so it is not sent again: four moves of a pixel and a half send it at most
+    /// once (one may cross a column). The instrument is a move of many columns, which does send
+    /// it, because the waveform under the line has changed.
+    #[test]
+    fn a_playhead_under_a_fixed_centre_holds_still() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        mixing.decks[0].grid = Some(crate::audio::deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        mixing.decks[0].at = Some(12.0);
+        // **Paused**, so a playhead moved with no time passing is a move and not a seek the
+        // in-time panel anchors again for (#525).
+        mixing.decks[0].playing = false;
+        *noted.3.lock().unwrap() = Some(mixing);
+        noted.5.lock().unwrap()[0] = Some((0..2000).map(|i| (i * 7 % 255) as u8).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        ui.graphics = true;
+        follow_the_meters(&mut ui, &ctx);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        press(&mut ui, &ctx, "z z");
+        let at = |t: f64| noted.3.lock().unwrap().as_mut().unwrap().decks[0].at = Some(t);
+        let sent = |ui: &Ui| {
+            let _ = render(ui, &ctx, 130, 34);
+            let mut out = Vec::new();
+            ui.pictures.borrow_mut().send(&mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        // (the line's image, a step a pixel and a half of its view)
+        let lines = [
+            (
+                format!("i={},", editor::PAGE_ID + 1),
+                0.025,
+                "the editor's playhead",
+            ),
+            (
+                format!("i={},", super::align::TILE_ID + 3),
+                0.01,
+                "the in-time centre line",
+            ),
+        ];
+        for (id, step, what) in lines {
+            at(12.0);
+            let _ = sent(&ui);
+            let resent = (1..=4)
+                .filter(|k| {
+                    at(12.0 + *k as f64 * step);
+                    sent(&ui).contains(&id)
+                })
+                .count();
+            assert!(
+                resent <= 1,
+                "{what} was sent again {resent} times inside a column"
+            );
+            at(15.0);
+            assert!(
+                sent(&ui).contains(&id),
+                "{what} was not sent for a move of many columns"
+            );
+        }
+    }
+
     #[test]
     fn scrolling_under_a_centre_costs_what_paging_does() {
         let store = fixture();
