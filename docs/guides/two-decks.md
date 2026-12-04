@@ -161,6 +161,11 @@ first bar — counting from the grid's first downbeat — which is how a deck is
 bar on is exactly a bar on from wherever the playhead is, so a deck in sync stays in it. On a track with no grid a beat
 is a second and a bar four.
 
+**A motion on a playing deck goes to its ghost.** Moving what the room hears is more often a slip than not, so `j` on a
+playing deck brings in its ghost — paused, at the playhead — moves that a bar, and puts the focus on it: you are working
+ahead in your headphones while the room carries on. To move a playing deck itself, choose it: `tab` round to it, or
+`:focus a`, and its motions are its own until the focus moves. `x` and `c` are always the deck's.
+
 A phrase is eight bars. When a track is heard phrasing in sixteens, `:phrase 16` says so for the focused deck, the beat
 line shows `phrase 16`, and `{` and `}` move by it until another track is loaded. `:phrase` alone puts eight back.
 
