@@ -28,6 +28,10 @@ use super::{Context, Ui, pane_block, theme};
 pub const PAGE_ID: u32 = 0x00_43_00;
 /// The rows under the waveform that say where you are.
 const ROWS_BELOW: u16 = 3;
+/// **The whole track's rows**, under the page (#547).
+const MAP_ROWS: u16 = 1;
+/// The whole track's picture; its playhead cell is the next id.
+pub const MAP_ID: u32 = PAGE_ID + 8;
 /// A page with no grid, in seconds.
 const SECONDS_A_PAGE: f64 = 16.0;
 
@@ -319,9 +323,10 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
     if inner.height < ROWS_BELOW + 3 || inner.width < 12 {
         return;
     }
-    let [ruler_place, wave_place, rows_place] = Layout::vertical([
+    let [ruler_place, wave_place, map_place, rows_place] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(2),
+        Constraint::Length(MAP_ROWS),
         Constraint::Length(ROWS_BELOW),
     ])
     .areas(inner);
@@ -476,6 +481,34 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
     }
     frame.render_widget(Paragraph::new(ruler(&page, columns, theme)), ruler_place);
     frame.render_widget(Paragraph::new(lines), wave_place);
+    // **The whole track under it, the page lit on it** (#547): where you are, at a glance.
+    if let Some(whole) = ctx.player.and_then(|p| p.deck_overview(deck)) {
+        let map = Map {
+            from: window.start / length,
+            to: (window.start + window.length) / length,
+            columns,
+            cell: ui.cell,
+            dim: super::theme::rgb_of(Some(super::theme::mix(
+                super::theme::BASE,
+                rgb(theme::Role::Waveform),
+                0.35,
+            ))),
+            lit: rgb(theme::Role::Waveform),
+        };
+        let head = (at / length).clamp(0.0, 1.0);
+        frame.render_widget(
+            Paragraph::new(map_lines(
+                ui,
+                &map,
+                &whole,
+                head,
+                rgb(theme::Role::Playhead),
+                edge(theme::Role::Playhead),
+                theme,
+            )),
+            map_place,
+        );
+    }
     frame.render_widget(
         Paragraph::new(readouts(
             &d,
@@ -487,6 +520,126 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         )),
         rows_place,
     );
+}
+
+/// **The whole track, small, with the page lit on it** — #547: the overview in a dim colour,
+/// the stretch the editor shows (`from` to `to`, fractions of the track) in the waveform's own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Map {
+    pub from: f64,
+    pub to: f64,
+    pub columns: usize,
+    pub cell: Cell,
+    pub dim: [u8; 3],
+    pub lit: [u8; 3],
+}
+
+impl Map {
+    pub fn key(&self, overview: &[u8]) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (overview, self.from.to_bits(), self.to.to_bits()).hash(&mut hasher);
+        (self.columns, self.cell, self.dim, self.lit).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// **In pixels**: the overview mirrored about its middle, lit across the page.
+    pub fn picture(&self, overview: &[u8]) -> Picture {
+        let rows = usize::from(MAP_ROWS);
+        let mut picture = waveform::picture(overview, self.columns, rows, self.cell, self.dim);
+        let width = picture.width;
+        let lit = (self.from * width as f64).floor().max(0.0) as usize
+            ..((self.to * width as f64).ceil().max(0.0) as usize).min(width);
+        for y in 0..picture.height {
+            for x in lit.clone() {
+                let at = (y * width + x) * 4;
+                if picture.rgba[at + 3] > 0 {
+                    picture.rgba[at..at + 3].copy_from_slice(&self.lit);
+                }
+            }
+        }
+        picture
+    }
+}
+
+/// **The map's rows**: its picture with the playhead's cell cut from it, or in text the page's
+/// columns lit and the playhead `┃`.
+fn map_lines(
+    ui: &Ui,
+    map: &Map,
+    overview: &[u8],
+    head: f64,
+    line: [u8; 3],
+    edge: [u8; 3],
+    theme: &theme::Theme,
+) -> Vec<Line<'static>> {
+    let rows = usize::from(MAP_ROWS);
+    if ui.graphics {
+        use super::graphics::{id_color, placeholder_cells};
+        let key = map.key(overview);
+        let picture = {
+            let mut cached = ui.editor_map.borrow_mut();
+            if cached.as_ref().is_none_or(|(k, _)| *k != key) {
+                *cached = Some((key, map.picture(overview)));
+            }
+            cached
+                .as_ref()
+                .map(|(_, p)| p.clone())
+                .unwrap_or_else(|| map.picture(overview))
+        };
+        let width = picture.width;
+        let x = ((head * width as f64) as usize).min(width.saturating_sub(1));
+        let (column, pixel) = (x / map.cell.across, x % map.cell.across);
+        let marks = [waveform::Line { pixel, line, edge }];
+        let mut pictures = ui.pictures.borrow_mut();
+        pictures.want(MAP_ID, key, || picture.clone());
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (key, column, pixel).hash(&mut hasher);
+        pictures.want(MAP_ID + 1, hasher.finish(), || {
+            cell_of(&picture, map.cell, column, &marks)
+        });
+        (0..rows)
+            .map(|row| {
+                Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        placeholder_cells(row, 0..column),
+                        Style::new().fg(id_color(MAP_ID)),
+                    ),
+                    Span::styled(
+                        placeholder_cells(row, 0..1),
+                        Style::new().fg(id_color(MAP_ID + 1)),
+                    ),
+                    Span::styled(
+                        placeholder_cells(row, column + 1..map.columns),
+                        Style::new().fg(id_color(MAP_ID)),
+                    ),
+                ])
+            })
+            .collect()
+    } else {
+        let dim = theme.get(theme::Role::StatusDim);
+        let lit = theme.get(theme::Role::Waveform);
+        let playhead = theme.get(theme::Role::Playhead);
+        let text = waveform::text(overview, map.columns, rows);
+        let head = ((head * map.columns as f64) as usize).min(map.columns.saturating_sub(1));
+        text.into_iter()
+            .map(|row| {
+                let mut spans = vec![Span::raw(" ")];
+                for (c, glyph) in row.chars().enumerate() {
+                    let at = (c as f64 + 0.5) / map.columns as f64;
+                    let (glyph, style) = if c == head {
+                        ('┃', playhead)
+                    } else if at >= map.from && at < map.to {
+                        (glyph, lit)
+                    } else {
+                        (glyph, dim)
+                    };
+                    spans.push(Span::styled(glyph.to_string(), style));
+                }
+                Line::from(spans)
+            })
+            .collect()
+    }
 }
 
 /// `deck a ◆`, `deck a ◆ ghost` — the target, as the strips' titles say it (#516).
@@ -838,6 +991,33 @@ mod tests {
             Zoom::By(0),
             "in from the whole is a phrase"
         );
+    }
+
+    /// **The map lights the page's stretch of the whole track** — #547. A loud track across four
+    /// 8-pixel cells, the page a quarter to a half of it: pixels 8 to 15 in the lit colour, the
+    /// rest dim, and a silent track nothing at all.
+    #[test]
+    fn the_map_lights_the_pages_stretch() {
+        let map = Map {
+            from: 0.25,
+            to: 0.5,
+            columns: 4,
+            cell: Cell::default(),
+            dim: [1, 1, 1],
+            lit: [9, 9, 9],
+        };
+        let p = map.picture(&[255; 512]);
+        let at = |x: usize| p.rgba[(8 * p.width + x) * 4..][..3].to_vec();
+        assert_eq!(p.width, 32);
+        assert_eq!(at(7), [1, 1, 1], "before the page, dim");
+        assert_eq!(
+            (at(8), at(15)),
+            (vec![9, 9, 9], vec![9, 9, 9]),
+            "the page, lit"
+        );
+        assert_eq!(at(16), [1, 1, 1], "after the page, dim");
+        let p = map.picture(&[0; 512]);
+        assert!(p.rgba.chunks(4).all(|px| px[3] == 0), "silence lit");
     }
 
     /// **Where a time falls across a page**, and nothing off it.
