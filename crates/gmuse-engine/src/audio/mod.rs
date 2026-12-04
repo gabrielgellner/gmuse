@@ -1879,8 +1879,10 @@ impl PlayerHandle {
         }
     }
 
+    /// **The length of what is on a deck**, by the id it holds (#539) — so it is the same track's
+    /// as [`Self::deck_detail`] and [`Self::deck_grid`] say, whenever it is asked.
     pub fn deck_duration(&self, deck: deck::DeckId) -> Option<Duration> {
-        self.deck(deck).duration()
+        self.landed(deck).map(|landed| landed.duration)
     }
 
     /// **Record the program bus**, into a new file in the recordings directory named for

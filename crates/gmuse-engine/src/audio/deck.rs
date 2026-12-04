@@ -420,13 +420,17 @@ pub struct Known {
 /// A recording's id, as the library names it.
 pub type Recording = gmuse_ids::id::Id<gmuse_ids::entity::Recording>;
 
-/// **What is known about the track a deck holds** — its grid (#442) and which recording it
-/// is (#464), set together when it lands, so a deck never has one track's grid and
-/// another's name.
+/// **What is known about the track a deck holds** — its grid (#442), which recording it is
+/// (#464) and how long it is (#539), set together when it lands, so a deck never has one
+/// track's grid and another's name, or one track's length and another's waveform.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Landed {
     pub grid: Option<Grid>,
     pub recording: Option<Recording>,
+    /// **Its length, kept by the buffer's id** (#539). It was read from the atomics the render
+    /// step writes as a load lands — the frames, then the id — so a reader between the two had
+    /// the new track's length and, asking by the old id, the old track's detail.
+    pub duration: Duration,
 }
 
 /// **Each deck's [`Landed`], for asking** — kept by id as the overviews are (#495).
@@ -533,7 +537,13 @@ pub(super) fn run(
                         handover,
                     });
                     next_id += 1;
-                    let landed = Landed { grid, recording };
+                    let landed = Landed {
+                        grid,
+                        recording,
+                        duration: Duration::from_secs_f64(
+                            buffer.frames() as f64 / f64::from(buffer.rate.max(1)),
+                        ),
+                    };
                     waiting.push_back((Load { deck, buffer }, path, glance, landed));
                 }
                 Err(e) => say(
