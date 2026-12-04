@@ -7011,3 +7011,16 @@ Read these for the audio plumbing. None of them implement cmus's library model �
   neither enters the kernel. Recorded because "reads a clock" sounds like what the rule forbids, and a platform where
   the clock is a real syscall would make it one. The figure travels on the `engine` topic twice a second, and the
   media-keys client, which re-asked what is playing on every event, passes it over.
+
+- **2026-12-04** **`miniz_oxide`, to compress the pictures sent to the terminal (#554).** The deck editor's playhead is
+  a one-cell picture the height of its waveform, re-sent nearly every frame as the line moves (#511's way of moving a
+  line without re-sending a page). Measured at a real cell (17×33 px) over 64 s of playback at 30 frames a second, the
+  editor sent **116.6 MB, 1.8 MB/s** through the pty. Pictures now go zlib-compressed at the fastest level, `o=z`, which
+  kitty and Ghostty inflate: **4.6 MB, 72 KB/s**, 25 times less — a waveform's cell is long runs of one colour or none.
+  The time spent sending did not grow (49.8 ms before, 48.7 ms after, over the 64 s): compressing costs about what
+  base64-encoding the raw pixels did, and base64 now encodes a twenty-fifth as much.
+  - **Why this crate.** It is already compiled into gmuse — `lofty` reads tags through `flate2`, which deflates with
+    `miniz_oxide` 0.8.9 — so naming it costs no new code, and it is pure Rust, keeping the C and C++ to libopus and
+    Signalsmith Stretch. Level 1 because the fastest level already takes a cell down fifty-fold or more.
+  - **Not the other options #554 listed**: capping the line's rate makes it step; RGB instead of RGBA saves a quarter; a
+    shorter line saves rows. Compression saves more than all three and costs nothing to see.

@@ -16739,10 +16739,17 @@ mod tests {
             *ui.pictures.borrow_mut() = Default::default();
             ui.editor_page.borrow_mut().clear();
             let mut bytes = 0;
+            let mut spent = Duration::ZERO;
             for frame in 0..(64 * 30) {
                 at(frame as f64 / 30.0);
-                bytes += sent(ui).len();
+                let _ = render(ui, &ctx, 130, 34);
+                let mut out = Vec::new();
+                let began = Instant::now();
+                ui.pictures.borrow_mut().send(&mut out).unwrap();
+                spent += began.elapsed();
+                bytes += out.len();
             }
+            eprintln!("{follow:?}: {bytes} bytes, {spent:?} sending");
             bytes
         };
         let paging = played(&mut ui, crate::cmd::Follow::Page);
