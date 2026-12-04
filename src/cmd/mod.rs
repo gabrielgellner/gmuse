@@ -494,6 +494,15 @@ impl SettingKey {
     ];
 }
 
+/// Where `:zoom` takes the deck editor — #545.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomTo {
+    In,
+    Out,
+    Whole,
+    Phrase,
+}
+
 /// What `:rate` was asked to do.
 ///
 /// Three states rather than an `Option<u8>`, because "report" and "clear" are
@@ -990,6 +999,9 @@ pub enum Command {
     /// **`focus`, `focus a`, `focus b ghost`** — #516: which target the deck keys move.
     /// `focus` alone, or `focus next`, is the next one.
     Focus(gmuse_engine::instruction::FocusTo),
+    /// **`zoom in`, `zoom out`, `zoom whole`, `zoom phrase`** — #545: how far in the deck editor
+    /// is. A view's, so it is never sent to the engine.
+    Zoom(ZoomTo),
     /// **`deck focused toggle`** — #517: a deck verb for whichever deck or ghost has the focus,
     /// resolved by the engine (transport-keymap-spec D-5), never by the view.
     FocusedDeck(DeckVerb),

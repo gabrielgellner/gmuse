@@ -87,7 +87,8 @@ one-shot prefix and not a mode.
 table gave deck mode's `v` the transport row's "on", a beatjump forward — but deck mode has `j` for a bar on, so that
 meaning was spelled twice, and `v` is what a vim hand reaches for to select. So `v` anchors a selection at the playhead,
 motions extend it, snapped to the grid, and `escape` drops it (#537). Acting on a selection waits for loops: a loop over
-the region first, a ghost looping it second. `z` keeps its "a bar back" — the pinky's backward, in both modes.
+the region first, a ghost looping it second. `z` kept "a bar back" until the deck editor (#545) made it vim's view
+prefix in deck mode — `zi`, `zo`, `zO`, `zv` — where `k` is a bar back already.
 
 **N-7. Focus is drawn** (D-16): `◆` on the focused strip's title — `deck a ◆`, `deck a ◆ ghost` — and the DJ badge
 naming the target, `DJ a`, so a key never moves a deck you did not mean. _Built in #516, revised from_ "the focused

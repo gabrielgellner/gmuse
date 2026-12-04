@@ -38,26 +38,94 @@ pub struct Window {
     pub length: f64,
 }
 
-impl Window {
-    /// **The page `at` is on** (E-2): a phrase of `grid`, starting on a phrase's first downbeat
-    /// counted from the grid's first bar, or sixteen seconds with no grid. So a target walking
-    /// across a page turns it at the next phrase, and a page always starts on a 1.
-    pub fn of(grid: Option<&Grid>, phrase: u8, at: f64) -> Window {
-        match grid {
-            Some(grid) => {
-                let beats = 4.0 * f64::from(phrase.max(1));
-                let phase = f64::from(grid.bar_phase);
-                let page = ((grid.beats_at(at) - phase) / beats).floor();
-                Window {
-                    start: grid.beat_seconds(page * beats + phase),
-                    length: beats * grid.period(),
+/// **How far in the editor is** — #545: a page halved or doubled from a phrase, or the whole
+/// track. `By(0)` is a phrase; `By(1)` half of one, `By(-1)` two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Zoom {
+    #[default]
+    Phrase,
+    By(i32),
+    Whole,
+}
+
+impl Zoom {
+    /// How many times a phrase is halved: zoomed out is negative.
+    fn halvings(self) -> i32 {
+        match self {
+            Zoom::Phrase | Zoom::Whole => 0,
+            Zoom::By(k) => k,
+        }
+    }
+
+    /// **`zi`**, by two, as far as a page a second long.
+    pub fn zoomed_in(self, phrase_seconds: f64) -> Zoom {
+        let k = match self {
+            Zoom::Whole => (phrase_seconds / 1.0).log2().floor().min(0.0) as i32,
+            other => other.halvings() + 1,
+        };
+        if phrase_seconds / 2f64.powi(k) < 1.0 {
+            self
+        } else {
+            Zoom::By(k)
+        }
+    }
+
+    /// **`zo`**, by two, to the whole track once a page would be longer than it.
+    pub fn zoomed_out(self, phrase_seconds: f64, length: f64) -> Zoom {
+        match self {
+            Zoom::Whole => Zoom::Whole,
+            other => {
+                let k = other.halvings() - 1;
+                if phrase_seconds / 2f64.powi(k) >= length {
+                    Zoom::Whole
+                } else {
+                    Zoom::By(k)
                 }
             }
-            None => Window {
-                start: (at / SECONDS_A_PAGE).floor() * SECONDS_A_PAGE,
-                length: SECONDS_A_PAGE,
-            },
         }
+    }
+
+    /// What the readouts call it.
+    pub fn label(self, page: f64) -> String {
+        match self {
+            Zoom::Whole => "the whole track".into(),
+            Zoom::Phrase | Zoom::By(0) => format!("a phrase, {page:.1} s"),
+            Zoom::By(_) => format!("{page:.1} s"),
+        }
+    }
+}
+
+impl Window {
+    /// **The page `at` is on** (E-2): a phrase of `grid` halved or doubled by `zoom` (#545),
+    /// starting on a phrase's first downbeat counted from the grid's first bar — or sixteen
+    /// seconds from the top with no grid. So a target walking across a page turns it at the next
+    /// boundary, and a phrase's page starts on a 1. `Whole` is the track, top to end.
+    pub fn of(grid: Option<&Grid>, phrase: u8, at: f64, zoom: Zoom, length: f64) -> Window {
+        if zoom == Zoom::Whole {
+            return Window {
+                start: 0.0,
+                length: length.max(1.0),
+            };
+        }
+        let scale = 2f64.powi(-zoom.halvings());
+        let (origin, page) = match grid {
+            Some(grid) => (
+                grid.beat_seconds(f64::from(grid.bar_phase)),
+                4.0 * f64::from(phrase.max(1)) * grid.period() * scale,
+            ),
+            None => (0.0, SECONDS_A_PAGE * scale),
+        };
+        Window {
+            start: origin + ((at - origin) / page).floor() * page,
+            length: page,
+        }
+    }
+
+    /// **A phrase's length in seconds**, or the page with no grid: what zoom halves.
+    pub fn phrase_seconds(grid: Option<&Grid>, phrase: u8) -> f64 {
+        grid.map_or(SECONDS_A_PAGE, |grid| {
+            4.0 * f64::from(phrase.max(1)) * grid.period()
+        })
     }
 
     /// **Where `at` falls across `width` pixels**, or `None` off the page.
@@ -65,6 +133,17 @@ impl Window {
         let x = (at - self.start) / self.length * width as f64;
         (x >= 0.0 && x < width as f64).then_some(x as usize)
     }
+}
+
+/// **What a window of peaks was asked with** (#545): the editor asks again only when one of
+/// these changes — a page turn, a zoom, a resize, another track.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Asked {
+    deck: usize,
+    from: f64,
+    to: f64,
+    across: usize,
+    length: f64,
 }
 
 /// **The colours a page is drawn in**, from the theme: the waveform, the grid's three
@@ -95,9 +174,9 @@ pub struct Page {
 
 impl Page {
     /// What the page shows, as one number, so the same page is not sent twice.
-    pub fn key(&self, detail: &[u8]) -> u64 {
+    pub fn key(&self, peaks: &[u8]) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        detail.hash(&mut hasher);
+        peaks.hash(&mut hasher);
         self.window.start.to_bits().hash(&mut hasher);
         self.window.length.to_bits().hash(&mut hasher);
         self.grid.hash(&mut hasher);
@@ -111,9 +190,11 @@ impl Page {
     }
 
     /// **The page in pixels**: the grid behind — bars down the whole height, beats as ticks at
-    /// the top and bottom — the waveform over it from the detail overview (#468), mirrored about
-    /// its middle, and over that the phrase lines, the cue point and the hot cues.
-    pub fn picture(&self, detail: &[u8]) -> Picture {
+    /// the top and bottom — the waveform over it from `peaks`, one a pixel across (#545),
+    /// mirrored about its middle, and over that the phrase lines, the cue point and the hot cues.
+    /// **A line closer than four pixels to the next of its kind is left out**, beats first: the
+    /// whole track's bars would be a grey wash.
+    pub fn picture(&self, peaks: &[u8]) -> Picture {
         let (width, height) = (self.columns * self.cell.across, self.rows * self.cell.down);
         let mut rgba = vec![0u8; width * height * 4];
         let mut column = |x: usize, rgb: [u8; 3], rows: &mut dyn Iterator<Item = usize>| {
@@ -128,6 +209,8 @@ impl Page {
         let mut phrases = Vec::new();
         if let Some(grid) = self.grid {
             let phase = f64::from(grid.bar_phase);
+            let per_beat = grid.period() / self.window.length * width as f64;
+            let (beats, bars) = (per_beat >= 4.0, per_beat * 4.0 >= 4.0);
             let first = grid.beats_at(self.window.start).ceil() as i64;
             let last = grid
                 .beats_at(self.window.start + self.window.length)
@@ -142,8 +225,10 @@ impl Page {
                 if in_phrase {
                     phrases.push(x);
                 } else if in_bar {
-                    column(x, self.ink.bar, &mut (0..height));
-                } else {
+                    if bars {
+                        column(x, self.ink.bar, &mut (0..height));
+                    }
+                } else if beats {
                     column(
                         x,
                         self.ink.beat,
@@ -155,13 +240,7 @@ impl Page {
         // The waveform, over the grid.
         let middle = height as f32 / 2.0;
         for x in 0..width {
-            let at = self.window.start + (x as f64 + 0.5) / width as f64 * self.window.length;
-            let bin = (at * DETAIL_PER_SECOND as f64).floor();
-            let peak = if bin >= 0.0 && (bin as usize) < detail.len() {
-                f32::from(detail[bin as usize]) / 255.0
-            } else {
-                0.0
-            };
+            let peak = f32::from(peaks.get(x).copied().unwrap_or(0)) / 255.0;
             if peak <= 0.0 {
                 continue;
             }
@@ -255,7 +334,45 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
     } else {
         at
     };
-    let window = Window::of(d.grid.as_ref(), d.phrase, target);
+    let window = Window::of(
+        d.grid.as_ref(),
+        d.phrase,
+        target,
+        ui.editor_zoom.get(),
+        length,
+    );
+    // **The peaks across the page, a pixel each** (#545): the engine's, from its fine
+    // overview, or the detail's where nothing answers — one rule either way.
+    let across = if ui.graphics {
+        columns * ui.cell.across
+    } else {
+        columns
+    };
+    let (from, to) = (window.start, window.start + window.length);
+    let asked = Asked {
+        deck: deck.index(),
+        from,
+        to,
+        across,
+        length,
+    };
+    let held = ui
+        .editor_peaks
+        .borrow()
+        .as_ref()
+        .filter(|(a, _)| *a == asked)
+        .map(|(_, peaks)| peaks.clone());
+    let peaks = held.unwrap_or_else(|| {
+        let peaks = ctx
+            .player
+            .and_then(|p| p.deck_peaks(deck, from, to, across))
+            .filter(|peaks| peaks.len() == across)
+            .unwrap_or_else(|| {
+                crate::audio::window_peaks(&detail, DETAIL_PER_SECOND, from, to, across)
+            });
+        *ui.editor_peaks.borrow_mut() = Some((asked, peaks.clone()));
+        peaks
+    });
 
     let rgb = |role: theme::Role| super::theme::rgb_of(theme.get(role).fg);
     let edge = |role: theme::Role| {
@@ -290,21 +407,21 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
     };
 
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows);
-    let width = columns * ui.cell.across;
+    let width = across;
     let head = window.pixel(at, width);
     let ghost = d.ghost.and_then(|g| window.pixel(g, width));
     if ui.graphics {
         use super::graphics::{id_color, placeholder_cells};
-        let key = page.key(&detail);
+        let key = page.key(&peaks);
         let picture = {
             let mut cached = ui.editor_page.borrow_mut();
             if cached.as_ref().is_none_or(|(k, _)| *k != key) {
-                *cached = Some((key, page.picture(&detail)));
+                *cached = Some((key, page.picture(&peaks)));
             }
             cached
                 .as_ref()
                 .map(|(_, p)| p.clone())
-                .unwrap_or_else(|| page.picture(&detail))
+                .unwrap_or_else(|| page.picture(&peaks))
         };
         let mut pictures = ui.pictures.borrow_mut();
         pictures.want(PAGE_ID, key, || picture.clone());
@@ -355,14 +472,19 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
             lines.push(Line::from(spans));
         }
     } else {
-        lines = text_page(
-            &detail, window, columns, rows, &page, theme, head, ghost, width,
-        );
+        lines = text_page(&peaks, rows, theme, head, ghost);
     }
     frame.render_widget(Paragraph::new(ruler(&page, columns, theme)), ruler_place);
     frame.render_widget(Paragraph::new(lines), wave_place);
     frame.render_widget(
-        Paragraph::new(readouts(&d, focus, window, length, theme)),
+        Paragraph::new(readouts(
+            &d,
+            focus,
+            window,
+            ui.editor_zoom.get(),
+            length,
+            theme,
+        )),
         rows_place,
     );
 }
@@ -417,38 +539,19 @@ fn ruler(page: &Page, columns: usize, theme: &theme::Theme) -> Line<'static> {
     ))
 }
 
-/// **In text**, for a terminal without images: a bar a column from the detail, the playhead
-/// `┃` and the ghost `│` on their columns.
-#[allow(clippy::too_many_arguments)]
+/// **In text**, for a terminal without images: a bar a column from the peaks, one a column, the
+/// playhead `┃` and the ghost `│` on their columns.
 fn text_page(
-    detail: &[u8],
-    window: Window,
-    columns: usize,
+    peaks: &[u8],
     rows: usize,
-    _page: &Page,
     theme: &theme::Theme,
     head: Option<usize>,
     ghost: Option<usize>,
-    width: usize,
 ) -> Vec<Line<'static>> {
     const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    let column_of = |x: Option<usize>| x.map(|x| x * columns / width.max(1));
-    let (head, ghost) = (column_of(head), column_of(ghost));
-    let heights: Vec<usize> = (0..columns)
-        .map(|c| {
-            let from = window.start + c as f64 / columns as f64 * window.length;
-            let to = window.start + (c + 1) as f64 / columns as f64 * window.length;
-            let (a, b) = (
-                (from * DETAIL_PER_SECOND as f64).max(0.0) as usize,
-                (to * DETAIL_PER_SECOND as f64).max(0.0) as usize,
-            );
-            let peak = detail
-                .get(a.min(detail.len())..b.max(a + 1).min(detail.len()))
-                .and_then(|s| s.iter().max())
-                .copied()
-                .unwrap_or(0);
-            (f32::from(peak) / 255.0 * (rows * 8) as f32).round() as usize
-        })
+    let heights: Vec<usize> = peaks
+        .iter()
+        .map(|p| (f32::from(*p) / 255.0 * (rows * 8) as f32).round() as usize)
         .collect();
     let wave = theme.get(theme::Role::Waveform);
     let playhead = theme.get(theme::Role::Playhead);
@@ -478,6 +581,7 @@ fn readouts(
     d: &Deck,
     focus: Focus,
     window: Window,
+    zoom: Zoom,
     length: f64,
     theme: &theme::Theme,
 ) -> Vec<Line<'static>> {
@@ -540,8 +644,8 @@ fn readouts(
     let page = ((window.start.max(0.0) / window.length).floor() as usize + 1).min(pages);
     let third = Line::from(Span::styled(
         format!(
-            "  page {page} of {pages}, {:.1} s   {}   tab the next · h l a beat · k j a bar · {{ }} a phrase",
-            window.length,
+            "  page {page} of {pages}, {}   {}   zi zo zoom · tab the next · h l a beat · k j a bar · {{ }} a phrase",
+            zoom.label(window.length),
             if focus.ghost() {
                 "on the ghost"
             } else {
@@ -570,30 +674,33 @@ mod tests {
     #[test]
     fn a_page_is_a_phrase_from_its_first_downbeat() {
         assert_eq!(
-            Window::of(Some(&GRID), 8, 10.0),
+            Window::of(Some(&GRID), 8, 10.0, Zoom::Phrase, 300.0),
             Window {
                 start: 0.5,
                 length: 16.0
             }
         );
-        assert_eq!(Window::of(Some(&GRID), 8, 16.4).start, 0.5);
         assert_eq!(
-            Window::of(Some(&GRID), 8, 16.5).start,
+            Window::of(Some(&GRID), 8, 16.4, Zoom::Phrase, 300.0).start,
+            0.5
+        );
+        assert_eq!(
+            Window::of(Some(&GRID), 8, 16.5, Zoom::Phrase, 300.0).start,
             16.5,
             "the page turns"
         );
         assert_eq!(
-            Window::of(Some(&GRID), 16, 20.0).length,
+            Window::of(Some(&GRID), 16, 20.0, Zoom::Phrase, 300.0).length,
             32.0,
             "a phrase of sixteen"
         );
         assert_eq!(
-            Window::of(Some(&GRID), 8, 0.2).start,
+            Window::of(Some(&GRID), 8, 0.2, Zoom::Phrase, 300.0).start,
             -15.5,
             "the lead-in's page"
         );
         assert_eq!(
-            Window::of(None, 8, 37.0),
+            Window::of(None, 8, 37.0, Zoom::Phrase, 300.0),
             Window {
                 start: 32.0,
                 length: 16.0
@@ -602,11 +709,10 @@ mod tests {
     }
 
     /// **The grid is in the page where it falls, and the marks over the waveform.** A page of
-    /// eight 8-pixel cells over 16 s: a pixel is 0.25 s. The bar at 2.5 s is column 8 (bar
-    /// colour, full height); the beat at 1.0 s is column 2 (a tick, top and bottom only); the
-    /// phrase at 0.5 s is column 0; the cue at 3.0 s is column 10 and hot cue a at 5.0 s
-    /// column 18, both over the loud waveform. A silent track, so the grid is all there is
-    /// below the marks.
+    /// sixteen 8-pixel cells over 16 s from 0.5 s: a pixel is an eighth of a second, a beat four
+    /// pixels — just enough to be drawn. The phrase at 0.5 s is column 0; the beat at 1.0 s
+    /// column 4 (a tick, top and bottom only); the bar at 2.5 s column 16 (full height); the
+    /// cue at 3.0 s column 20 and hot cue a at 5.0 s column 36, both over the loud waveform.
     #[test]
     fn the_grid_and_the_marks_are_drawn_where_they_fall() {
         let ink = Ink {
@@ -620,45 +726,118 @@ mod tests {
         let mut marks = crate::audio::Marks::default();
         marks[0] = Some(5.0);
         let page = Page {
-            window: Window::of(Some(&GRID), 8, 1.0),
+            window: Window::of(Some(&GRID), 8, 1.0, Zoom::Phrase, 300.0),
             grid: Some(GRID),
             phrase: 8,
             cue: 3.0,
             marks,
-            columns: 8,
+            columns: 16,
             rows: 2,
             cell: Cell::default(),
             ink,
         };
-        let loud = vec![255u8; 60 * DETAIL_PER_SECOND];
-        let silent = vec![0u8; 60 * DETAIL_PER_SECOND];
+        // A peak a pixel across the page's 128 (#545).
+        let loud = vec![255u8; 128];
+        let silent = vec![0u8; 128];
         let at = |p: &Picture, x: usize, y: usize| p.rgba[(y * p.width + x) * 4..][..3].to_vec();
         let p = page.picture(&silent);
-        assert_eq!((p.width, p.height), (64, 32));
+        assert_eq!((p.width, p.height), (128, 32));
         assert_eq!(at(&p, 0, 16), [4, 4, 4], "the phrase's 1, at its start");
-        assert_eq!(at(&p, 8, 16), [3, 3, 3], "bar 2's 1, down the middle");
-        assert_eq!(at(&p, 2, 0), [2, 2, 2], "a beat, at the top");
-        assert_eq!(at(&p, 2, 16), [0, 0, 0], "a beat is a tick, not a line");
+        assert_eq!(at(&p, 16, 16), [3, 3, 3], "bar 2's 1, down the middle");
+        assert_eq!(at(&p, 4, 0), [2, 2, 2], "a beat, at the top");
+        assert_eq!(at(&p, 4, 16), [0, 0, 0], "a beat is a tick, not a line");
         let p = page.picture(&loud);
-        assert_eq!(at(&p, 8, 16), [1, 1, 1], "the waveform over a bar line");
+        assert_eq!(at(&p, 16, 16), [1, 1, 1], "the waveform over a bar line");
         assert_eq!(at(&p, 0, 16), [4, 4, 4], "the phrase over the waveform");
-        assert_eq!(at(&p, 10, 16), [5, 5, 5], "the cue over the waveform");
-        assert_eq!(at(&p, 18, 16), [6, 6, 6], "hot cue a over the waveform");
+        assert_eq!(at(&p, 20, 16), [5, 5, 5], "the cue over the waveform");
+        assert_eq!(at(&p, 36, 16), [6, 6, 6], "hot cue a over the waveform");
         assert_ne!(
             page.key(&loud),
             Page { cue: 3.5, ..page }.key(&loud),
             "a cue moved is a new page"
         );
+        // **Zoomed out to the whole track a beat is under a pixel**, and only the bars and
+        // phrases that are four pixels apart are drawn: here none of the beats.
+        let whole = Page {
+            window: Window::of(Some(&GRID), 8, 1.0, Zoom::Whole, 300.0),
+            ..page
+        };
+        let p = whole.picture(&silent);
+        let ticks = (0..128).filter(|x| at(&p, *x, 0) == [2, 2, 2]).count();
+        assert_eq!(ticks, 0, "beats drawn at the whole track's zoom");
         // **A cell is the page's own pixels with the line through it.**
+        let p = page.picture(&loud);
         let line = waveform::Line {
             pixel: 4,
             line: [9, 9, 9],
             edge: [7, 7, 7],
         };
-        let c = cell_of(&p, Cell::default(), 1, &[line]);
+        let c = cell_of(&p, Cell::default(), 2, &[line]);
         assert_eq!((c.width, c.height), (8, 32));
         assert_eq!(at(&c, 4, 16), [9, 9, 9]);
-        assert_eq!(at(&c, 0, 16), at(&p, 8, 16), "the rest is the page's");
+        assert_eq!(at(&c, 0, 16), at(&p, 16, 16), "the rest is the page's");
+    }
+
+    /// **Zoom halves and doubles a phrase's page, from the phrase's 1** — #545. A phrase at 120
+    /// is 16 s from 0.5 s: zoomed in once a page is 8 s, so 10 s is on the page from 8.5 s; out
+    /// once, 32 s from 0.5 s; the whole track is the track. With no grid, 16 s halved is 8.
+    #[test]
+    fn zoom_halves_and_doubles_the_page_from_the_phrase() {
+        let at = |zoom| Window::of(Some(&GRID), 8, 10.0, zoom, 300.0);
+        assert_eq!(
+            at(Zoom::By(1)),
+            Window {
+                start: 8.5,
+                length: 8.0
+            }
+        );
+        assert_eq!(
+            at(Zoom::By(-1)),
+            Window {
+                start: 0.5,
+                length: 32.0
+            }
+        );
+        assert_eq!(
+            at(Zoom::Whole),
+            Window {
+                start: 0.0,
+                length: 300.0
+            }
+        );
+        assert_eq!(
+            Window::of(None, 8, 10.0, Zoom::By(1), 300.0),
+            Window {
+                start: 8.0,
+                length: 8.0
+            }
+        );
+        // **In stops at a second, out goes to the whole track**, and each comes back.
+        let mut zoom = Zoom::Phrase;
+        for _ in 0..10 {
+            zoom = zoom.zoomed_in(16.0);
+        }
+        assert_eq!(
+            zoom,
+            Zoom::By(4),
+            "a page of a second is as far in as it goes"
+        );
+        let mut zoom = Zoom::Phrase;
+        for want in [
+            Zoom::By(-1),
+            Zoom::By(-2),
+            Zoom::By(-3),
+            Zoom::By(-4),
+            Zoom::Whole,
+        ] {
+            zoom = zoom.zoomed_out(16.0, 300.0);
+            assert_eq!(zoom, want);
+        }
+        assert_eq!(
+            Zoom::Whole.zoomed_in(16.0),
+            Zoom::By(0),
+            "in from the whole is a phrase"
+        );
     }
 
     /// **Where a time falls across a page**, and nothing off it.

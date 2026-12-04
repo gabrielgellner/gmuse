@@ -369,7 +369,16 @@ impl DeckShared {
 /// it; in between, a deck's length was the new track's and its overview the last one's, or
 /// none, and a view asking then cached that answer for the new track. Now whoever asks reads
 /// the entry for the id the deck holds, which is there before the deck can hold it.
-pub type Overviews = Arc<std::sync::Mutex<[Vec<(u64, (Overview, Overview))>; DECKS]>>;
+pub type Overviews = Arc<std::sync::Mutex<[Vec<(u64, Glance)>; DECKS]>>;
+
+/// **A track's three overviews**: the whole at a glance (#426), the detail (#468) and the fine
+/// one (#545).
+pub type Glance = (Overview, Overview, Overview);
+
+/// **How many peaks a second the fine overview has** — #545: enough for the deck editor's
+/// closest zoom, a couple of seconds across a wide terminal, and a few hundred kilobytes a
+/// track. The editor asks the engine for a window of it at its own width.
+pub const FINE_PER_SECOND: usize = 1000;
 
 /// **The entry for the buffer a deck holds**, of those kept by id — #495.
 pub fn on_deck<T: Clone>(kept: &[(u64, T)], loaded: u64) -> Option<T> {
@@ -393,7 +402,13 @@ pub const DETAIL_PER_SECOND: usize = 50;
 /// the view that scrolls a deck past a playhead to line two up by eye. On the loader thread,
 /// beside [`overview`].
 pub fn detail(samples: &[f32], rate: u32) -> Overview {
-    let per = (rate as usize / DETAIL_PER_SECOND).max(1);
+    peaks_at(samples, rate, DETAIL_PER_SECOND)
+}
+
+/// **A peak each `1 / per_second` of a second**, 255 full scale — the detail's and the fine
+/// overview's one rule (#468, #545).
+pub fn peaks_at(samples: &[f32], rate: u32, per_second: usize) -> Overview {
+    let per = (rate as usize / per_second.max(1)).max(1);
     samples
         .chunks(per * BUS)
         .map(|stretch| {
@@ -506,7 +521,7 @@ pub(super) fn run(
 ) {
     let mut next_id = 1u64;
     // Decoded and waiting for room in the ring, in the order they were asked for.
-    let mut waiting: VecDeque<(Load, PathBuf, (Overview, Overview), Landed)> = VecDeque::new();
+    let mut waiting: VecDeque<(Load, PathBuf, Glance, Landed)> = VecDeque::new();
     // Handed over, and not yet seen on the deck.
     #[allow(
         clippy::type_complexity,
@@ -527,7 +542,11 @@ pub(super) fn run(
                 recording,
             }) => match super::decode::whole(&path) {
                 Ok((samples, rate)) => {
-                    let glance = (overview(&samples), detail(&samples, rate));
+                    let glance = (
+                        overview(&samples),
+                        detail(&samples, rate),
+                        peaks_at(&samples, rate, FINE_PER_SECOND),
+                    );
                     let buffer = Box::new(Buffer {
                         samples,
                         rate,
@@ -566,7 +585,14 @@ pub(super) fn run(
             // holds finds it there from the moment the deck holds it.
             let (at, id) = (load.deck.index(), load.buffer.id);
             if let Ok(mut held) = overviews.lock() {
-                held[at].push((id, (Arc::clone(&glance.0), Arc::clone(&glance.1))));
+                held[at].push((
+                    id,
+                    (
+                        Arc::clone(&glance.0),
+                        Arc::clone(&glance.1),
+                        Arc::clone(&glance.2),
+                    ),
+                ));
             }
             if let Ok(mut held) = grids.lock() {
                 held[at].push((id, landed));

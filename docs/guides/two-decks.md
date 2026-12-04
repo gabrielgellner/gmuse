@@ -128,7 +128,10 @@ The routing and the cue mix are in view 5 with the other settings.
     x                the focused deck: pause or play
     space            the same
     c                its cue
-    z                a bar back
+    zi               the editor zoomed in by two
+    zo               zoomed out by two
+    zO               the whole track
+    zv               a phrase across
     m a              a hot cue called a, at its playhead
     ' a              back to its hot cue a
     tab              the focus to the next deck or ghost
@@ -145,8 +148,8 @@ badge names it: `DECK a`.
 
 **One deck has the focus.** It shows on the badge and as `◆` on its strip's title — `deck a ◆ ghost` when it is a's
 ghost — and `tab` moves it: a, a's ghost, b, b's ghost, skipping a ghost that is not there. **Focused on a ghost, the
-row is the ghost's**: `x` plays the ghost and not the deck, `c` cues it, `z` moves it a bar. A fader or an EQ stays the
-deck's, a ghost having none of its own. A focus on a ghost that goes away moves to its deck.
+row is the ghost's**: `x` plays the ghost and not the deck, `c` cues it, `j` and `k` move it a bar. A fader or an EQ
+stays the deck's, a ghost having none of its own. A focus on a ghost that goes away moves to its deck.
 
 From the line: `:focus b`, `:focus a ghost`, `:focus` for the next; and `:deck focused toggle` — any deck verb — for
 whichever has it. The engine holds the focus, so every view and `gmuse ctl` agree on it.

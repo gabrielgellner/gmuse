@@ -2187,8 +2187,8 @@ impl PlayerHandle {
         deck::on_deck(&self.grids.lock().ok()?[deck.index()], on)
     }
 
-    /// Both overviews of the buffer a deck holds now — #495, by its id.
-    fn glance(&self, deck: deck::DeckId) -> Option<(deck::Overview, deck::Overview)> {
+    /// Every overview of the buffer a deck holds now — #495, by its id.
+    fn glance(&self, deck: deck::DeckId) -> Option<deck::Glance> {
         let on = self.deck(deck).loaded.load(Ordering::Acquire);
         deck::on_deck(&self.overviews.lock().ok()?[deck.index()], on)
     }
@@ -2201,13 +2201,29 @@ impl PlayerHandle {
 
     /// **The overview of what is on a deck** — #426, or `None` with nothing loaded yet.
     pub fn deck_overview(&self, deck: deck::DeckId) -> Option<deck::Overview> {
-        self.glance(deck).map(|(whole, _)| whole)
+        self.glance(deck).map(|(whole, _, _)| whole)
     }
 
     /// **The detail of what is on a deck** — #468: a peak each fiftieth of a second, for the
     /// view that scrolls it past a playhead.
     pub fn deck_detail(&self, deck: deck::DeckId) -> Option<deck::Overview> {
-        self.glance(deck).map(|(_, detail)| detail)
+        self.glance(deck).map(|(_, detail, _)| detail)
+    }
+
+    /// **The peaks of a window of what is on a deck, at a width** — #545, for the deck editor's
+    /// zoom: `width` peaks across `from` to `to` seconds, each the loudest of the fine overview's
+    /// bins under it, or the nearest bin where the window is finer than they are. Silence before
+    /// the top and past the end. Off the render step: the fine overview is the loader's, kept by
+    /// the buffer's id as the others are.
+    pub fn deck_peaks(
+        &self,
+        deck: deck::DeckId,
+        from: f64,
+        to: f64,
+        width: usize,
+    ) -> Option<deck::Overview> {
+        let (_, _, fine) = self.glance(deck)?;
+        Some(window_peaks(&fine, deck::FINE_PER_SECOND, from, to, width))
     }
 
     /// **Every meter since the last read, and a fresh window** — #426. One reader: the
@@ -2435,6 +2451,35 @@ pub fn ghost_home(grid: Option<&deck::Grid>, length: f64) -> f64 {
         None => length - 60.0,
     };
     at.max(0.0)
+}
+
+/// **`width` peaks across `from` to `to` seconds of `peaks`**, `per_second` of them a second —
+/// #545. Each is the loudest bin under its stretch, or the bin it falls in where a stretch is
+/// narrower than a bin; nothing outside the track.
+pub fn window_peaks(
+    peaks: &[u8],
+    per_second: usize,
+    from: f64,
+    to: f64,
+    width: usize,
+) -> deck::Overview {
+    let bin = |t: f64| t * per_second as f64;
+    let span = (to - from).max(0.0) / width.max(1) as f64;
+    (0..width)
+        .map(|x| {
+            let (a, b) = (
+                bin(from + x as f64 * span),
+                bin(from + (x + 1) as f64 * span),
+            );
+            let first = a.floor();
+            let last = (b.ceil() as i64 - 1).max(first as i64);
+            (first as i64..=last)
+                .filter(|i| *i >= 0 && (*i as usize) < peaks.len())
+                .map(|i| peaks[i as usize])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect()
 }
 
 /// **Where `steps` of `unit` beats from beat `here` lands, on the grid** — #518, the jog's rule
@@ -2901,6 +2946,28 @@ pub(crate) mod tests {
             "a load starts at the top"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A window's peaks are the loudest under each pixel, or the nearest bin** — #545. Ten
+    /// bins a second, rising 0, 10, 20 …: two pixels across a second take the louder of each
+    /// half (40 and 90); a window finer than a bin repeats the bin it falls in; before the top
+    /// and past the end is silence.
+    #[test]
+    fn a_windows_peaks_are_the_loudest_under_each_pixel() {
+        let peaks: Vec<u8> = (0..30).map(|i| i * 10).collect();
+        assert_eq!(&*window_peaks(&peaks, 10, 0.0, 1.0, 2), &[40, 90]);
+        assert_eq!(&*window_peaks(&peaks, 10, 1.0, 1.05, 2), &[100, 100]);
+        assert_eq!(
+            &*window_peaks(&peaks, 10, -1.0, 0.0, 2),
+            &[0, 0],
+            "before the top"
+        );
+        assert_eq!(
+            &*window_peaks(&peaks, 10, 3.0, 4.0, 2),
+            &[0, 0],
+            "past the end"
+        );
+        assert_eq!(window_peaks(&peaks, 10, 0.0, 3.0, 700).len(), 700);
     }
 
     /// **A motion lands on the grid paused and keeps the phase playing** — #518, deck-navigation

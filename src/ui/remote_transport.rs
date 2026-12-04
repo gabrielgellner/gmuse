@@ -82,6 +82,20 @@ struct Heard {
     overviews: [Option<(Option<crate::audio::deck::Overview>, f64)>; 2],
     /// **Each deck's detail, and the length it was asked for at** — #468, asked once a load.
     details: [Option<(Option<crate::audio::deck::Overview>, f64)>; 2],
+    /// **The last window of peaks asked for, by what it was asked with** — #545: the deck, the
+    /// window, the width and the track's length. The editor redraws every frame; it asks
+    /// again only when what it shows changes.
+    peaks: Option<(PeaksAsked, Option<crate::audio::deck::Overview>)>,
+}
+
+/// What a window of peaks was asked with — #545.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PeaksAsked {
+    deck: usize,
+    from: f64,
+    to: f64,
+    width: usize,
+    length: f64,
 }
 
 impl Default for Heard {
@@ -99,6 +113,7 @@ impl Default for Heard {
             load: None,
             overviews: [None, None],
             details: [None, None],
+            peaks: None,
         }
     }
 }
@@ -680,6 +695,48 @@ impl Transport for Remote {
 
     /// **Asked once a load** (#468), as the overview is: the length it was asked at says
     /// whether the deck still holds that track.
+    /// **A window of peaks, asked of the engine** — #545, and kept until something else is
+    /// asked: the deck editor asks every frame for the page it shows.
+    fn deck_peaks(
+        &self,
+        deck: crate::audio::deck::DeckId,
+        from: f64,
+        to: f64,
+        width: usize,
+    ) -> Option<crate::audio::deck::Overview> {
+        let length = self.mixing()?.decks[deck.index()].length?;
+        let asking = PeaksAsked {
+            deck: deck.index(),
+            from,
+            to,
+            width,
+            length,
+        };
+        if let Some((asked, held)) = &self.heard.lock().expect("heard").peaks
+            && *asked == asking
+        {
+            return held.clone();
+        }
+        let got = self
+            .client
+            .call(
+                gmuse_proto::request::method::DECK_OVERVIEW,
+                Some(serde_json::json!({
+                    "deck": deck.label(), "from": from, "to": to, "width": width,
+                })),
+            )
+            .ok()
+            .and_then(|r| {
+                r["overview"].as_array().map(|bins| {
+                    bins.iter()
+                        .map(|b| b.as_u64().unwrap_or(0) as u8)
+                        .collect::<crate::audio::deck::Overview>()
+                })
+            });
+        self.heard.lock().expect("heard").peaks = Some((asking, got.clone()));
+        got
+    }
+
     fn deck_detail(
         &self,
         deck: crate::audio::deck::DeckId,
@@ -896,6 +953,7 @@ mod tests {
             load: None,
             overviews: [None, None],
             details: [None, None],
+            peaks: None,
         };
 
         let running = Remote::extrapolated(&held(1.0));

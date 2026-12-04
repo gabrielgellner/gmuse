@@ -128,6 +128,8 @@ pub enum Ask {
         deck: crate::audio::deck::DeckId,
         /// The detail overview (#468) rather than the whole track's.
         detail: bool,
+        /// **A window's peaks** (#545) — from, to, width — rather than either.
+        window: Option<(f64, f64, usize)>,
         reply: Sender<Option<crate::audio::deck::Overview>>,
     },
 }
@@ -652,9 +654,12 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
             Ok(Ask::DeckOverview {
                 deck,
                 detail,
+                window,
                 reply,
             }) => {
-                let _ = reply.send(if detail {
+                let _ = reply.send(if let Some((from, to, width)) = window {
+                    player.deck_peaks(deck, from, to, width)
+                } else if detail {
                     player.deck_detail(deck)
                 } else {
                     player.deck_overview(deck)

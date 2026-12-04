@@ -78,6 +78,18 @@ overview's fifty peaks a second (#468), so the engine answers a request for **th
 from the buffer it holds, on the control thread and never the render step. A view asks for the window it shows, at its
 pixel width, when it opens or zooms or turns a page.
 
+### What step 2 built (#545)
+
+- **A fine overview** at a thousand peaks a second, made by the loader beside the others and kept by the buffer's id
+  (2.3 ms and 360 KB for six minutes). `deck_peaks` reads a window of it at a width — the loudest bin under each pixel,
+  the bin it falls in where a pixel is finer — and `deck.overview` takes `from`, `to` and `width` for an attached view.
+  A request costs 0.2 ms for a whole six-minute track at 2300 pixels and microseconds for a page; the editor asks only
+  when its window changes, and keeps the answer.
+- **Zoom is a view's** (`:zoom in|out|whole|phrase`, `zi zo zO zv` in deck mode): a phrase's page halved or doubled,
+  pages still counted from the grid's first phrase, in as far as a page a second long, out to the whole track.
+- **Lines closer than four pixels are left out**, beats first, so a zoomed-out page is not a grey wash.
+- **`z` is vim's view prefix in deck mode**; `k` is the bar back it was.
+
 ## 6. Order of work
 
 1. **The editor in view 4** (#544) (E-3): deck mode's surface — the large waveform of the focused target at a fixed

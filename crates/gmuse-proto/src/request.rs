@@ -384,6 +384,9 @@ pub enum Request {
         /// **The detail instead** (#468): a peak each fiftieth of a second of the track,
         /// for a view that scrolls it past a playhead. Asked once a load.
         detail: bool,
+        /// **A window instead** (#545): `width` peaks across `from` to `to` seconds, for the
+        /// deck editor's zoom. Asked when the editor opens, zooms or turns a page.
+        window: Option<PeaksWindow>,
     },
     /// **Play, pause and toggle, as three distinct verbs** — #225,
     /// `transport-keymap-spec.md` D-6 to D-8.
@@ -786,11 +789,30 @@ impl Request {
                     deck: String,
                     #[serde(default)]
                     detail: bool,
+                    from: Option<f64>,
+                    to: Option<f64>,
+                    width: Option<usize>,
                 }
                 let p: P = typed(method, params)?;
+                // **All three or none** (#545): a window with no width is a mistake, said.
+                let window = match (p.from, p.to, p.width) {
+                    (None, None, None) => None,
+                    (Some(from), Some(to), Some(width))
+                        if to > from && width > 0 && width <= 8192 =>
+                    {
+                        Some(PeaksWindow { from, to, width })
+                    }
+                    _ => {
+                        return Err(RpcError::invalid_params(
+                            "from",
+                            "a window is `from` before `to`, and a `width` from 1 to 8192",
+                        ));
+                    }
+                };
                 Ok(Self::DeckOverview {
                     deck: p.deck,
                     detail: p.detail,
+                    window,
                 })
             }
             method::DECK_LOAD => {
@@ -1411,6 +1433,16 @@ mod tests {
 /// types in the right fields, and bytes that are not JSON at all. A random byte
 /// string almost never gets past `serde_json` and so tests the same branch
 /// repeatedly.
+/// **A window of a deck's track, at a width** — #545, `deck.overview`'s optional window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PeaksWindow {
+    /// Seconds into the track.
+    pub from: f64,
+    pub to: f64,
+    /// How many peaks across it.
+    pub width: usize,
+}
+
 #[cfg(test)]
 mod no_input_panics {
     use super::*;
@@ -1498,6 +1530,41 @@ mod no_input_panics {
                 })
                 .collect();
             let _ = parse_line(&line);
+        }
+    }
+
+    /// **`deck.overview` takes a window, all three or none** — #545.
+    #[test]
+    fn a_deck_overview_takes_a_window_of_all_three_or_none() {
+        let ask = |params: serde_json::Value| Request::of(method::DECK_OVERVIEW, Some(params));
+        assert_eq!(
+            ask(serde_json::json!({"deck": "a", "from": 1.0, "to": 3.0, "width": 800})),
+            Ok(Request::DeckOverview {
+                deck: "a".into(),
+                detail: false,
+                window: Some(PeaksWindow {
+                    from: 1.0,
+                    to: 3.0,
+                    width: 800
+                }),
+            })
+        );
+        assert_eq!(
+            ask(serde_json::json!({"deck": "a"})),
+            Ok(Request::DeckOverview {
+                deck: "a".into(),
+                detail: false,
+                window: None,
+            }),
+            "a view from before the window asks as it did"
+        );
+        for bad in [
+            serde_json::json!({"deck": "a", "from": 1.0, "to": 3.0}),
+            serde_json::json!({"deck": "a", "from": 3.0, "to": 1.0, "width": 8}),
+            serde_json::json!({"deck": "a", "from": 1.0, "to": 3.0, "width": 0}),
+            serde_json::json!({"deck": "a", "from": 1.0, "to": 3.0, "width": 9000}),
+        ] {
+            assert!(ask(bad.clone()).is_err(), "{bad} was accepted");
         }
     }
 }

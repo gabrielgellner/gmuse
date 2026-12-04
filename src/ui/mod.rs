@@ -934,6 +934,13 @@ pub struct Ui {
     /// the ghost's cells are cut from it every frame, and painting the page that often would be
     /// the cost the page was made to avoid.
     pub editor_page: std::cell::RefCell<Option<(u64, graphics::Picture)>>,
+    /// **How far in the deck editor is** (#545): a view's, so two views can look at one deck at
+    /// two zooms.
+    pub editor_zoom: std::cell::Cell<editor::Zoom>,
+    /// **The last window of peaks the editor asked for**, by what it asked with (#545): the
+    /// page is the same frame after frame, and asking every frame would walk the whole track's
+    /// fine overview thirty times a second at the widest zoom.
+    pub editor_peaks: std::cell::RefCell<Option<(editor::Asked, crate::audio::deck::Overview)>>,
     /// **A cell's size in the terminal's pixels**, read before each frame where images are
     /// drawn, so a picture is made at the size it is shown and never scaled.
     pub cell: waveform::Cell,
@@ -1068,6 +1075,8 @@ impl Ui {
             graphics: false,
             pictures: std::cell::RefCell::default(),
             editor_page: std::cell::RefCell::default(),
+            editor_zoom: std::cell::Cell::default(),
+            editor_peaks: std::cell::RefCell::default(),
             cell: waveform::Cell::default(),
             // **The fact log starts folded** (#128). Eleven facts is fine
             // and eleven hundred is not, and what a reader opened the panel
@@ -4499,6 +4508,25 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
             {
                 ui.notify(why);
             }
+        }
+        // **The deck editor's zoom** — #545, on the focused deck's phrase and length.
+        Command::Zoom(to) => {
+            let Some(d) = ctx
+                .player
+                .and_then(|p| p.mixing())
+                .map(|m| m.decks[m.focus.deck().index()])
+            else {
+                return;
+            };
+            let phrase = editor::Window::phrase_seconds(d.grid.as_ref(), d.phrase);
+            let length = d.length.unwrap_or(phrase);
+            let now = ui.editor_zoom.get();
+            ui.editor_zoom.set(match to {
+                crate::cmd::ZoomTo::In => now.zoomed_in(phrase),
+                crate::cmd::ZoomTo::Out => now.zoomed_out(phrase, length),
+                crate::cmd::ZoomTo::Whole => editor::Zoom::Whole,
+                crate::cmd::ZoomTo::Phrase => editor::Zoom::Phrase,
+            });
         }
         // **The focused deck** — #517. A load takes the selection onto it: the view has the
         // selection and the engine does not, so this one reads the focus it was last told.
@@ -16609,6 +16637,61 @@ mod tests {
         assert!(sent(&ui).contains(&page), "the page did not turn");
     }
 
+    /// **The editor zooms, and asks for the window it shows** — #545. A phrase at 120 is a
+    /// 16 s page from 0 s with deck a at 2 s; `zi` halves it to 8 s, `zO` is the whole 300 s
+    /// track, `zv` the phrase again — each said in the readouts and each asked of the transport
+    /// as the window it is, at the page's width.
+    #[test]
+    fn the_editor_zooms_and_asks_for_its_window() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        mixing.decks[0].grid = Some(crate::audio::deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        mixing.decks[0].at = Some(2.0);
+        *noted.3.lock().unwrap() = Some(mixing);
+        noted.5.lock().unwrap()[0] = Some((0..512).map(|i| (i % 255) as u8).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        follow_the_meters(&mut ui, &ctx);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        let asked = |from: &str| {
+            noted
+                .asked()
+                .iter()
+                .rev()
+                .find(|a| a.starts_with("peaks a "))
+                .is_some_and(|a| a.starts_with(&format!("peaks a {from}")))
+        };
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(out.contains("a phrase, 16.0 s"), "{out}");
+        assert!(
+            asked("0..16 x"),
+            "the phrase's window was not asked: {:?}",
+            noted.asked()
+        );
+        press(&mut ui, &ctx, "z i");
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(out.contains("8.0 s") && !out.contains("a phrase,"), "{out}");
+        assert!(asked("0..8 x"), "{:?}", noted.asked());
+        press(&mut ui, &ctx, "z O");
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(out.contains("the whole track"), "{out}");
+        assert!(asked("0..300 x"), "{:?}", noted.asked());
+        press(&mut ui, &ctx, "z v");
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(out.contains("a phrase, 16.0 s"), "{out}");
+    }
+
     /// **Deck mode's motions, with counts** — #518. `h l k j { }` send one motion each, `4j`
     /// sends one of four bars rather than four of one, and `:phrase 16` goes to the focused
     /// deck; the beat line says a phrase that is not eight, and nothing when it is.
@@ -16705,7 +16788,6 @@ mod tests {
         for (keys, want) in [
             ("x", "deck focused toggle"),
             ("c", "deck focused cue"),
-            ("z", "deck focused move bar -1"),
             ("m a", "deck focused mark a"),
             ("' a", "deck focused recall a"),
             ("tab", "focus next"),
@@ -24289,6 +24371,18 @@ mod tests {
     impl transport::Transport for Noted {
         fn mixing(&self) -> Option<crate::audio::mixing::Mixing> {
             self.3.lock().expect("noted").clone()
+        }
+        /// **Notes the window asked for** — #545, and answers nothing, so the editor draws from
+        /// the detail as it does when no engine answers.
+        fn deck_peaks(
+            &self,
+            deck: crate::audio::deck::DeckId,
+            from: f64,
+            to: f64,
+            width: usize,
+        ) -> Option<crate::audio::deck::Overview> {
+            self.note(&format!("peaks {} {from}..{to} x{width}", deck.label()));
+            None
         }
         /// **Notes the line** — #517, so a deck mode key can be seen to reach the transport.
         fn deck_focused(&self, verb: crate::cmd::DeckVerb) -> Result<(), String> {
