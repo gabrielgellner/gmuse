@@ -214,6 +214,13 @@ playhead itself, so the picture can sit up to a column off its own ticks while t
 each other. **A beat on the playhead takes the middle line's place**, in its colour: `┃` when a deck is on a 1, `│` on
 another beat, `╋` between them — so a deck cued on the 1 says so, and while playing the line flashes with each beat.
 
+**In a terminal that draws images it is drawn in pixels** (#525, #526): each deck's waveform at the cell's own pixels,
+deck a's standing on its tick row and deck b's hanging from its own, the two tick rows meeting in the middle — a beat a
+short tick, a bar a long one, the phrase's first bar in the playing colour and a line through the waveform. The centre
+line is the playhead's, white, at its exact pixel. **Both decks scroll on one clock**, so the picture and the ticks are
+the same picture and a beat heard together on both decks sits in the same pixel: a slip is a step between the two tick
+rows, as fine as a few milliseconds. Text stays where there are no images.
+
 ## Moving through a track, and hot cues
 
 A deck's first field in the mixer is its **position** — the waveform's own row. On it, the keys that turn a value move

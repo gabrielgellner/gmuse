@@ -216,7 +216,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
         let [top, rest] =
             Layout::vertical([Constraint::Length(super::align::HEIGHT), Constraint::Min(1)])
                 .areas(area);
-        super::align::draw(frame, top, theme, ctx, &mixing);
+        super::align::draw(frame, top, ui, ctx, &mixing);
         rest
     } else {
         area

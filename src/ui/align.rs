@@ -10,6 +10,17 @@
 //!
 //! Text, from the detail overview the engine cuts at fifty peaks a second (#468): two rows of
 //! eighth blocks a deck, its ticks between them and the other deck's.
+//!
+//! **In pixels where the terminal draws images** (#525, #526): each deck's waveform and its
+//! ticks are painted into **tiles** fixed in the track, sent once each as the playhead nears
+//! them, and scrolled by changing which tile column each screen cell names — text, no pixels.
+//! The centre line is a one-cell image cut from the tile under it, at its exact pixel.
+//!
+//! **Both decks scroll on one clock**, the view's: a deck's columns are anchored so that its
+//! column number is the clock's, and so two decks playing step a column at the same moment and
+//! a beat heard together on both sits in the same pixel. Anchored to each deck's own playhead
+//! instead, each would be off by its own fraction of a column, and two decks in time could look
+//! a column apart — the one thing this panel is for reading.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -20,7 +31,9 @@ use ratatui::widgets::Paragraph;
 use crate::audio::deck::{DETAIL_PER_SECOND, DeckId, Grid};
 use crate::audio::mixing::Mixing;
 
-use super::{Context, pane_block, theme};
+use super::graphics::Picture;
+use super::waveform::Cell;
+use super::{Context, Ui, pane_block, theme};
 
 /// How much of the room's time the view shows either side of the playhead, in seconds.
 pub const SPAN_SECONDS: f64 = 3.0;
@@ -131,8 +144,397 @@ fn tick_row(
         .collect()
 }
 
-/// **Draw the view** over `area`, from what the engine said and each deck's detail.
-pub fn draw(
+/// Image ids: deck `i`'s tiles are `TILE_ID + 4i` and the next two, by the tile's number in
+/// threes; its centre cell `TILE_ID + 4i + 3`.
+pub const TILE_ID: u32 = 0x00_44_00;
+
+/// **Whether a placeholder's colour names one of this panel's images** — for a test of
+/// another surface's placeholders to leave these out.
+#[cfg(test)]
+pub fn is_in_time(fg: ratatui::style::Color) -> bool {
+    (0..8).any(|k| fg == super::graphics::id_color(TILE_ID + k))
+}
+
+/// **The widest a tile is, in cells**: the placeholder's column marks run out at 297.
+const TILE_MOST: usize = 290;
+
+/// **How far a playing deck may drift from the clock before it is anchored again**, in
+/// columns: an extrapolated playhead wanders a few milliseconds either way of a steady clock,
+/// and anchoring again repaints its tiles.
+const DRIFT: f64 = 0.25;
+
+/// **Where a deck's columns are fixed in its track** — `origin` the track's seconds at column
+/// 0, `width` the track's seconds a column. Column `k` is always the same stretch of track while
+/// the anchor holds, so a tile drawn for it is good until the deck is moved or its rate changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Anchor {
+    pub origin: f64,
+    pub width: f64,
+}
+
+impl Anchor {
+    /// **A deck at `at` playing at `rate`, on a clock reading `room` seconds**: its column is
+    /// the clock's, `room / per_column`.
+    pub fn new(at: f64, rate: f64, room: f64, per_column: f64) -> Anchor {
+        let width = per_column * rate;
+        Anchor {
+            origin: at - room / per_column * width,
+            width,
+        }
+    }
+
+    /// **Where `at` falls, in columns**, whole and fraction.
+    pub fn column(self, at: f64) -> f64 {
+        (at - self.origin) / self.width
+    }
+
+    /// **Still good** for a deck at `at` playing at `rate`: the same width, and — playing — on
+    /// the clock within [`DRIFT`]. A paused deck keeps its anchor wherever it is moved, since
+    /// nothing scrolls; it is anchored again when it plays.
+    pub fn holds(self, at: f64, rate: f64, playing: bool, room: f64, per_column: f64) -> bool {
+        let width = per_column * rate;
+        if (self.width - width).abs() > width.abs() * 1e-9 {
+            return false;
+        }
+        !playing || (self.column(at) - room / per_column).abs() <= DRIFT
+    }
+
+    /// The track's seconds tile `j` of `tile` columns covers.
+    fn tile(self, j: i64, tile: usize) -> (f64, f64) {
+        let from = self.origin + (j * tile as i64) as f64 * self.width;
+        (from, from + tile as f64 * self.width)
+    }
+}
+
+/// **What the panel keeps between frames** in pixels: each deck's anchor, its tiles as drawn,
+/// and the peaks they were drawn from.
+#[derive(Debug, Default)]
+pub struct Held {
+    anchors: [Option<Anchor>; 2],
+    tiles: Vec<(u64, Picture)>,
+    peaks: Vec<(u64, crate::audio::deck::Overview)>,
+}
+
+/// **The colours a tile is drawn in.**
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ink {
+    pub wave: [u8; 3],
+    pub beat: [u8; 3],
+    pub bar: [u8; 3],
+    pub phrase: [u8; 3],
+    /// A bar's line behind the waveform, quieter than its tick.
+    pub behind: [u8; 3],
+}
+
+/// **One deck's tile**: three rows — the waveform two, the ticks one — `tile` columns across.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tile {
+    pub from: f64,
+    pub to: f64,
+    pub grid: Option<Grid>,
+    pub phrase: u8,
+    /// Deck a's waveform stands on its ticks, deck b's hangs from them, so the two tick rows
+    /// meet in the middle as the text's do.
+    pub upward: bool,
+    pub columns: usize,
+    pub cell: Cell,
+    pub ink: Ink,
+}
+
+/// The rows a deck takes.
+const DECK_ROWS: usize = 3;
+
+impl Tile {
+    pub fn key(&self, peaks: &[u8]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        peaks.hash(&mut hasher);
+        (self.from.to_bits(), self.to.to_bits()).hash(&mut hasher);
+        (self.grid, self.phrase, self.upward).hash(&mut hasher);
+        (self.columns, self.cell, self.ink).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// **The tile in pixels**: bars and phrases as lines behind the waveform; in the tick row a
+    /// beat's short tick, a bar's longer, a phrase's the row's height; and the waveform from
+    /// `peaks`, one a pixel across, standing on the tick row or hanging from it.
+    pub fn picture(&self, peaks: &[u8]) -> Picture {
+        let (width, height) = (self.columns * self.cell.across, DECK_ROWS * self.cell.down);
+        let mut rgba = vec![0u8; width * height * 4];
+        let mut paint = |x: usize, rgb: [u8; 3], ys: std::ops::Range<usize>| {
+            for y in ys {
+                let at = (y * width + x) * 4;
+                rgba[at..at + 3].copy_from_slice(&rgb);
+                rgba[at + 3] = 255;
+            }
+        };
+        // **A tick a few pixels wide**, as the playhead's line is, so it reads at a glance; the
+        // beat's own pixel is its left edge, as a column's is.
+        let thick = (self.cell.across / 8).max(1);
+        let down = self.cell.down;
+        // Rows: the waveform's two and the tick row, which side depending on the deck.
+        let (wave, ticks) = if self.upward {
+            (0..2 * down, 2 * down..3 * down)
+        } else {
+            (down..3 * down, 0..down)
+        };
+        let seconds = self.to - self.from;
+        let pixel = |t: f64| {
+            let x = (t - self.from) / seconds * width as f64;
+            (x >= 0.0 && x < width as f64).then_some(x as usize)
+        };
+        let mut lines: Vec<(usize, Tick, bool)> = Vec::new();
+        if let Some(grid) = self.grid {
+            let per_beat = grid.period() / seconds * width as f64;
+            let first = grid.beats_at(self.from).ceil() as i64;
+            let last = grid.beats_at(self.to).floor() as i64;
+            let phase = i64::from(grid.bar_phase);
+            for beat in first..=last {
+                let Some(x) = pixel(grid.beat(beat)) else {
+                    continue;
+                };
+                let bar = (beat - phase).rem_euclid(4) == 0;
+                let phrase = (beat - phase).rem_euclid(4 * i64::from(self.phrase.max(1))) == 0;
+                // **Closer than four pixels is a wash**: beats go first.
+                if !bar && per_beat < 4.0 || bar && per_beat * 4.0 < 4.0 {
+                    continue;
+                }
+                lines.push((x, if bar { Tick::Bar } else { Tick::Beat }, phrase));
+            }
+        }
+        for &(x, tick, phrase) in &lines {
+            if tick == Tick::Bar {
+                let ink = if phrase {
+                    self.ink.bar
+                } else {
+                    self.ink.behind
+                };
+                for x in x..(x + thick).min(width) {
+                    paint(x, ink, wave.clone());
+                }
+            }
+        }
+        // The waveform, over the lines behind it.
+        let reach = wave.len() as f32;
+        for x in 0..width {
+            let peak = f32::from(peaks.get(x).copied().unwrap_or(0)) / 255.0;
+            if peak <= 0.0 {
+                continue;
+            }
+            let tall = ((peak * reach).round() as usize).clamp(1, wave.len());
+            let ys = if self.upward {
+                wave.end - tall..wave.end
+            } else {
+                wave.start..wave.start + tall
+            };
+            paint(x, self.ink.wave, ys);
+        }
+        // The ticks, in their row, from the edge that meets the other deck's.
+        for &(x, tick, phrase) in &lines {
+            let (long, ink) = match (tick, phrase) {
+                (_, true) => (down, self.ink.phrase),
+                (Tick::Bar, false) => (down, self.ink.bar),
+                _ => (down.div_ceil(2), self.ink.beat),
+            };
+            let ys = if self.upward {
+                ticks.end - long..ticks.end
+            } else {
+                ticks.start..ticks.start + long
+            };
+            for x in x..(x + thick).min(width) {
+                paint(x, ink, ys.clone());
+            }
+        }
+        Picture {
+            width,
+            height,
+            rgba,
+            columns: self.columns,
+            rows: DECK_ROWS,
+        }
+    }
+}
+
+/// **The view's clock**, in seconds: what the decks' columns are anchored to.
+fn room_clock() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+}
+
+/// **Draw the view** over `area`: in pixels where the terminal takes images, otherwise text.
+pub fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing: &Mixing) {
+    if ui.graphics {
+        draw_pixels(frame, area, ui, ctx, mixing);
+    } else {
+        draw_text(frame, area, &ui.theme, ctx, mixing);
+    }
+}
+
+/// **The view in pixels** — #525, #526: tiles fixed in each track, scrolled by naming their
+/// columns, and the centre line a cell cut from the tile under it.
+fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing: &Mixing) {
+    use super::graphics::{id_color, placeholder_cells};
+    let theme = &ui.theme;
+    let block = pane_block(theme, "in time", false);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let columns = usize::from(inner.width);
+    if columns < 8 || inner.height < 6 {
+        return;
+    }
+    let per_column = 2.0 * SPAN_SECONDS / columns as f64;
+    let room = room_clock();
+    let rgb = |role: theme::Role| theme::rgb_of(theme.get(role).fg);
+    let quiet =
+        |role: theme::Role, by: f32| theme::rgb_of(Some(theme::mix(theme::BASE, rgb(role), by)));
+    let ink = Ink {
+        wave: rgb(theme::Role::Waveform),
+        beat: rgb(theme::Role::StatusDim),
+        bar: rgb(theme::Role::StatusText),
+        phrase: rgb(theme::Role::StatusPlaying),
+        behind: quiet(theme::Role::StatusDim, 0.6),
+    };
+    let head = super::waveform::Line {
+        pixel: 0,
+        line: rgb(theme::Role::Playhead),
+        edge: theme
+            .get(theme::Role::Playhead)
+            .bg
+            .map_or(theme::BASE, |bg| theme::rgb_of(Some(bg))),
+    };
+    let tile_columns = columns.clamp(16, TILE_MOST);
+    let centre = columns / 2;
+    let dim = theme.get(theme::Role::StatusDim);
+    let mut held = ui.in_time.borrow_mut();
+    let mut lines: Vec<Line> = Vec::with_capacity(6);
+    for (i, deck) in DeckId::ALL.into_iter().enumerate() {
+        let d = &mixing.decks[i];
+        let detail = ctx.player.and_then(|p| p.deck_detail(deck));
+        let (Some(at), Some(detail)) = (d.at, detail) else {
+            held.anchors[i] = None;
+            let empty = Line::styled(format!(" {}: nothing loaded", deck.label()), dim);
+            let blank = Line::from("");
+            if i == 0 {
+                lines.extend([empty, blank.clone(), blank]);
+            } else {
+                lines.extend([blank.clone(), blank, empty]);
+            }
+            continue;
+        };
+        let rate = d.rate.max(0.01);
+        let anchor = match held.anchors[i] {
+            Some(a) if a.holds(at, rate, d.playing, room, per_column) => a,
+            _ => Anchor::new(at, rate, room, per_column),
+        };
+        held.anchors[i] = Some(anchor);
+        let here = anchor.column(at);
+        let here_column = here.floor() as i64;
+        let first = here_column - centre as i64;
+        let tile_of = |k: i64| k.div_euclid(tile_columns as i64);
+        // Each tile shown, drawn once and kept.
+        let mut drawn: Vec<(i64, u64, Picture, u32)> = Vec::with_capacity(3);
+        for j in tile_of(first)..=tile_of(first + columns as i64 - 1) {
+            let (from, to) = anchor.tile(j, tile_columns);
+            let across = tile_columns * ui.cell.across;
+            let asked = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (i, d.recording, from.to_bits(), to.to_bits(), across).hash(&mut h);
+                h.finish()
+            };
+            let peaks = match held.peaks.iter().find(|(k, _)| *k == asked) {
+                Some((_, p)) => p.clone(),
+                None => {
+                    let p = ctx
+                        .player
+                        .and_then(|p| p.deck_peaks(deck, from, to, across))
+                        .filter(|p| p.len() == across)
+                        .unwrap_or_else(|| {
+                            crate::audio::window_peaks(&detail, DETAIL_PER_SECOND, from, to, across)
+                        });
+                    held.peaks.insert(0, (asked, p.clone()));
+                    held.peaks.truncate(6);
+                    p
+                }
+            };
+            let tile = Tile {
+                from,
+                to,
+                grid: d.grid,
+                phrase: d.phrase,
+                upward: i == 0,
+                columns: tile_columns,
+                cell: ui.cell,
+                ink,
+            };
+            let key = tile.key(&peaks);
+            let picture = match held.tiles.iter().find(|(k, _)| *k == key) {
+                Some((_, p)) => p.clone(),
+                None => {
+                    let p = tile.picture(&peaks);
+                    held.tiles.insert(0, (key, p.clone()));
+                    held.tiles.truncate(6);
+                    p
+                }
+            };
+            let id = TILE_ID + 4 * i as u32 + j.rem_euclid(3) as u32;
+            ui.pictures.borrow_mut().want(id, key, || picture.clone());
+            drawn.push((j, key, picture, id));
+        }
+        // **The centre line at its pixel**, in a cell cut from the tile under it.
+        let centre_id = TILE_ID + 4 * i as u32 + 3;
+        let j = tile_of(here_column);
+        let in_tile = (here_column - j * tile_columns as i64) as usize;
+        if let Some((_, key, picture, _)) = drawn.iter().find(|(t, ..)| *t == j) {
+            let pixel = ((here - here.floor()) * ui.cell.across as f64) as usize;
+            let line = super::waveform::Line { pixel, ..head };
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (key, in_tile, pixel).hash(&mut h);
+            ui.pictures.borrow_mut().want(centre_id, h.finish(), || {
+                super::editor::cell_of(picture, ui.cell, in_tile, &[line])
+            });
+        }
+        for row in 0..DECK_ROWS {
+            let mut spans = Vec::new();
+            let mut c = 0;
+            while c < columns {
+                if c == centre {
+                    spans.push(Span::styled(
+                        placeholder_cells(row, 0..1),
+                        Style::new().fg(id_color(centre_id)),
+                    ));
+                    c += 1;
+                    continue;
+                }
+                let k = first + c as i64;
+                let j = tile_of(k);
+                let from = (k - j * tile_columns as i64) as usize;
+                let mut until = c + 1;
+                while until < columns && until != centre && tile_of(first + until as i64) == j {
+                    until += 1;
+                }
+                let id = drawn
+                    .iter()
+                    .find(|(t, ..)| *t == j)
+                    .map_or(TILE_ID, |(.., id)| *id);
+                spans.push(Span::styled(
+                    placeholder_cells(row, from..from + (until - c)),
+                    Style::new().fg(id_color(id)),
+                ));
+                c = until;
+            }
+            lines.push(Line::from(spans));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// **Draw the view in text** over `area`, from what the engine said and each deck's detail.
+pub fn draw_text(
     frame: &mut Frame,
     area: Rect,
     theme: &theme::Theme,
@@ -204,6 +606,143 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **Two decks playing step a column at the same moment** (#525): anchored on one clock,
+    /// deck a at 30 s and deck b at 75.3 s playing 2% fast are at the same fraction of a column —
+    /// the clock's — so a beat heard on both sits in one pixel. And a frame later still. The
+    /// fraction is checked against the clock read on its own, and is not zero, so equal is not
+    /// both being trivially on a column's edge.
+    #[test]
+    fn two_decks_playing_step_together() {
+        let per_column = 0.05;
+        let room = 1234.567;
+        let a = Anchor::new(30.0, 1.0, room, per_column);
+        let b = Anchor::new(75.3, 1.02, room, per_column);
+        let fraction = |x: f64| x - x.floor();
+        let clock = fraction(room / per_column);
+        assert!(
+            clock > 0.05 && clock < 0.95,
+            "the clock sits on an edge: {clock}"
+        );
+        for later in [0.0, 0.0333, 1.7] {
+            let (at_a, at_b) = (30.0 + later, 75.3 + later * 1.02);
+            let now = fraction((room + later) / per_column);
+            assert!(
+                (fraction(a.column(at_a)) - now).abs() < 1e-6,
+                "deck a off the clock"
+            );
+            assert!(
+                (fraction(b.column(at_b)) - now).abs() < 1e-6,
+                "deck b off the clock"
+            );
+            assert!(a.holds(at_a, 1.0, true, room + later, per_column));
+        }
+    }
+
+    /// **An anchor goes when the deck leaves it**: a seek while playing, or a new rate. A paused
+    /// deck keeps its anchor wherever it is moved, since nothing scrolls, and a moment of
+    /// wobble in an extrapolated playhead is not a seek.
+    #[test]
+    fn an_anchor_goes_when_the_deck_leaves_it() {
+        let (per_column, room) = (0.05, 100.0);
+        let anchor = Anchor::new(30.0, 1.0, room, per_column);
+        assert!(
+            anchor.holds(30.004, 1.0, true, room, per_column),
+            "a wobble re-anchored"
+        );
+        assert!(
+            !anchor.holds(31.0, 1.0, true, room, per_column),
+            "a seek held"
+        );
+        assert!(
+            !anchor.holds(30.0, 1.01, true, room, per_column),
+            "a new rate held"
+        );
+        assert!(
+            anchor.holds(95.0, 1.0, false, room + 40.0, per_column),
+            "a paused deck let go"
+        );
+    }
+
+    /// **A tile puts a beat where it falls, on the edge that meets the other deck** (#526):
+    /// a grid at 120 from 0 has a bar at 2.0 s, a quarter of the way across a tile from 1.0 to
+    /// 5.0 s; deck a's tick runs up from the tick row's bottom, deck b's down from its top, and
+    /// deck a's waveform stands on its ticks while deck b's hangs from them.
+    #[test]
+    fn a_tile_puts_a_beat_where_it_falls() {
+        let cell = Cell {
+            across: 10,
+            down: 20,
+        };
+        let ink = Ink {
+            wave: [1, 1, 1],
+            beat: [2, 2, 2],
+            bar: [3, 3, 3],
+            phrase: [4, 4, 4],
+            behind: [5, 5, 5],
+        };
+        let grid = Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        };
+        for upward in [true, false] {
+            let tile = Tile {
+                from: 1.0,
+                to: 5.0,
+                grid: Some(grid),
+                phrase: 8,
+                upward,
+                columns: 8,
+                cell,
+                ink,
+            };
+            let peaks = vec![128u8; 80];
+            let p = tile.picture(&peaks);
+            let at = |x: usize, y: usize| {
+                let i = (y * p.width + x) * 4;
+                [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2]]
+            };
+            let ticks_y = if upward { 59 } else { 0 };
+            // **Anywhere in the tick row**, so it holds whichever edge a tick is drawn from.
+            let row = if upward { 40..60 } else { 0..20 };
+            let ticks = (0..p.width)
+                .filter(|x| row.clone().any(|y| at(*x, y) != [0, 0, 0]))
+                .count();
+            assert!(ticks >= 8, "no ticks drawn at all: {ticks}");
+            assert_eq!(
+                at(20, ticks_y),
+                [3, 3, 3],
+                "the bar at 2.0 s is not at pixel 20"
+            );
+            assert_eq!(at(19, ticks_y), [0, 0, 0], "the bar is a pixel early");
+            assert_eq!(
+                at(30, ticks_y),
+                [2, 2, 2],
+                "the beat at 2.5 s is not at pixel 30"
+            );
+            // A beat's tick is half the row: from the meeting edge, not the far one.
+            let far = if upward { 40 } else { 19 };
+            assert_eq!(
+                at(30, far),
+                [0, 0, 0],
+                "the beat's tick is on the wrong edge"
+            );
+            // The waveform at half its height, against the tick row.
+            let (near, away) = if upward { (39, 0) } else { (20, 59) };
+            assert_eq!(
+                at(5, near),
+                [1, 1, 1],
+                "the waveform is not against its ticks"
+            );
+            assert_eq!(
+                at(5, away),
+                [0, 0, 0],
+                "the waveform is not against its ticks"
+            );
+        }
+    }
 
     /// **A column's peak is the loudest bin it covers**, the bins being fiftieths of a second;
     /// before the track's start and past its end there is nothing.
