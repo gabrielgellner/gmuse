@@ -87,6 +87,8 @@ pub fn status<'a>(ui: &'a Ui, ctx: &Context<'_>) -> Paragraph<'a> {
             let focus = ctx.player.and_then(|p| p.mixing()).map(|m| m.focus);
             // **`o` waiting says which deck the next key goes to** (#523, O-1): the other.
             let badge = match focus {
+                // **Visual mode names itself** (#537), as vim's `-- VISUAL --` does.
+                Some(f) if ui.visual.is_some() => format!(" VISUAL {} ", f.label()),
                 Some(f) if ui.other_once => format!(
                     " DECK {} once ",
                     crate::audio::deck::DeckId::ALL[1 - f.deck().index()].label()

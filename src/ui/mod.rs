@@ -919,6 +919,10 @@ pub struct Ui {
     pub typing: Option<(crate::cmd::param::Knob, String)>,
     /// **`m` or `'` pressed, waiting for its letter** — #467, as vim's are.
     pub awaiting: Option<Awaiting>,
+    /// **Visual mode's anchor** (#537): the target `v` was pressed on and where it was. The
+    /// selection is from there to where the target is now. A view's until something acts on a
+    /// selection — loops — and needs the engine to hold it.
+    pub visual: Option<(crate::audio::mixing::Focus, f64)>,
     /// **`o` was pressed** (#523): the next deck verb goes to the deck not focused, once.
     pub other_once: bool,
     /// **Listening or mixing, as last heard** — #453: which strips the mixer draws and its
@@ -1079,6 +1083,7 @@ impl Ui {
             typing: None,
             awaiting: None,
             other_once: false,
+            visual: None,
             meter_at: None,
             graphics: false,
             pictures: std::cell::RefCell::default(),
@@ -4449,6 +4454,25 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 }
             }
         },
+        // **`escape` leaves visual mode before deck mode** (#537), as vim's leaves a selection.
+        Command::Mode(crate::cmd::Mode::Normal)
+            if ui.visual.is_some() && ui.context() == crate::cmd::Context::Deck =>
+        {
+            ui.visual = None;
+        }
+        // **Visual mode** — #537: begun where the focused target is.
+        Command::Visual(to) => {
+            let on = to.unwrap_or(ui.visual.is_none());
+            ui.visual = if on {
+                ctx.player.and_then(|p| p.mixing()).and_then(|m| {
+                    let d = m.decks[m.focus.deck().index()];
+                    let at = if m.focus.ghost() { d.ghost } else { d.at };
+                    at.map(|at| (m.focus, at))
+                })
+            } else {
+                None
+            };
+        }
         Command::Mode(want) => {
             ui.mode = want;
             // **Deck mode's surface is in view 4** (#544, deck-editor E-3): entering it while
@@ -16816,6 +16840,63 @@ mod tests {
         assert!(
             scrolling < paging * 3 / 2,
             "scrolling sent {scrolling} bytes to paging's {paging}"
+        );
+    }
+
+    /// **`v` selects from where the deck is to where the motions take it** — #537. Deck a at
+    /// 0:30: `v` and the badge says `VISUAL a`; the deck moved to 0:34 (as `j` would), the
+    /// readouts say the stretch, 0:30 to 0:34, two bars at 120. `escape` drops the selection and
+    /// stays in deck mode; a second leaves it — vim's order.
+    #[test]
+    fn v_selects_and_escape_drops_it_first() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        mixing.decks[0].grid = Some(crate::audio::deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        *noted.3.lock().unwrap() = Some(mixing);
+        noted.5.lock().unwrap()[0] = Some((0..512).map(|i| (i % 255) as u8).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        follow_the_meters(&mut ui, &ctx);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        press(&mut ui, &ctx, "v");
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains(" VISUAL a "),
+            "v did not begin a selection:\n{out}"
+        );
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].at = Some(34.0);
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains("visual 0:30 – 0:34, 2.00 bars"),
+            "the stretch is not said:\n{out}"
+        );
+        press(&mut ui, &ctx, "escape");
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            !out.contains("VISUAL") && !out.contains("visual 0:30"),
+            "{out}"
+        );
+        assert_eq!(
+            ui.context(),
+            crate::cmd::Context::Deck,
+            "escape left deck mode at once"
+        );
+        press(&mut ui, &ctx, "escape");
+        assert_eq!(
+            ui.mode,
+            crate::cmd::Mode::Normal,
+            "the second escape did not leave"
         );
     }
 

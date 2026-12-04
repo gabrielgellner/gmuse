@@ -141,6 +141,12 @@ Focus
   o              the other deck, for the next key
 ```
 
+**Visual mode** (#537, N-11): `v` anchors a selection at the focused target's place, and the motions — moving the target
+as they always do, so on a playing deck its ghost — extend it; it is shaded behind the editor's waveform, said in its
+rows with its length in bars, and the badge reads `VISUAL a`. `escape` drops it before it leaves deck mode, as vim's
+does. It is the view's for now: nothing acts on a selection until loops (`deck.loop`, decks.md §1) do, and then the
+engine will want it.
+
 **The other deck, once** (#523, N-6): `o` makes the next deck verb `deck other …`, resolved by the engine as the deck
 not focused — deck b from a or from a's ghost — and the deck itself, a motion on it playing being its own. The focus
 does not move. Any key but `o`, or `m` and `'` waiting for their letter, spends it. **O-1 answered**: the badge says

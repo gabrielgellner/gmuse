@@ -118,6 +118,9 @@ pub fn describe(cmd: &Command) -> String {
             .replace("deck a's", "the other deck's")
             .replace("deck a", "the other deck"),
         Command::OtherOnce => "the next key to the other deck, once".into(),
+        Command::Visual(None) => "select from here by motions, or stop".into(),
+        Command::Visual(Some(true)) => "select from here by motions".into(),
+        Command::Visual(Some(false)) => "drop the selection".into(),
         Command::FocusedDeck(verb) => {
             describe(&Command::Deck(crate::audio::deck::DeckId::A, *verb))
                 .replace("deck a's", "the focused deck's")

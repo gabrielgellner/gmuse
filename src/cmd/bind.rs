@@ -344,6 +344,9 @@ pub const DEFAULTS: &[&str] = &[
     // **`o` is the other deck, once** (#523, N-6): `o x` starts the deck not focused and leaves
     // the focus where it is — D-4's `Other`, vim's register prefix.
     "bind deck o other",
+    // **`v` is visual mode** (#537, N-11): a selection from here, which the motions extend and
+    // `escape` drops. What a selection does waits for loops.
+    "bind deck v visual",
     // **Hot cues as motions, and the jumplist** (#520): `]'` and `['` the next and previous hot
     // cue, `''` (the mark `'`, below) back to before the last jump, `C-o` older ones. `C-i` is
     // `Tab` to a terminal, which is the focus.

@@ -1029,6 +1029,9 @@ pub enum Command {
     OtherDeck(DeckVerb),
     /// **`other`** — #523, deck mode's `o`: the next deck verb goes to the other deck.
     OtherOnce,
+    /// **`visual`, `visual on`, `visual off`** — #537, deck mode's `v`: a selection from where
+    /// the focused target is to wherever the motions take it.
+    Visual(Option<bool>),
     /// **`deck a play`, `deck b load`, `deck a speed +2`** — #416. A deck is a channel of the
     /// mixer with a whole track in memory; the deck comes first because every verb needs one.
     Deck(crate::audio::deck::DeckId, DeckVerb),
