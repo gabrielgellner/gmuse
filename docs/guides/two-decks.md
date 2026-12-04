@@ -141,6 +141,11 @@ The routing and the cue mix are in view 5 with the other settings.
     k / j            a bar back / on — a bar is a line, so later is lower
     { / }            a phrase back / on, eight bars unless told otherwise
     4j, 16h, 2}      a count moves that many
+    0                its bar's downbeat
+    $                its bar's last beat
+    gg               bar 1 — the grid's first downbeat
+    G                the last bar
+    33G, 33gg        bar 33
     :phrase 16       this deck phrases in sixteens, until the next load
 
 **Transport mode while mixing is deck mode.** Listening, transport mode's letters are the player's; mixing, the player
@@ -166,6 +171,10 @@ is a second and a bar four.
 playing deck brings in its ghost — paused, at the playhead — moves that a bar, and puts the focus on it: you are working
 ahead in your headphones while the room carries on. To move a playing deck itself, choose it: `tab` round to it, or
 `:focus a`, and its motions are its own until the focus moves. `x` and `c` are always the deck's.
+
+**Bars have numbers**, the ones the beat line counts: bar 1 is the grid's first downbeat. `33G` goes to bar 33, `G` to
+the last, `gg` to the first, `0` to the 1 of the bar you are in and `$` to its last beat. Like the other motions they
+land on the downbeat when paused and keep the phase when playing, and on a playing deck they go to its ghost.
 
 A phrase is eight bars. When a track is heard phrasing in sixteens, `:phrase 16` says so for the focused deck, the beat
 line shows `phrase 16`, and `{` and `}` move by it until another track is loaded. `:phrase` alone puts eight back.

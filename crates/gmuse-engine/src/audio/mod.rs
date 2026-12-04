@@ -1315,6 +1315,15 @@ impl PlayerHandle {
                 let playing = self.deck_playing(deck);
                 d.seek(self.moved(deck, from, playing, unit, by) * rate);
             }
+            DeckOp::Go(address) => {
+                let d = self.deck(deck);
+                let Some(from) = d.place() else {
+                    return Err(DeckRefused::Empty(deck));
+                };
+                let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+                let playing = self.deck_playing(deck);
+                d.seek(self.addressed(deck, from, playing, address) * rate);
+            }
             DeckOp::Phrase(bars) => self
                 .deck(deck)
                 .phrase_bars
@@ -1357,6 +1366,52 @@ impl PlayerHandle {
         }
     }
 
+    /// **Where a bar address from `from` lands**, in seconds — #519, deck-navigation §1. Bar 1 is
+    /// the grid's first downbeat and bar n the (n−1)th after it, as the beat line counts; `0` the
+    /// downbeat of the bar `from` is in, `$` its last beat, `G` the last bar the track starts.
+    /// **A playing target keeps its phase** (N-1): it lands as far past the address as it was
+    /// past a beat, so a synced deck stays on the beat. With no grid a bar is four seconds.
+    fn addressed(
+        &self,
+        deck: deck::DeckId,
+        from: f64,
+        playing: bool,
+        address: crate::instruction::Address,
+    ) -> f64 {
+        use crate::instruction::Address;
+        let length = self.deck_duration(deck).map_or(0.0, |l| l.as_secs_f64());
+        match self.deck_grid(deck) {
+            Some(grid) => {
+                let phase = f64::from(grid.bar_phase);
+                let here = grid.beats_at(from);
+                // The bar `from` is in, as an index from bar 1 at 0.
+                let bar = ((here - phase) / 4.0 + 1e-6).floor();
+                // A hair before the end, so a track ending on a downbeat has its last bar before it.
+                let last = ((grid.beats_at(length - 1e-6) - phase) / 4.0).floor();
+                let beat = match address {
+                    Address::BarStart => bar * 4.0 + phase,
+                    Address::BarEnd => bar * 4.0 + phase + 3.0,
+                    Address::First => phase,
+                    Address::Last => last * 4.0 + phase,
+                    Address::Bar(n) => (n as f64 - 1.0) * 4.0 + phase,
+                };
+                let past = if playing { here - here.floor() } else { 0.0 };
+                grid.beat_seconds(beat + past)
+            }
+            None => {
+                let bar = (from / 4.0 + 1e-6).floor();
+                let past = if playing { from - from.floor() } else { 0.0 };
+                past + match address {
+                    Address::BarStart => bar * 4.0,
+                    Address::BarEnd => bar * 4.0 + 3.0,
+                    Address::First => 0.0,
+                    Address::Last => ((length - 1e-6).max(0.0) / 4.0).floor() * 4.0,
+                    Address::Bar(n) => (n as f64 - 1.0) * 4.0,
+                }
+            }
+        }
+    }
+
     /// **Do one thing to the focused target** — #517, deck mode's keys, resolved here against
     /// the focus this holds (transport-keymap-spec D-5). Focused on a deck it is [`Self::deck_do`];
     /// focused on a ghost, **the transport verbs are the ghost's** — play, pause, toggle and cue
@@ -1376,7 +1431,7 @@ impl PlayerHandle {
         // **A deck chosen by `tab` or `:focus` keeps its motions**, so moving a playing deck is
         // still there, and deliberate.
         if !focus.ghost()
-            && matches!(op, DeckOp::Move(..))
+            && matches!(op, DeckOp::Move(..) | DeckOp::Go(..))
             && self.deck_playing(deck)
             && !self.shared.focus_chosen.load(Ordering::Relaxed)
         {
@@ -1411,6 +1466,12 @@ impl PlayerHandle {
                 });
                 let playing = d.ghost_playing.load(Ordering::Relaxed);
                 Ghost::At(self.moved(deck, from, playing, unit, by))
+            }
+            DeckOp::Go(address) => {
+                let d = self.deck(deck);
+                let from = d.ghost_place().unwrap_or_default();
+                let playing = d.ghost_playing.load(Ordering::Relaxed);
+                Ghost::At(self.addressed(deck, from, playing, address))
             }
             DeckOp::Seek(SeekTo::Absolute(to)) => Ghost::At(to.as_secs_f64()),
             DeckOp::Seek(SeekTo::Relative(by)) => {
@@ -3187,6 +3248,104 @@ pub(crate) mod tests {
         assert_eq!(
             player.focused_do(DeckOp::Jump(4.0)),
             (DeckId::B, Err(DeckRefused::Empty(DeckId::B)))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A bar address lands on its downbeat, or keeps the phase playing** — #519, worked out by
+    /// hand at 120 with the 1 on beat 1 (bars at 0.5 s, 2.5 s, 4.5 s …) on a 60 s track. From
+    /// 3.3 s — beat 6.6, in bar 2 — paused: `0` bar 2's 1 (2.5 s), `$` its last beat (4.0 s),
+    /// `gg` bar 1 (0.5 s), `G` the last bar the track starts, bar 30 (58.5 s), `10G` 18.5 s;
+    /// playing, each 0.3 s later, as far past as 3.3 s was past its beat. No grid, from 9 s: bars
+    /// of four seconds, the last starting at 56 s for a track of exactly 60.
+    #[test]
+    fn a_bar_address_lands_on_its_downbeat() {
+        use crate::instruction::Address;
+        use deck::{DeckId, DeckNews, Grid, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-address-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 60);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let load = |grid: Option<Grid>| {
+            player
+                .load_deck(
+                    DeckId::A,
+                    track.clone(),
+                    Known {
+                        grid,
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "never loaded");
+                if let Ok(PlayerEvent::Deck {
+                    news: DeckNews::Loaded { .. },
+                    ..
+                }) = player.events().recv_timeout(Duration::from_millis(100))
+                {
+                    break;
+                }
+            }
+        };
+        load(Some(Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 1,
+            analyser: 1,
+        }));
+        let a = DeckId::A;
+        let close = |got: f64, want: f64, what: &str| {
+            assert!((got - want).abs() < 1e-6, "{what}: {got}, not {want}")
+        };
+        for (address, paused) in [
+            (Address::BarStart, 2.5),
+            (Address::BarEnd, 4.0),
+            (Address::First, 0.5),
+            (Address::Last, 58.5),
+            (Address::Bar(10), 18.5),
+        ] {
+            let what = address.label();
+            close(
+                player.addressed(a, 3.3, false, address),
+                paused,
+                &format!("paused, {what}"),
+            );
+            close(
+                player.addressed(a, 3.3, true, address),
+                paused + 0.3,
+                &format!("playing, {what}"),
+            );
+        }
+        close(
+            player.addressed(a, 2.5, false, Address::BarStart),
+            2.5,
+            "on a 1, its own bar",
+        );
+        load(None);
+        close(
+            player.addressed(a, 9.0, false, Address::BarStart),
+            8.0,
+            "no grid, 0",
+        );
+        close(
+            player.addressed(a, 9.0, false, Address::BarEnd),
+            11.0,
+            "no grid, $",
+        );
+        close(
+            player.addressed(a, 9.0, false, Address::Last),
+            56.0,
+            "no grid, G",
+        );
+        close(
+            player.addressed(a, 9.0, false, Address::Bar(3)),
+            8.0,
+            "no grid, 3G",
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

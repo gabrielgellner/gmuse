@@ -4075,6 +4075,16 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         (Command::Deck(deck, crate::cmd::DeckVerb::Move(unit, by)), Some(n)) => {
             Command::Deck(deck, crate::cmd::DeckVerb::Move(unit, by * n.max(1) as f64))
         }
+        // **`33G` is bar 33, and so is `33gg`** (#519), as vim's go to a line.
+        (
+            Command::FocusedDeck(crate::cmd::DeckVerb::Go(
+                gmuse_engine::instruction::Address::First
+                | gmuse_engine::instruction::Address::Last,
+            )),
+            Some(n),
+        ) => Command::FocusedDeck(crate::cmd::DeckVerb::Go(
+            gmuse_engine::instruction::Address::Bar(n as i64),
+        )),
         (cmd, _) => cmd,
     };
 
@@ -16851,6 +16861,13 @@ mod tests {
             ("4 j", "deck focused move bar +4"),
             ("1 6 h", "deck focused move beat -16"),
             ("2 }", "deck focused move phrase +2"),
+            // **Bar addresses** (#519): a count on `G` or `gg` is that bar.
+            ("0", "deck focused go start"),
+            ("$", "deck focused go end"),
+            ("g g", "deck focused go first"),
+            ("G", "deck focused go last"),
+            ("3 3 G", "deck focused go bar 33"),
+            ("1 2 g g", "deck focused go bar 12"),
         ] {
             let before = noted.asked().len();
             press(&mut ui, &ctx, keys);
