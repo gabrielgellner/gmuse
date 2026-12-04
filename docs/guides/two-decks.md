@@ -136,6 +136,7 @@ The routing and the cue mix are in view 5 with the other settings.
     m a              a hot cue called a, at its playhead
     ' a              back to its hot cue a
     tab              the focus to the next deck or ghost
+    gh               the focused deck's ghost in — focused — or away
     <leader><Tab>    the same, from normal mode
     h / l            a beat back / on
     k / j            a bar back / on — a bar is a line, so later is lower

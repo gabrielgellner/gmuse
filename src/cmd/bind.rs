@@ -338,6 +338,9 @@ pub const DEFAULTS: &[&str] = &[
     "bind deck $ deck focused go end",
     "bind deck \"g g\" deck focused go first",
     "bind deck G deck focused go last",
+    // **`gh` brings the focused deck's ghost in, or takes it away** (#521) — deck mode's own way,
+    // `<leader>` being normal mode's. In, the focus goes to it, so the keys move it at once.
+    "bind deck \"g h\" deck focused ghost",
     // **Hot cues as motions, and the jumplist** (#520): `]'` and `['` the next and previous hot
     // cue, `''` (the mark `'`, below) back to before the last jump, `C-o` older ones. `C-i` is
     // `Tab` to a terminal, which is the focus.

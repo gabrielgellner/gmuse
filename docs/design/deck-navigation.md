@@ -75,8 +75,10 @@ moves. It names a **target**: deck a, deck b, or a deck's ghost while it has one
 there. Focus on a ghost that is taken away falls back to its deck.
 
 **N-5. A ghost is a target, so its keys are the deck's.** Focused on a's ghost, `x` plays the ghost, `c` cues it, `j`
-moves it a bar — every motion and the transport row, with nothing of its own. The `<leader>a g` prefix (#514) keeps `g`
-to bring a ghost in and take it away; its `x`, `c`, `z` and `v` become the focused ghost's ordinary keys.
+moves it a bar — every motion and the transport row, with nothing of its own. **In deck mode `gh` brings the focused
+deck's ghost in, focused, or takes it away** (#521): deck mode is a keymap of its own and reaches no `<leader>`, so it
+needed its own way to a ghost, and a ghost brought in is one you mean to move. **`<leader>a g` keeps its keys** — `g`,
+`x`, `c`, `z`, `v` — as the one-shot form from any view, the way `<leader>a` is a deck's (decided 2026-12-04).
 
 **N-6. `o` is the other deck, once** (D-4's `Other`): `o x` starts the deck that is not focused and leaves focus where
 it was. The register-prefix pattern the spec names, on a key vim spends on something this mode has no use for. _Taste:_
