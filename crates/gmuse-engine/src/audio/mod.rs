@@ -1479,6 +1479,18 @@ impl PlayerHandle {
         }
     }
 
+    /// **Do one thing to the deck that is not focused** — #523, `o` once. The other deck of the
+    /// focus's own — deck b while a or a's ghost is focused — and the deck itself, not its
+    /// ghost: naming it is the deliberate act, so a motion on it playing is its own. The focus
+    /// does not move. Returns the deck it acted on, for a refusal to name.
+    pub fn other_do(
+        &self,
+        op: crate::instruction::DeckOp,
+    ) -> (deck::DeckId, Result<(), DeckRefused>) {
+        let other = deck::DeckId::ALL[1 - self.focus().deck().index()];
+        (other, self.deck_do(other, op))
+    }
+
     /// **Do one thing to the focused target** — #517, deck mode's keys, resolved here against
     /// the focus this holds (transport-keymap-spec D-5). Focused on a deck it is [`Self::deck_do`];
     /// focused on a ghost, **the transport verbs are the ghost's** — play, pause, toggle and cue
@@ -3372,6 +3384,54 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **`o` is the other deck, once, and the focus stays** — #523. Focused on a, `other_do`
+    /// plays b and the focus is still a; focused on a's ghost, the other is deck b, not a ghost.
+    /// The instrument is deck a, untouched.
+    #[test]
+    fn the_other_deck_once_leaves_the_focus() {
+        use crate::instruction::{DeckOp, FocusTo, Ghost, Switch};
+        use deck::{DeckId, DeckNews, Known};
+        use mixing::Focus;
+        let dir = std::env::temp_dir().join(format!("gmuse-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 30);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        for deck in DeckId::ALL {
+            player
+                .load_deck(deck, track.clone(), Known::default(), true)
+                .unwrap();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut loaded = 0;
+        while loaded < 2 {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                loaded += 1;
+            }
+        }
+        assert_eq!(player.other_do(DeckOp::Toggle), (DeckId::B, Ok(())));
+        assert!(player.deck_playing(DeckId::B), "o x did not start b");
+        assert!(!player.deck_playing(DeckId::A), "o x started a");
+        assert_eq!(player.mixing().focus, Focus::A, "the focus moved");
+        player
+            .deck_do(DeckId::A, DeckOp::Ghost(Ghost::Switch(Switch::On)))
+            .unwrap();
+        player.set_focus(FocusTo::To(Focus::AGhost)).unwrap();
+        assert_eq!(player.other_do(DeckOp::Toggle), (DeckId::B, Ok(())));
+        assert!(
+            !player.deck_playing(DeckId::B),
+            "from a's ghost, the other is not b"
+        );
+        assert_eq!(player.mixing().focus, Focus::AGhost);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// **The focused target takes deck mode's verbs** — #517. Focused on deck a, `toggle` plays
     /// and pauses the deck. Focused on a's ghost, the transport verbs are the ghost's — `toggle`
     /// plays the ghost and **not the deck**, a jump moves the ghost — while the fader, a channel
@@ -3653,10 +3713,10 @@ pub(crate) mod tests {
             jumps + 1,
             "playing, no jump posted"
         );
-        assert_eq!(
-            f64::from_bits(d.jump_by.load(Ordering::Relaxed)) / 48_000.0,
-            16.0
-        );
+        // A phrase at 120 is 16 s, worked out from where the deck happens to be: so to a
+        // rounding, not to the bit.
+        let posted = f64::from_bits(d.jump_by.load(Ordering::Relaxed)) / 48_000.0;
+        assert!((posted - 16.0).abs() < 1e-9, "posted {posted}, not 16");
         assert_eq!(
             d.jump_unit.load(Ordering::Relaxed),
             4,

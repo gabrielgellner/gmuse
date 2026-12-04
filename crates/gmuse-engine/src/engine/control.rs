@@ -548,6 +548,19 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 false
             }
             // **The focused target** (#517): as a deck is, the refusal naming the deck it was.
+            // **The other deck, once** (#523): as the focused, the refusal naming the deck.
+            Ok(Ask::Do(Instruction::Other(op))) => {
+                held.resuming = None;
+                if let (deck, Err(why)) = player.other_do(op)
+                    && let Some(engine) = engine.get().and_then(|weak| weak.upgrade())
+                {
+                    engine.publish(&Event::new(
+                        Topic::Engine,
+                        serde_json::json!({ "deck": deck.label(), "refused": why.to_string() }),
+                    ));
+                }
+                false
+            }
             Ok(Ask::Do(Instruction::Focused(op))) => {
                 held.resuming = None;
                 if let (deck, Err(why)) = player.focused_do(op)
@@ -1444,6 +1457,10 @@ fn apply(
             false
         }
         // The loop above takes the focused target first, to say a refusal; for any other caller.
+        Instruction::Other(op) => {
+            let _ = player.other_do(op);
+            false
+        }
         Instruction::Focused(op) => {
             let _ = player.focused_do(op);
             false

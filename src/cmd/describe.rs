@@ -114,6 +114,10 @@ pub fn describe(cmd: &Command) -> String {
         Command::Zoom(crate::cmd::ZoomTo::Whole) => "the whole track".into(),
         Command::Zoom(crate::cmd::ZoomTo::Phrase) => "a phrase across".into(),
         // **The named deck's words, for whichever has the focus** (#517).
+        Command::OtherDeck(verb) => describe(&Command::Deck(crate::audio::deck::DeckId::A, *verb))
+            .replace("deck a's", "the other deck's")
+            .replace("deck a", "the other deck"),
+        Command::OtherOnce => "the next key to the other deck, once".into(),
         Command::FocusedDeck(verb) => {
             describe(&Command::Deck(crate::audio::deck::DeckId::A, *verb))
                 .replace("deck a's", "the focused deck's")

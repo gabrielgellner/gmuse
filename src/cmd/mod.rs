@@ -1024,6 +1024,11 @@ pub enum Command {
     /// **`deck focused toggle`** — #517: a deck verb for whichever deck or ghost has the focus,
     /// resolved by the engine (transport-keymap-spec D-5), never by the view.
     FocusedDeck(DeckVerb),
+    /// **`deck other toggle`** — #523: a deck verb for the deck that is not focused, once; the
+    /// focus stays. Resolved by the engine, as `focused` is.
+    OtherDeck(DeckVerb),
+    /// **`other`** — #523, deck mode's `o`: the next deck verb goes to the other deck.
+    OtherOnce,
     /// **`deck a play`, `deck b load`, `deck a speed +2`** — #416. A deck is a channel of the
     /// mixer with a whole track in memory; the deck comes first because every verb needs one.
     Deck(crate::audio::deck::DeckId, DeckVerb),

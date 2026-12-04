@@ -93,6 +93,9 @@ pub enum Instruction {
     /// **Something done to the focused target** — #517, deck mode's keys. The engine resolves
     /// the focus where it holds it (D-5); on a ghost, the transport verbs are the ghost's.
     Focused(DeckOp),
+    /// **Something done to the deck that is not focused, once** — #523, `o`: the focus stays
+    /// where it is (transport-keymap-spec D-4's `Other`), resolved where the focus is held.
+    Other(DeckOp),
     /// Skip forward, which the engine answers from the queue it owns.
     Next,
     /// **And backward, which is the pool's previous.** Not the inverse of `Next`:

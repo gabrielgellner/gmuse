@@ -299,6 +299,11 @@ pub trait Transport {
         Err("no decks here to focus".into())
     }
 
+    /// **Something done to the deck not focused, once** — #523. Refused by default, as `focus`.
+    fn deck_other(&self, _verb: crate::cmd::DeckVerb) -> Result<(), String> {
+        Err("no decks here to act on".into())
+    }
+
     /// **Something done to the focused deck or ghost** — #517, deck mode's keys. The engine
     /// resolves the focus (D-5); `Err` is why not. Refused by default, as `focus` is.
     fn deck_focused(&self, _verb: crate::cmd::DeckVerb) -> Result<(), String> {
@@ -547,6 +552,17 @@ impl Transport for crate::audio::PlayerHandle {
     }
     fn focus(&self, to: gmuse_engine::instruction::FocusTo) -> Result<(), String> {
         crate::audio::PlayerHandle::set_focus(self, to).map_err(|e| e.to_string())
+    }
+    fn deck_other(&self, verb: crate::cmd::DeckVerb) -> Result<(), String> {
+        match crate::cmd::instruction::instruction_of(&crate::cmd::Command::OtherDeck(verb)) {
+            Ok(gmuse_engine::instruction::Instruction::Other(op)) => {
+                crate::audio::PlayerHandle::other_do(self, op)
+                    .1
+                    .map_err(|e| e.to_string())
+            }
+            Ok(_) => Ok(()),
+            Err(why) => Err(why.into()),
+        }
     }
     fn deck_focused(&self, verb: crate::cmd::DeckVerb) -> Result<(), String> {
         // Through the same translation an engine applies, so the two cannot differ.

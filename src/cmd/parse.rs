@@ -70,6 +70,7 @@ pub const VERBS: &[&str] = &[
     "phrase",
     "zoom",
     "follow",
+    "other",
     "deck",
     "split",
     "sweep",
@@ -289,6 +290,21 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
             ),
         }),
         // **The focused deck** (#517): any deck verb, for the target the engine has focused.
+        // **The other deck, once** (#523).
+        "deck" if rest.split_whitespace().next() == Some("other") => {
+            let verb = rest.trim_start().trim_start_matches("other");
+            let (_, verb) = deck_spec(&format!("a {verb}"))?;
+            Command::OtherDeck(verb)
+        }
+        "other" => {
+            if !rest.trim().is_empty() {
+                return Err(ParseError::Bad(
+                    rest.trim().into(),
+                    "other, with nothing after it",
+                ));
+            }
+            Command::OtherOnce
+        }
         "deck" if rest.split_whitespace().next() == Some("focused") => {
             let verb = rest.trim_start().trim_start_matches("focused");
             let (_, verb) = deck_spec(&format!("a {verb}"))?;
@@ -1564,6 +1580,9 @@ pub fn format(cmd: &Command) -> String {
         // **As the named deck's, with the target swapped** (#517), so the two cannot drift.
         Command::FocusedDeck(verb) => format(&Command::Deck(crate::audio::deck::DeckId::A, *verb))
             .replacen("deck a ", "deck focused ", 1),
+        Command::OtherDeck(verb) => format(&Command::Deck(crate::audio::deck::DeckId::A, *verb))
+            .replacen("deck a ", "deck other ", 1),
+        Command::OtherOnce => "other".into(),
         Command::Follow(None) => "follow".into(),
         Command::Follow(Some(crate::cmd::Follow::Page)) => "follow page".into(),
         Command::Follow(Some(crate::cmd::Follow::Scroll)) => "follow scroll".into(),
@@ -1909,6 +1928,9 @@ mod tests {
                     DeckVerb::Go(gmuse_engine::instruction::Address::BarStart),
                 ),
             ),
+            // **The other deck, once** (#523).
+            ("deck other toggle", Command::OtherDeck(DeckVerb::Toggle)),
+            ("other", Command::OtherOnce),
             // **The focused deck** (#517): any deck verb, the target left to the engine.
             (
                 "deck focused toggle",
@@ -2051,6 +2073,8 @@ mod tests {
             "deck a go first last",
             "deck a back now",
             "deck a older still",
+            "other deck",
+            "deck other",
             "deck a ghost +",
             "deck a ghost -0",
         ] {

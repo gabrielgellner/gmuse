@@ -586,6 +586,14 @@ impl Transport for Remote {
         Ok(())
     }
 
+    /// The engine's other deck, once — #523. A refusal comes back as news.
+    fn deck_other(&self, verb: crate::cmd::DeckVerb) -> Result<(), String> {
+        self.line(&crate::cmd::parse::format(&crate::cmd::Command::OtherDeck(
+            verb,
+        )));
+        Ok(())
+    }
+
     /// The engine's focused deck — #517. A refusal comes back as news.
     fn deck_focused(&self, verb: crate::cmd::DeckVerb) -> Result<(), String> {
         self.line(&crate::cmd::parse::format(

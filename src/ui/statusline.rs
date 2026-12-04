@@ -84,11 +84,17 @@ pub fn status<'a>(ui: &'a Ui, ctx: &Context<'_>) -> Paragraph<'a> {
         crate::cmd::Mode::Normal => (" NORMAL ".to_string(), Role::BadgeNormal),
         // **Deck mode names the deck its keys move** (#517, deck-navigation N-7).
         crate::cmd::Mode::Transport if ui.context() == crate::cmd::Context::Deck => {
-            let focus = ctx
-                .player
-                .and_then(|p| p.mixing())
-                .map_or("a", |m| m.focus.label());
-            (format!(" DECK {focus} "), Role::BadgeTransport)
+            let focus = ctx.player.and_then(|p| p.mixing()).map(|m| m.focus);
+            // **`o` waiting says which deck the next key goes to** (#523, O-1): the other.
+            let badge = match focus {
+                Some(f) if ui.other_once => format!(
+                    " DECK {} once ",
+                    crate::audio::deck::DeckId::ALL[1 - f.deck().index()].label()
+                ),
+                Some(f) => format!(" DECK {} ", f.label()),
+                None => " DECK a ".into(),
+            };
+            (badge, Role::BadgeTransport)
         }
         crate::cmd::Mode::Transport => (" TRANSPORT ".to_string(), Role::BadgeTransport),
     };
