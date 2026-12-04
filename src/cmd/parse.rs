@@ -67,6 +67,7 @@ pub const VERBS: &[&str] = &[
     "dj",
     "listen",
     "focus",
+    "phrase",
     "deck",
     "split",
     "sweep",
@@ -271,6 +272,8 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "record" => Command::Record(record_spec(rest)?),
         "dj" => Command::Enter(crate::audio::Mode::Dj),
         "listen" => Command::Enter(crate::audio::Mode::Listen),
+        // **The focused deck's phrase** (#518): `:phrase 16`, as heard.
+        "phrase" => Command::FocusedDeck(crate::cmd::DeckVerb::Phrase(phrase_spec(rest)?)),
         // **The focus** (#516): a target, or the next one.
         "focus" => Command::Focus(match rest.trim() {
             "" | "next" => gmuse_engine::instruction::FocusTo::Next,
@@ -775,7 +778,7 @@ fn record_spec(rest: &str) -> Result<bool, ParseError> {
 /// the verb's argument spelled as the player's own verb spells it.
 fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::DeckVerb), ParseError> {
     use crate::cmd::DeckVerb;
-    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync, keylock, jump, trim, eq, sweep, jog, mark, recall or ghost";
+    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync, keylock, jump, trim, eq, sweep, jog, mark, recall, ghost, move or phrase";
     let rest = rest.trim();
     let (which, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     if which.is_empty() {
@@ -856,6 +859,33 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
                 }
             }
         }
+        // **A motion** (#518): a unit and a number of steps, signed or forward.
+        "move" => {
+            let mut words = arg.split_whitespace();
+            let unit = words
+                .next()
+                .and_then(gmuse_engine::instruction::Unit::parse)
+                .ok_or_else(|| {
+                    ParseError::Bad(arg.into(), "move beat, bar or phrase, and steps")
+                })?;
+            let steps = match words.next() {
+                None => 1.0,
+                Some(n) => match n.trim_start_matches('+').parse::<f64>() {
+                    Ok(by) if by.is_finite() && by != 0.0 => by,
+                    _ => {
+                        return Err(ParseError::Bad(
+                            n.into(),
+                            "move and a number of steps, like -1 or +4",
+                        ));
+                    }
+                },
+            };
+            if words.next().is_some() {
+                return Err(ParseError::Bad(arg.into(), "move, a unit, and steps"));
+            }
+            DeckVerb::Move(unit, steps)
+        }
+        "phrase" => DeckVerb::Phrase(phrase_spec(arg)?),
         // **The ghost** (#514): a switch, a time, or a signed number of steps — the sign is
         // what tells `ghost +8` (move it) from `ghost 8` (eight seconds in).
         "ghost" => DeckVerb::Ghost(match arg {
@@ -973,6 +1003,21 @@ fn deck_kill(rest: &str) -> Result<Option<Command>, ParseError> {
         deck,
         crate::cmd::param::DeckKnob::Eq(band),
     )))))
+}
+
+/// **A phrase length in bars** — #518: a whole number from 1 to 64, or nothing for the
+/// default back.
+fn phrase_spec(rest: &str) -> Result<u8, ParseError> {
+    if rest.trim().is_empty() {
+        return Ok(crate::audio::deck::PHRASE_BARS);
+    }
+    match rest.trim().parse::<u8>() {
+        Ok(bars @ 1..=64) => Ok(bars),
+        _ => Err(ParseError::Bad(
+            rest.trim().into(),
+            "phrase and a number of bars, 1 to 64",
+        )),
+    }
 }
 
 /// `keylock`, `keylock on`, `keylock off` — #501: bare flips it.
@@ -1445,6 +1490,9 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Play(Some(false))) => "ghost pause".into(),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Play(None)) => "ghost toggle".into(),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Cue) => "ghost cue".into(),
+                DeckVerb::Move(unit, by) if *by > 0.0 => format!("move {} +{by}", unit.label()),
+                DeckVerb::Move(unit, by) => format!("move {} {by}", unit.label()),
+                DeckVerb::Phrase(bars) => format!("phrase {bars}"),
             };
             format!("deck {} {said}", deck.label())
         }
@@ -1731,6 +1779,30 @@ mod tests {
                 "deck a keylock on",
                 Command::Deck(DeckId::A, DeckVerb::KeyLock(Some(true))),
             ),
+            // **Motions and the phrase** (#518): a unit and steps, forward when unsigned.
+            (
+                "deck a move bar +4",
+                Command::Deck(
+                    DeckId::A,
+                    DeckVerb::Move(gmuse_engine::instruction::Unit::Bar, 4.0),
+                ),
+            ),
+            (
+                "deck focused move beat -1",
+                Command::FocusedDeck(DeckVerb::Move(gmuse_engine::instruction::Unit::Beat, -1.0)),
+            ),
+            (
+                "deck b move phrase",
+                Command::Deck(
+                    DeckId::B,
+                    DeckVerb::Move(gmuse_engine::instruction::Unit::Phrase, 1.0),
+                ),
+            ),
+            (
+                "deck a phrase 16",
+                Command::Deck(DeckId::A, DeckVerb::Phrase(16)),
+            ),
+            ("phrase 32", Command::FocusedDeck(DeckVerb::Phrase(32))),
             // **The focused deck** (#517): any deck verb, the target left to the engine.
             (
                 "deck focused toggle",
@@ -1859,6 +1931,13 @@ mod tests {
             "deck a ghost maybe",
             "deck focused",
             "deck focused fly",
+            "deck a move",
+            "deck a move furlong 2",
+            "deck a move bar 0",
+            "deck a move bar 2 3",
+            "deck a phrase 0",
+            "deck a phrase 65",
+            "phrase eight",
             "deck a ghost +",
             "deck a ghost -0",
         ] {

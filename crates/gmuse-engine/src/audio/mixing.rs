@@ -20,6 +20,10 @@ fn on() -> bool {
     true
 }
 
+fn eight() -> u8 {
+    super::deck::PHRASE_BARS
+}
+
 /// Every knob, as the engine has it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mixing {
@@ -127,6 +131,9 @@ pub struct Deck {
     /// **Whether the ghost plays** — its own transport, apart from `playing`.
     #[serde(default)]
     pub ghost_playing: bool,
+    /// **Its phrase, in bars** — #518: what `:phrase` set, or the default, eight.
+    #[serde(default = "eight")]
+    pub phrase: u8,
 }
 
 /// **A focus target** — #516: deck a or b, or one's ghost. On the wire as `"a"`, `"b"`,
@@ -300,6 +307,7 @@ mod tests {
             filter: 0.0,
             ghost: None,
             ghost_playing: false,
+            phrase: 8,
         };
         Mixing {
             focus: Focus::A,

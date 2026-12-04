@@ -4043,6 +4043,19 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
     // One place, so a new editing command cannot forget to be undoable.
     remember(ui, &cmd);
 
+    // **A count moves a deck that many** — #518, D-18: `4j` is four bars, the count landing in
+    // the motion's steps rather than running it four times, so the engine resolves one move
+    // from one place.
+    let cmd = match (cmd, count) {
+        (Command::FocusedDeck(crate::cmd::DeckVerb::Move(unit, by)), Some(n)) => {
+            Command::FocusedDeck(crate::cmd::DeckVerb::Move(unit, by * n.max(1) as f64))
+        }
+        (Command::Deck(deck, crate::cmd::DeckVerb::Move(unit, by)), Some(n)) => {
+            Command::Deck(deck, crate::cmd::DeckVerb::Move(unit, by * n.max(1) as f64))
+        }
+        (cmd, _) => cmd,
+    };
+
     // **In the mixer a motion keeps to its strip** — #496. The strips stand side by side, so
     // `G` on deck a is the bottom of deck a, not deck b's last field; `h` and `l` cross.
     if ui.view() == View::Mixer
@@ -15297,6 +15310,7 @@ mod tests {
             filter: 0.0,
             ghost: None,
             ghost_playing: false,
+            phrase: 8,
         };
         let noted = Noted::default();
         *noted.3.lock().unwrap() = Some(Mixing {
@@ -15565,6 +15579,7 @@ mod tests {
             filter: 0.0,
             ghost: None,
             ghost_playing: false,
+            phrase: 8,
         };
         Mixing {
             focus: crate::audio::mixing::Focus::A,
@@ -16503,6 +16518,73 @@ mod tests {
         );
     }
 
+    /// **Deck mode's motions, with counts** — #518. `h l k j { }` send one motion each, `4j`
+    /// sends one of four bars rather than four of one, and `:phrase 16` goes to the focused
+    /// deck; the beat line says a phrase that is not eight, and nothing when it is.
+    #[test]
+    fn deck_modes_motions_take_counts() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        mixing.decks[0].grid = Some(crate::audio::deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        *noted.3.lock().unwrap() = Some(mixing);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        follow_the_meters(&mut ui, &ctx);
+        ui.mode = crate::cmd::Mode::Transport;
+        for (keys, want) in [
+            ("h", "deck focused move beat -1"),
+            ("l", "deck focused move beat +1"),
+            ("k", "deck focused move bar -1"),
+            ("j", "deck focused move bar +1"),
+            ("{", "deck focused move phrase -1"),
+            ("}", "deck focused move phrase +1"),
+            ("4 j", "deck focused move bar +4"),
+            ("1 6 h", "deck focused move beat -16"),
+            ("2 }", "deck focused move phrase +2"),
+        ] {
+            let before = noted.asked().len();
+            press(&mut ui, &ctx, keys);
+            let sent = noted.asked()[before..].to_vec();
+            assert_eq!(sent, [want], "{keys:?}");
+        }
+        press(&mut ui, &ctx, "escape");
+        press(&mut ui, &ctx, "<leader> 4");
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(out.contains("bar "), "no beat line to read:\n{out}");
+        assert!(
+            !out.contains("phrase"),
+            "the default phrase is said:\n{out}"
+        );
+        ui.mode = crate::cmd::Mode::Normal;
+        execute(
+            &mut ui,
+            &ctx,
+            crate::cmd::parse::command("phrase 16").unwrap(),
+        );
+        assert!(
+            noted.asked().iter().any(|a| a == "deck focused phrase 16"),
+            "{:?}",
+            noted.asked()
+        );
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].phrase = 16;
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains("phrase 16"),
+            "a phrase of sixteen is not said:\n{out}"
+        );
+    }
+
     /// **Transport mode while mixing is deck mode** — #517, deck-navigation N-8. Mixing, the
     /// badge says `DECK a`, `x` is the focused deck's toggle, `m a` its mark and `Tab` the
     /// focus — each seen to reach the transport as the line it sends. **Listening, the same
@@ -16532,7 +16614,7 @@ mod tests {
         for (keys, want) in [
             ("x", "deck focused toggle"),
             ("c", "deck focused cue"),
-            ("z", "deck focused jump -4"),
+            ("z", "deck focused move bar -1"),
             ("m a", "deck focused mark a"),
             ("' a", "deck focused recall a"),
             ("tab", "focus next"),

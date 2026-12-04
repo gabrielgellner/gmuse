@@ -21,7 +21,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
@@ -44,6 +44,10 @@ const RETIRE_SLOTS: usize = 2 * LOAD_SLOTS;
 /// How often the loader looks for buffers to free and loads that arrived, when nobody is
 /// asking it for anything.
 const LOADER_TICK: Duration = Duration::from_millis(50);
+
+/// **A phrase, in bars, unless a deck is told otherwise** — #518, `deck-navigation.md` N-10:
+/// eight is the common case in the music this is for.
+pub const PHRASE_BARS: u8 = 8;
 
 /// Which deck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -208,6 +212,12 @@ pub struct DeckShared {
     pub ghost_to: AtomicU64,
     /// **Where the ghost is**, in source frames: the render step's.
     pub ghost_at: AtomicU64,
+    /// **The last of `seek_seq` the render step has done** (#518), as `ghost_done` is the
+    /// ghost's: so a motion made before the last has landed moves on from where it is going.
+    pub seek_done: AtomicU64,
+    /// **This deck's phrase, in bars** — #518, `deck-navigation.md` N-10: 0 for
+    /// [`PHRASE_BARS`], else what `:phrase` set. A load puts the default back.
+    pub phrase_bars: AtomicU8,
     /// **The last of `ghost_seq` the render step has done** (#517), so the handle can tell a
     /// move still on its way from one that has landed, and move on from where it is going.
     pub ghost_done: AtomicU64,
@@ -246,6 +256,8 @@ impl DeckShared {
             ghost_to: AtomicU64::new(0.0f64.to_bits()),
             ghost_at: AtomicU64::new(0.0f64.to_bits()),
             ghost_done: AtomicU64::new(0),
+            seek_done: AtomicU64::new(0),
+            phrase_bars: AtomicU8::new(0),
         }
     }
 
@@ -264,6 +276,32 @@ impl DeckShared {
         self.seek_to
             .store(to.max(earliest).to_bits(), Ordering::Relaxed);
         self.seek_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// **Where the playhead is going, in seconds** (#518): where it was last sent while the
+    /// render step has not yet put it there, and where it is once it has — as
+    /// [`Self::ghost_place`] is the ghost's. `None` with nothing loaded.
+    pub fn place(&self) -> Option<f64> {
+        let rate = self.source_rate.load(Ordering::Relaxed);
+        if rate == 0 {
+            return None;
+        }
+        let pending =
+            self.seek_seq.load(Ordering::Acquire) != self.seek_done.load(Ordering::Acquire);
+        let frames = if pending {
+            f64::from_bits(self.seek_to.load(Ordering::Relaxed))
+        } else {
+            self.playhead()
+        };
+        Some(frames / f64::from(rate))
+    }
+
+    /// **This deck's phrase, in bars** — #518: what `:phrase` set, or [`PHRASE_BARS`].
+    pub fn phrase(&self) -> u8 {
+        match self.phrase_bars.load(Ordering::Relaxed) {
+            0 => PHRASE_BARS,
+            bars => bars,
+        }
     }
 
     /// **Ask the render step to put the ghost here** (#514), in source frames — as far back as
@@ -745,6 +783,9 @@ impl Decks {
             to.playhead.store(0.0f64.to_bits(), Ordering::Relaxed);
             // A seek asked for the track this replaces is not one for this track.
             slot.serviced = to.seek_seq.load(Ordering::Acquire);
+            to.seek_done.store(slot.serviced, Ordering::Release);
+            // **The default phrase again** (#518): the last track's was a fact about it.
+            to.phrase_bars.store(0, Ordering::Relaxed);
             slot.playhead = 0.0;
             slot.held = None;
             slot.unlock();
@@ -800,6 +841,7 @@ impl Decks {
         deck.playhead = frame;
         deck.unlock();
         deck.serviced = to.seek_seq.load(Ordering::Acquire);
+        to.seek_done.store(deck.serviced, Ordering::Release);
         to.playhead.store(frame.to_bits(), Ordering::Relaxed);
         to.playing.store(playing, Ordering::Relaxed);
     }
@@ -1136,6 +1178,7 @@ fn render(
     let asked = shared.seek_seq.load(Ordering::Acquire);
     if asked != deck.serviced {
         deck.serviced = asked;
+        shared.seek_done.store(asked, Ordering::Release);
         deck.playhead =
             f64::from_bits(shared.seek_to.load(Ordering::Relaxed)).clamp(earliest, frames);
         // The audio either side of a seek is unrelated: fade in rather than splice.

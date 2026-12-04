@@ -656,6 +656,11 @@ fn beat_line(theme: &theme::Theme, deck: &crate::audio::mixing::Deck) -> Line<'s
         });
     }
     spans.push(Span::styled(format!(" bar {bar}"), dim));
+    // **A phrase not the default's is said** (#518, N-10): `:phrase 16` was heard, and the
+    // braces move by it.
+    if deck.phrase != crate::audio::deck::PHRASE_BARS {
+        spans.push(Span::styled(format!("  phrase {}", deck.phrase), text));
+    }
     if deck.sync {
         spans.push(Span::styled("  sync", lit));
     }
