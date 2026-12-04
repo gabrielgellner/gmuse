@@ -4594,7 +4594,11 @@ fn run_engine(
                 // programme asks for the player (`library.open` on this device), and this is the
                 // one place that holds the library; the control thread gets a path it can hand
                 // to the loader and never derives one.
-                Call::DeckOverview { deck, detail } => {
+                Call::DeckOverview {
+                    deck,
+                    detail,
+                    window,
+                } => {
                     let Some(deck) = gmuse::audio::deck::DeckId::parse(&deck) else {
                         return Err(RpcError::invalid_params(
                             "deck",
@@ -4605,6 +4609,7 @@ fn run_engine(
                     if !self.control.ask(gmuse::engine::control::Ask::DeckOverview {
                         deck,
                         detail,
+                        window: window.map(|w| (w.from, w.to, w.width)),
                         reply: tx,
                     }) {
                         return Err(RpcError::new(code::INTERNAL, "the player is not running"));

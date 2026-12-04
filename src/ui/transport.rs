@@ -382,6 +382,18 @@ pub trait Transport {
         None
     }
 
+    /// **`width` peaks across a window of what is on a deck** — #545, the deck editor's zoom.
+    /// `None` where there is nothing to ask, and the editor draws from the detail instead.
+    fn deck_peaks(
+        &self,
+        _deck: crate::audio::deck::DeckId,
+        _from: f64,
+        _to: f64,
+        _width: usize,
+    ) -> Option<crate::audio::deck::Overview> {
+        None
+    }
+
     /// Move the fader by `by`, resolved **where the value lives** — #366.
     ///
     /// Not `set_volume(volume() + by)` at the call site. That is D-8's read-modify-write:
@@ -592,6 +604,15 @@ impl Transport for crate::audio::PlayerHandle {
         deck: crate::audio::deck::DeckId,
     ) -> Option<crate::audio::deck::Overview> {
         crate::audio::PlayerHandle::deck_detail(self, deck)
+    }
+    fn deck_peaks(
+        &self,
+        deck: crate::audio::deck::DeckId,
+        from: f64,
+        to: f64,
+        width: usize,
+    ) -> Option<crate::audio::deck::Overview> {
+        crate::audio::PlayerHandle::deck_peaks(self, deck, from, to, width)
     }
     fn underruns(&self) -> u32 {
         crate::audio::PlayerHandle::underruns(self)

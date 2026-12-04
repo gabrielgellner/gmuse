@@ -68,6 +68,7 @@ pub const VERBS: &[&str] = &[
     "listen",
     "focus",
     "phrase",
+    "zoom",
     "deck",
     "split",
     "sweep",
@@ -272,6 +273,8 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "record" => Command::Record(record_spec(rest)?),
         "dj" => Command::Enter(crate::audio::Mode::Dj),
         "listen" => Command::Enter(crate::audio::Mode::Listen),
+        // **The deck editor's zoom** (#545), a view's own.
+        "zoom" => Command::Zoom(zoom_spec(rest)?),
         // **The focused deck's phrase** (#518): `:phrase 16`, as heard.
         "phrase" => Command::FocusedDeck(crate::cmd::DeckVerb::Phrase(phrase_spec(rest)?)),
         // **The focus** (#516): a target, or the next one.
@@ -1005,6 +1008,22 @@ fn deck_kill(rest: &str) -> Result<Option<Command>, ParseError> {
     )))))
 }
 
+/// `zoom in`, `out`, `whole`, `phrase` — #545; bare is a phrase across.
+fn zoom_spec(rest: &str) -> Result<crate::cmd::ZoomTo, ParseError> {
+    Ok(match rest.trim() {
+        "in" => crate::cmd::ZoomTo::In,
+        "out" => crate::cmd::ZoomTo::Out,
+        "whole" => crate::cmd::ZoomTo::Whole,
+        "" | "phrase" => crate::cmd::ZoomTo::Phrase,
+        other => {
+            return Err(ParseError::Bad(
+                other.into(),
+                "zoom in, out, whole or phrase",
+            ));
+        }
+    })
+}
+
 /// **A phrase length in bars** — #518: a whole number from 1 to 64, or nothing for the
 /// default back.
 fn phrase_spec(rest: &str) -> Result<u8, ParseError> {
@@ -1499,6 +1518,15 @@ pub fn format(cmd: &Command) -> String {
         // **As the named deck's, with the target swapped** (#517), so the two cannot drift.
         Command::FocusedDeck(verb) => format(&Command::Deck(crate::audio::deck::DeckId::A, *verb))
             .replacen("deck a ", "deck focused ", 1),
+        Command::Zoom(to) => format!(
+            "zoom {}",
+            match to {
+                crate::cmd::ZoomTo::In => "in",
+                crate::cmd::ZoomTo::Out => "out",
+                crate::cmd::ZoomTo::Whole => "whole",
+                crate::cmd::ZoomTo::Phrase => "phrase",
+            }
+        ),
         Command::Enter(mode) => mode.label().into(),
         Command::Focus(gmuse_engine::instruction::FocusTo::Next) => "focus next".into(),
         Command::Focus(gmuse_engine::instruction::FocusTo::To(focus)) => {

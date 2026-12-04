@@ -309,12 +309,17 @@ pub const DEFAULTS: &[&str] = &[
     // ── deck mode (#517) ───────────────────────────────────────────────────
     // Transport mode while mixing, `deck-navigation.md` §4: the player is silent then, so
     // the bare letters move the focused deck — or its ghost, focused on one. The row is
-    // D-7's: `z` a bar back, `x` play, `c` cue. `v` is kept for visual mode (#537).
+    // D-7's `x` play and `c` cue. `v` is kept for visual mode (#537).
     "bind deck escape mode normal",
     "bind deck x deck focused toggle",
     "bind deck space deck focused toggle",
     "bind deck c deck focused cue",
-    "bind deck z deck focused move bar -1",
+    // **`z` is vim's view prefix** (#545): `zi` and `zo` zoom the editor by two, `zO` shows the
+    // whole track and `zv` a phrase across. `k` is a bar back, which `z` was until then.
+    "bind deck \"z i\" zoom in",
+    "bind deck \"z o\" zoom out",
+    "bind deck \"z O\" zoom whole",
+    "bind deck \"z v\" zoom phrase",
     // **The motions** (#518), a track as a buffer: a beat is a column (`h` `l`), a bar a line
     // (`k` `j`, later is lower), a phrase a paragraph (`{` `}`). Each takes a count, `4j`.
     // Paused they land on the grid; playing they keep the phase.
