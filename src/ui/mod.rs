@@ -10,6 +10,7 @@
 /// path is not worth churning.
 pub use gmuse_library::fold;
 mod align;
+mod editor;
 pub mod graphics;
 pub mod holding;
 pub mod holding_remote;
@@ -929,6 +930,10 @@ pub struct Ui {
     /// **The images a draw asked for, and what the terminal already has** — sent between
     /// frames, by the loop that owns the terminal.
     pub pictures: std::cell::RefCell<graphics::Pictures>,
+    /// **The deck editor's page, as last drawn** (#544), by what it shows: the playhead's and
+    /// the ghost's cells are cut from it every frame, and painting the page that often would be
+    /// the cost the page was made to avoid.
+    pub editor_page: std::cell::RefCell<Option<(u64, graphics::Picture)>>,
     /// **A cell's size in the terminal's pixels**, read before each frame where images are
     /// drawn, so a picture is made at the size it is shown and never scaled.
     pub cell: waveform::Cell,
@@ -1062,6 +1067,7 @@ impl Ui {
             meter_at: None,
             graphics: false,
             pictures: std::cell::RefCell::default(),
+            editor_page: std::cell::RefCell::default(),
             cell: waveform::Cell::default(),
             // **The fact log starts folded** (#128). Eleven facts is fine
             // and eleven hundred is not, and what a reader opened the panel
@@ -4405,6 +4411,11 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         },
         Command::Mode(want) => {
             ui.mode = want;
+            // **Deck mode's surface is in view 4** (#544, deck-editor E-3): entering it while
+            // mixing goes there, where the editor takes the strips' place.
+            if want == crate::cmd::Mode::Transport && ui.live == crate::audio::Mode::Dj {
+                ui.set_view(View::Mixer);
+            }
             // A part-typed chord belongs to the keymap it was started in.
             ui.pending.clear();
             ui.count = None;
@@ -15311,6 +15322,7 @@ mod tests {
             ghost: None,
             ghost_playing: false,
             phrase: 8,
+            cue: 0.0,
         };
         let noted = Noted::default();
         *noted.3.lock().unwrap() = Some(Mixing {
@@ -15580,6 +15592,7 @@ mod tests {
             ghost: None,
             ghost_playing: false,
             phrase: 8,
+            cue: 0.0,
         };
         Mixing {
             focus: crate::audio::mixing::Focus::A,
@@ -16516,6 +16529,84 @@ mod tests {
             !sent.contains(&format!("i={},", 0x42_00)),
             "the whole waveform was sent again for the line's move"
         );
+    }
+
+    /// **Deck mode's surface is the editor, in view 4 in the strips' place** — #544, E-2, E-3.
+    /// From the library, deck mode goes to view 4 and draws the editor on the focused deck: its
+    /// title, its readouts, and no strip's fields. `escape` brings the strips back. In pixels the
+    /// page is placed with the playhead's cell in it; moving the playhead within the page sends
+    /// only that cell, and moving it past the page's end sends the page again — the instrument
+    /// that "only the cell" is a page not re-sent rather than nothing sent at all.
+    #[test]
+    fn deck_modes_surface_is_the_editor_in_view_four() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        mixing.decks[0].grid = Some(crate::audio::deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        mixing.decks[0].at = Some(2.0);
+        *noted.3.lock().unwrap() = Some(mixing);
+        noted.5.lock().unwrap()[0] = Some((0..512).map(|i| (i % 255) as u8).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        follow_the_meters(&mut ui, &ctx);
+        assert_eq!(ui.view(), View::Tree);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        assert_eq!(ui.view(), View::Mixer, "deck mode did not go to view 4");
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains("deck a ◆"),
+            "no editor on the focused deck:\n{out}"
+        );
+        assert!(
+            out.contains("bar 2.1") && out.contains("page 1 of"),
+            "no readouts:\n{out}"
+        );
+        assert!(!out.contains("trim"), "the strips are still drawn:\n{out}");
+        press(&mut ui, &ctx, "escape");
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains("trim") && !out.contains("page 1 of"),
+            "the strips are not back:\n{out}"
+        );
+
+        // **In pixels: the page once, the playhead's cell as it moves, the page as it turns.**
+        ui.graphics = true;
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        let sent = |ui: &Ui| {
+            let mut out = Vec::new();
+            ui.pictures.borrow_mut().send(&mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let page = format!("i={},", editor::PAGE_ID);
+        let head = format!("i={},", editor::PAGE_ID + 1);
+        let _ = render(&ui, &ctx, 130, 34);
+        let first = sent(&ui);
+        assert!(
+            first.contains(&page) && first.contains(&head),
+            "nothing placed"
+        );
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].at = Some(5.0);
+        let _ = render(&ui, &ctx, 130, 34);
+        let moved = sent(&ui);
+        assert!(moved.contains(&head), "the playhead's cell did not move");
+        assert!(
+            !moved.contains(&page),
+            "the page was sent again for a move within it"
+        );
+        // A phrase at 120 is 16 s: 17 s is the next page.
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].at = Some(17.0);
+        let _ = render(&ui, &ctx, 130, 34);
+        assert!(sent(&ui).contains(&page), "the page did not turn");
     }
 
     /// **Deck mode's motions, with counts** — #518. `h l k j { }` send one motion each, `4j`

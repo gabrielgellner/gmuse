@@ -219,6 +219,12 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
     } else {
         area
     };
+    // **Deck mode's surface, in the strips' place** (#544, deck-editor E-3): the focused
+    // deck's track up close. Leaving deck mode brings the strips back.
+    if ui.context() == crate::cmd::Context::Deck {
+        super::editor::draw(frame, strips, ui, ctx, &mixing);
+        return;
+    }
     // **One column a live strip** (#453): the player alone, or the two decks.
     let mode = ui.live;
     let live: Vec<Strip> = Strip::of(mode).to_vec();
