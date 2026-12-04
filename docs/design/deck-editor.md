@@ -1,0 +1,75 @@
+# The deck editor: a track up close
+
+**Status: proposal, not built.** Milestone _Deck editor_ holds the steps, #544–#548; §6 lists them.
+
+Deck mode (#517) gives the focused deck the keyboard, and the motions (#518) move it by beats, bars and phrases. What it
+does not give is a place to **see** the track closely enough to cue on the 1 of a phrase, set a hot cue on a snare, or
+line a ghost up against an outro. The strips' overview is the whole track in a hundred columns; the in-time panel is six
+seconds either side of now. Neither is the track up close, wherever you choose to look.
+
+The model is vimtracker's sample editor (`crates/vt-tui/guides/sample-editor.md`): the sample as a big waveform, zoomed
+by `zi` and `zo`, moved through by motions in the sample's own units, its points drawn as lines with their names, and
+rows under it that say where you are. This is that, for a deck.
+
+Decided with the author, 2026-12-03: the three choices in §2, §3 and §4.
+
+## 1. What it shows
+
+One deck — the focused target's (deck-navigation N-3) — across the full width below the in-time panel:
+
+- **A ruler**: bar numbers over their downbeats, as the beat line counts them (#450), and the time at the edges.
+- **The waveform, large**: as many rows as the space allows, in pixels at the cell's own size (#511), mirrored about its
+  middle as the overview is. **Bars as lines across it, beats as faint ticks, phrases stronger** — the grid you are
+  cueing against, drawn where it falls.
+- **The lines that matter**: the playhead (white), the ghost (pink, #514), the cue point, and each hot cue with its
+  letter, all at the cell's pixel and moved by redrawing one cell, as the playhead is now (#511).
+- **The whole track, small, under it**: the overview with the window the editor shows marked on it, so where you are in
+  the track is always one glance.
+- **Rows that say where you are**: the target, its time and bar.beat, the tempo heard, the phrase length, the ghost's
+  place and play state, the cue, the hot cues by letter, and the zoom.
+
+## 2. What the keys move — decided
+
+**No separate cursor: the motions move the focused target**, as they do in deck mode everywhere (deck-navigation §3). On
+a paused deck that is cueing.
+
+**E-1. A motion on a playing deck goes to its ghost.** Moving the playhead of a deck the room is hearing is more often a
+mistake than not, so a motion meant for a playing deck **moves the focus to its ghost** — bringing one in, paused, at
+the playhead if it has none — and moves the ghost. The ghost is the cursor you can hear. Moving a playing deck's own
+playhead is still there, and deliberate: `tab` back to the deck, which keeps the focus while it is on it. `x` and `c`
+are not motions and stay the deck's: pausing or cueing what plays is not the mistake this guards against.
+
+_This is deck mode's rule, not only the editor's_: the strips and the editor are two views of one mode.
+
+## 3. How it follows a playing deck — decided
+
+**E-2. Page by page.** The view holds still and the playhead's line walks across it; at the right edge the view turns a
+page, the line starting again near the left. Only a page turn sends the waveform again; between turns a moving line is
+one cell redrawn (#511). That is cheap, and it is steadier to read while cueing than a waveform sliding under you.
+
+**A view that scrolls under a fixed centre**, as the in-time panel does, is the other way, and wants the tiles of #525
+to be affordable: an issue of its own, to try once #525 has measured them.
+
+## 4. Where it lives — decided
+
+**E-3. In view 4, in place of the strips.** Deck mode while mixing swaps the two deck strips below the in-time panel for
+the editor on the focused deck; `escape`, leaving deck mode, brings the strips back. Entering deck mode from another
+view goes to view 4. `tab` changes which deck or ghost the editor shows, as it changes the focus.
+
+## 5. Zoom
+
+`zi` and `zo` zoom in and out by two about the target, `zO` shows the whole track, and `zv` a phrase across the view —
+vimtracker's keys. **The finest zoom is the buffer's own**: a view a few seconds wide wants more than the detail
+overview's fifty peaks a second (#468), so the engine answers a request for **the peaks of a window at a given width**
+from the buffer it holds, on the control thread and never the render step. A view asks for the window it shows, at its
+pixel width, when it opens or zooms or turns a page.
+
+## 6. Order of work
+
+1. **The editor in view 4** (#544) (E-3): deck mode's surface — the large waveform of the focused target at a fixed
+   zoom, its ruler and grid lines, the playhead, ghost, cue and hot cues as lines, page by page (E-2), and the rows.
+   From the detail overview, so no new engine call yet.
+2. **Zoom** (#545) (§5): `zi zo zO zv`, and the engine's peaks for a window at a width.
+3. **A motion on a playing deck goes to its ghost** (#546) (E-1).
+4. **The whole track under it** (#547), with the window marked.
+5. **Scrolling under a fixed centre** (#548), once #525 says whether tiles are affordable (§3).

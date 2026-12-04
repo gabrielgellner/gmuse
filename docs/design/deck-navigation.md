@@ -94,6 +94,11 @@ naming the target, `DJ a`, so a key never moves a deck you did not mean. _Built 
 strip's border lit": the mixer's lit border is already its cursor, and two meanings for one border is the ambiguity this
 rule exists to prevent. Deck mode's label (#517) names it too.
 
+**N-12. A motion on a playing deck goes to its ghost** (decided with the author, 2026-12-03;
+[`deck-editor.md`](deck-editor.md) E-1, #546). Focused on a deck the room is hearing, a motion moves the focus to its
+ghost — one brought in at the playhead if there is none — and moves that. `tab` back to the deck makes a move of the
+playing deck deliberate. `x` and `c` stay the deck's.
+
 ## 4. Where the keys live
 
 **N-8. Deck mode is transport mode while mixing.** Transport mode's letters are the player's today: `h` and `l` seek ten
