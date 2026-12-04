@@ -271,6 +271,13 @@ INTERACTION = [
                 split=True,
             ),
             Doc(
+                file="deck-editor.md",
+                title="A track up close",
+                standing="**Proposal, not built.** Deck mode's surface: the focused deck's waveform "
+                "large and zoomable in view 4, page by page.",
+                split=True,
+            ),
+            Doc(
                 file="decks.md",
                 title="What a deck is",
                 standing="**Proposal, not built** (#399). Decks, the mixer, routing on one stereo out "

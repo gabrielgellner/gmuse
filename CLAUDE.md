@@ -56,6 +56,10 @@ track. Read it before binding a key to a deck or adding a way to move a playhead
 are lines and beats are columns**, one focused deck takes the motions, and a motion on a paused deck lands on the grid
 while on a playing one it keeps the phase.
 
+[`docs/design/deck-editor.md`](docs/design/deck-editor.md) is a **proposal, not built**: deck mode's surface in view 4,
+the focused deck's track up close. Read it before drawing a deck's waveform anywhere — the rule it turns on is that **a
+motion on a playing deck goes to its ghost**, because moving what the room hears is more often a mistake than not.
+
 [`docs/design/access-layers.md`](docs/design/access-layers.md) is a **proposal, partly built**: which layer inside the
 librarian may talk to which — the log, the projection, the query, the adapters. Read it before adding anything to a read
 path. The rule it turns on is that **a read never touches the filesystem and never folds the log**.
