@@ -218,6 +218,11 @@ pub enum DeckVerb {
     Mark(char),
     /// `recall a` goes to it.
     Recall(char),
+    /// **A motion** — #518: `move bar +4`, `move beat -1`, `move phrase 2`. Signed steps of a
+    /// unit; paused it lands on the grid, playing it keeps the phase.
+    Move(gmuse_engine::instruction::Unit, f64),
+    /// **This deck's phrase, in bars** — #518: `phrase 16`, until the next load.
+    Phrase(u8),
     /// **The ghost** — #514: `ghost` on or off, `ghost on`, `ghost off`, `ghost 5:20` there,
     /// `ghost +8` moved as a jog moves; and its own transport, `ghost play`, `pause`,
     /// `toggle` and `cue`.

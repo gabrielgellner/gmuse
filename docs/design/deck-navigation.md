@@ -38,10 +38,10 @@ bar four, a phrase thirty-two. The fallback is honest about being one — the st
 number would be — rather than pretending a second is a beat.
 
 **N-10. A phrase is eight bars, and each deck's own** (decided with the author, 2026-12-03). Eight is the common case in
-the music this is for, and the default, a setting (`phrase_bars`). But a track that phrases in sixteens is heard to, and
-**`:phrase 16` sets the focused deck's phrase length** there and then, until the next load brings the default back. The
-beat line says it when it is not the default. A picker of the common lengths, and a track's length kept in the library
-so it comes back next time, are #538.
+the music this is for, and the default — a constant for now; a setting for the default itself is #538's, with the
+picker. But a track that phrases in sixteens is heard to, and **`:phrase 16` sets the focused deck's phrase length**
+there and then, until the next load brings the default back. The beat line says it when it is not the default. A picker
+of the common lengths, and a track's length kept in the library so it comes back next time, are #538.
 
 **`[[` and `]]` are kept for sections**: an intro, a drop, a breakdown, once something can say where they are. That is
 structure analysis, which §1 of the brief has decided in and nothing yet measures; the keys wait for it rather than
@@ -133,12 +133,14 @@ Focus
   o              the other deck, for the next key
 ```
 
-**Built so far** (#516, #517): the focus, `tab`, and deck mode's transport row and marks — `x` and `space`, `c`, `z`,
-`m`, `'` — on the focused target, the badge reading `DECK a`. **On a ghost the row is the ghost's**: `x` its own
-transport, `c` its cue, `z` its place, while the channel's knobs (fader, EQ, pfl) stay the deck's. A focused verb
-crosses the wire as `deck focused …` and is resolved by the engine. A ghost moved twice faster than a callback lands
-where both moves put it: the handle moves on from where the last move is going, not from where the render step has got
-to.
+**Built so far** (#516, #517, #518): the focus, `tab`, and deck mode's transport row and marks — `x` and `space`, `c`,
+`z`, `m`, `'` — on the focused target, the badge reading `DECK a`; the motions `h l k j { }` with counts, one `move`
+operation each (a count multiplies the steps rather than repeating the key), and `:phrase n` per deck. `z` is `k`'s
+spelling now, a bar back on the grid, where #517 had it as a four-beat jump. **On a ghost the row is the ghost's**: `x`
+its own transport, `c` its cue, `z` its place, while the channel's knobs (fader, EQ, pfl) stay the deck's. A focused
+verb crosses the wire as `deck focused …` and is resolved by the engine. A ghost moved twice faster than a callback
+lands where both moves put it: the handle moves on from where the last move is going, not from where the render step has
+got to.
 
 **The mixer's position field keeps its keys** (`=`, `-`, `+`, `_`, #467): it is a field like the others, turned by the
 keys every field turns by. Deck mode is the fast path; the field is the one that is always there.
@@ -193,7 +195,7 @@ Milestone _Deck navigation_. Each step is useful on its own, as decks.md §8's a
    show it.
 2. **Deck mode** (#517; N-8): `Context::Deck`, and the transport row and marks addressing the focused target.
 3. **Motions with counts** (#518; §1, N-1, N-10): `h l j k { }`, a grid or time, paused on the grid and playing in
-   phase; `phrase_bars` and `:phrase n`.
+   phase; `:phrase n`.
 4. **Bar addresses** (#519; §1): `0 $ gg G {n}G`, bar 1 at the grid's first downbeat.
 5. **Hot cues as motions, and the jumplist** (#520; §5): `]'` `['`, `''`, `C-o`.
 6. **The ghost as a target** (#521; N-5): the ghost's keys become the deck's.

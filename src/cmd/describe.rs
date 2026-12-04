@@ -151,6 +151,11 @@ pub fn describe(cmd: &Command) -> String {
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(None)) => {
                     format!("deck {d} somewhere else in the headphones, or not")
                 }
+                DeckVerb::Move(unit, by) if by.abs() == 1.0 => format!(
+                    "deck {d} a {} {}",
+                    unit.label(),
+                    if *by < 0.0 { "back" } else { "on" }
+                ),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::By(-4.0)) => {
                     format!("deck {d}'s ghost a bar back")
                 }

@@ -1302,8 +1302,55 @@ impl PlayerHandle {
             DeckOp::Sync(Switch::Off) => return self.set_deck_sync(deck, false),
             DeckOp::Sync(Switch::Flip) => return self.set_deck_sync(deck, !self.deck_sync(deck)),
             DeckOp::Ghost(ghost) => return self.deck_ghost(deck, ghost),
+            DeckOp::Move(unit, by) => {
+                let d = self.deck(deck);
+                let Some(from) = d.place() else {
+                    return Err(DeckRefused::Empty(deck));
+                };
+                let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+                let playing = self.deck_playing(deck);
+                d.seek(self.moved(deck, from, playing, unit, by) * rate);
+            }
+            DeckOp::Phrase(bars) => self
+                .deck(deck)
+                .phrase_bars
+                .store(bars.max(1), Ordering::Relaxed),
         }
         Ok(())
+    }
+
+    /// **Where a motion from `from` lands**, in seconds — #518, deck-navigation N-1. With a
+    /// grid: **paused, on the grid** — the next beat, bar or phrase boundary, counting the one
+    /// you are in as the first step back, as a jog does; **playing, whole units from where it
+    /// is**, so the phase it had is kept. Bars and phrases count from the grid's first downbeat.
+    /// With no grid a beat is a second and a bar four.
+    fn moved(
+        &self,
+        deck: deck::DeckId,
+        from: f64,
+        playing: bool,
+        unit: crate::instruction::Unit,
+        by: f64,
+    ) -> f64 {
+        use crate::instruction::Unit;
+        let bars = |unit: Unit| match unit {
+            Unit::Beat => 0.25,
+            Unit::Bar => 1.0,
+            Unit::Phrase => f64::from(self.deck(deck).phrase()),
+        };
+        let beats = 4.0 * bars(unit);
+        match self.deck_grid(deck) {
+            Some(grid) if playing => from + by * beats * grid.period(),
+            Some(grid) => {
+                let phase = if unit == Unit::Beat {
+                    0.0
+                } else {
+                    f64::from(grid.bar_phase)
+                };
+                grid.beat_seconds(land_on(grid.beats_at(from), beats, phase, by))
+            }
+            None => from + by * beats,
+        }
     }
 
     /// **Do one thing to the focused target** — #517, deck mode's keys, resolved here against
@@ -1328,6 +1375,17 @@ impl PlayerHandle {
             DeckOp::Toggle => Ghost::Play(Switch::Flip),
             DeckOp::Cue => Ghost::Cue,
             DeckOp::Jump(by) | DeckOp::Jog(by) => Ghost::By(by),
+            // **A motion on a ghost is one on its own transport** (#518): its play state, not
+            // its deck's, says whether it lands on the grid or keeps the phase.
+            DeckOp::Move(unit, by) => {
+                let d = self.deck(deck);
+                let from = d.ghost_place().unwrap_or_else(|| {
+                    let length = self.deck_duration(deck).map_or(0.0, |l| l.as_secs_f64());
+                    ghost_home(self.deck_grid(deck).as_ref(), length)
+                });
+                let playing = d.ghost_playing.load(Ordering::Relaxed);
+                Ghost::At(self.moved(deck, from, playing, unit, by))
+            }
             DeckOp::Seek(SeekTo::Absolute(to)) => Ghost::At(to.as_secs_f64()),
             DeckOp::Seek(SeekTo::Relative(by)) => {
                 Ghost::At(self.deck(deck).ghost_place().unwrap_or_default() + by)
@@ -2199,6 +2257,7 @@ impl PlayerHandle {
                 },
                 filter: band(&self.deck(d).filter),
                 ghost: self.deck(d).ghost_seconds(),
+                phrase: self.deck(d).phrase(),
                 ghost_playing: self.deck(d).ghost_seconds().is_some()
                     && self.deck(d).ghost_playing.load(Ordering::Relaxed),
             }),
@@ -2371,24 +2430,29 @@ pub fn ghost_home(grid: Option<&deck::Grid>, length: f64) -> f64 {
     at.max(0.0)
 }
 
-fn jog_to(grid: &deck::Grid, at: f64, by: f64) -> f64 {
-    // A hair either side of a beat is on it: a playhead set from a beat's seconds comes
-    // back from frames a rounding off.
+/// **Where `steps` of `unit` beats from beat `here` lands, on the grid** — #518, the jog's rule
+/// for any unit: boundaries every `unit` beats from `phase`; forward goes to the next one and
+/// on, back counts the boundary at or before `here` as the first step. A hair either side of a
+/// boundary is on it, as a playhead set from a beat's seconds comes back a rounding off.
+fn land_on(here: f64, unit: f64, phase: f64, steps: f64) -> f64 {
     const ON: f64 = 1e-6;
-    let bars = by.abs() >= 4.0 && (by / 4.0).fract() == 0.0;
-    let (unit, phase) = if bars {
-        (4.0, f64::from(grid.bar_phase))
-    } else {
-        (1.0, 0.0)
-    };
-    let here = (grid.beats_at(at) - phase) / unit;
-    let steps = by / unit;
+    let at = (here - phase) / unit;
     let to = if steps > 0.0 {
-        (here + ON).floor() + steps
+        (at + ON).floor() + steps
     } else {
-        (here - ON).ceil() + steps
+        (at - ON).ceil() + steps
     };
     to * unit + phase
+}
+
+fn jog_to(grid: &deck::Grid, at: f64, by: f64) -> f64 {
+    // **A whole number of bars lands on a bar**, a 1; anything else on a beat (#477).
+    let bars = by.abs() >= 4.0 && (by / 4.0).fract() == 0.0;
+    if bars {
+        land_on(grid.beats_at(at), 4.0, f64::from(grid.bar_phase), by / 4.0)
+    } else {
+        land_on(grid.beats_at(at), 1.0, 0.0, by)
+    }
 }
 
 #[cfg(test)]
@@ -2828,6 +2892,126 @@ pub(crate) mod tests {
         assert!(
             player.deck_position(DeckId::B).unwrap() < at,
             "a load starts at the top"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A motion lands on the grid paused and keeps the phase playing** — #518, deck-navigation
+    /// N-1, worked out by hand at 120 (a beat half a second) with the 1 on beat 1, so bars
+    /// start at 0.5 s, 2.5 s, 4.5 s. From 2.3 s — beat 4.6, just short of bar 2's 1 at 2.5 s:
+    /// paused, a beat on is beat 5 (2.5 s), a beat back beat 4 (2.0 s), a bar on bar 2's 1
+    /// (2.5 s), a bar back bar 1's (0.5 s), a phrase on bar 9's (16.5 s); playing, each is the
+    /// unit's length on from 2.3 s exactly. No grid: a beat a second, a bar four.
+    #[test]
+    fn a_motion_lands_on_the_grid_paused_and_keeps_the_phase_playing() {
+        use crate::instruction::Unit;
+        use deck::{DeckId, DeckNews, Grid, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-motion-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 60);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let load = |grid: Option<Grid>| {
+            player
+                .load_deck(
+                    DeckId::A,
+                    track.clone(),
+                    Known {
+                        grid,
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "never loaded");
+                if let Ok(PlayerEvent::Deck {
+                    news: DeckNews::Loaded { .. },
+                    ..
+                }) = player.events().recv_timeout(Duration::from_millis(100))
+                {
+                    break;
+                }
+            }
+        };
+        load(Some(Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 1,
+            analyser: 1,
+        }));
+        let a = DeckId::A;
+        let close = |got: f64, want: f64, what: &str| {
+            assert!((got - want).abs() < 1e-9, "{what}: {got}, not {want}")
+        };
+        for (unit, by, paused, playing) in [
+            (Unit::Beat, 1.0, 2.5, 2.8),
+            (Unit::Beat, -1.0, 2.0, 1.8),
+            (Unit::Bar, 1.0, 2.5, 4.3),
+            (Unit::Bar, -1.0, 0.5, 0.3),
+            (Unit::Phrase, 1.0, 16.5, 18.3),
+        ] {
+            let what = format!("{} {by:+}", unit.label());
+            close(
+                player.moved(a, 2.3, false, unit, by),
+                paused,
+                &format!("paused, {what}"),
+            );
+            close(
+                player.moved(a, 2.3, true, unit, by),
+                playing,
+                &format!("playing, {what}"),
+            );
+        }
+        // **On a boundary, a step is a whole step**, not a hair.
+        close(
+            player.moved(a, 2.5, false, Unit::Bar, 1.0),
+            4.5,
+            "a bar on from a 1",
+        );
+        close(
+            player.moved(a, 2.5, false, Unit::Bar, -1.0),
+            0.5,
+            "a bar back from a 1",
+        );
+        // **`:phrase 16`**: the brace moves sixteen bars, and a load puts eight back.
+        player
+            .deck_do(a, crate::instruction::DeckOp::Phrase(16))
+            .unwrap();
+        close(
+            player.moved(a, 2.3, false, Unit::Phrase, 1.0),
+            32.5,
+            "a phrase of sixteen",
+        );
+        assert_eq!(player.mixing().decks[0].phrase, 16);
+        load(None);
+        assert_eq!(player.mixing().decks[0].phrase, 8, "the load kept sixteen");
+        close(
+            player.moved(a, 2.3, false, Unit::Bar, 1.0),
+            6.3,
+            "no grid: a bar is four seconds",
+        );
+        close(
+            player.moved(a, 2.3, true, Unit::Beat, -1.0),
+            1.3,
+            "no grid: a beat a second",
+        );
+        // **Two motions faster than a callback add up** (the pending seek): from the top, two
+        // bars on with no grid is eight seconds, not four.
+        let deck_move = |by| {
+            player
+                .deck_do(a, crate::instruction::DeckOp::Move(Unit::Bar, by))
+                .unwrap()
+        };
+        deck_move(1.0);
+        deck_move(1.0);
+        std::thread::sleep(Duration::from_millis(60));
+        close(
+            player.deck_seconds(a).unwrap(),
+            8.0,
+            "two bars on from the top",
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

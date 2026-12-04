@@ -151,6 +151,38 @@ pub enum DeckOp {
     KeyLock(Switch),
     /// **The deck's ghost** — #514, `decks.md` §10: a second playhead, heard on the cue only.
     Ghost(Ghost),
+    /// **A motion** — #518, `deck-navigation.md` §1: signed steps of a unit. Paused, it lands on
+    /// the grid; playing, it keeps the phase (N-1). Without a grid a beat is a second.
+    Move(Unit, f64),
+    /// **This deck's phrase, in bars** — #518, N-10, until the next load.
+    Phrase(u8),
+}
+
+/// **What a motion steps by** — #518: vim's column, line and paragraph, as a track's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    Beat,
+    Bar,
+    Phrase,
+}
+
+impl Unit {
+    pub fn label(self) -> &'static str {
+        match self {
+            Unit::Beat => "beat",
+            Unit::Bar => "bar",
+            Unit::Phrase => "phrase",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Unit> {
+        Some(match text {
+            "beat" | "beats" => Unit::Beat,
+            "bar" | "bars" => Unit::Bar,
+            "phrase" | "phrases" => Unit::Phrase,
+            _ => return None,
+        })
+    }
 }
 
 /// **Where the focus goes** — #516, `deck-navigation.md` N-3 and N-4.

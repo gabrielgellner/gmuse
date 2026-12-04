@@ -133,6 +133,11 @@ The routing and the cue mix are in view 5 with the other settings.
     ' a              back to its hot cue a
     tab              the focus to the next deck or ghost
     <leader><Tab>    the same, from normal mode
+    h / l            a beat back / on
+    k / j            a bar back / on — a bar is a line, so later is lower
+    { / }            a phrase back / on, eight bars unless told otherwise
+    4j, 16h, 2}      a count moves that many
+    :phrase 16       this deck phrases in sixteens, until the next load
 
 **Transport mode while mixing is deck mode.** Listening, transport mode's letters are the player's; mixing, the player
 is silent, so the same letters move **the focused deck** — the bare transport row, without `<leader>a` in front. The
@@ -144,8 +149,17 @@ row is the ghost's**: `x` plays the ghost and not the deck, `c` cues it, `z` mov
 deck's, a ghost having none of its own. A focus on a ghost that goes away moves to its deck.
 
 From the line: `:focus b`, `:focus a ghost`, `:focus` for the next; and `:deck focused toggle` — any deck verb — for
-whichever has it. The engine holds the focus, so every view and `gmuse ctl` agree on it. The motions — a beat, a bar, a
-phrase, with counts — are next.
+whichever has it. The engine holds the focus, so every view and `gmuse ctl` agree on it.
+
+**A track is a buffer: beats are columns, bars are lines, phrases are paragraphs.** `h` and `l` move a beat, `j` and `k`
+a bar, `{` and `}` a phrase, and a count goes in front — `4j` is four bars on, one move rather than four. **Paused, a
+motion lands on the grid**: from between two beats `l` goes to the next one, `j` to the next 1, `}` to the next phrase's
+first bar — counting from the grid's first downbeat — which is how a deck is cued. **Playing, it keeps the phase**: a
+bar on is exactly a bar on from wherever the playhead is, so a deck in sync stays in it. On a track with no grid a beat
+is a second and a bar four.
+
+A phrase is eight bars. When a track is heard phrasing in sixteens, `:phrase 16` says so for the focused deck, the beat
+line shows `phrase 16`, and `{` and `}` move by it until another track is loaded. `:phrase` alone puts eight back.
 
 ## Rehearsing a mix: the ghost
 
