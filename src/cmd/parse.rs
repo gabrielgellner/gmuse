@@ -783,7 +783,7 @@ fn record_spec(rest: &str) -> Result<bool, ParseError> {
 /// the verb's argument spelled as the player's own verb spells it.
 fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::DeckVerb), ParseError> {
     use crate::cmd::DeckVerb;
-    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync, keylock, jump, trim, eq, sweep, jog, mark, recall, ghost, move, phrase or go";
+    const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync, keylock, jump, trim, eq, sweep, jog, mark, recall, ghost, move, phrase, go, back or older";
     let rest = rest.trim();
     let (which, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     if which.is_empty() {
@@ -892,6 +892,8 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         }
         "phrase" => DeckVerb::Phrase(phrase_spec(arg)?),
         "go" => DeckVerb::Go(go_spec(arg)?),
+        "back" => bare(DeckVerb::Back)?,
+        "older" => bare(DeckVerb::Older)?,
         // **The ghost** (#514): a switch, a time, or a signed number of steps — the sign is
         // what tells `ghost +8` (move it) from `ghost 8` (eight seconds in).
         "ghost" => DeckVerb::Ghost(match arg {
@@ -1020,6 +1022,8 @@ fn go_spec(arg: &str) -> Result<gmuse_engine::instruction::Address, ParseError> 
         (Some("end"), None) => Address::BarEnd,
         (Some("first"), None) => Address::First,
         (Some("last"), None) => Address::Last,
+        (Some("next-mark"), None) => Address::NextMark,
+        (Some("prev-mark"), None) => Address::PrevMark,
         (Some("bar"), Some(n)) => Address::Bar(
             n.parse::<i64>()
                 .map_err(|_| ParseError::Bad(n.into(), "go bar and a bar number, like 33"))?,
@@ -1552,6 +1556,8 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Move(unit, by) => format!("move {} {by}", unit.label()),
                 DeckVerb::Phrase(bars) => format!("phrase {bars}"),
                 DeckVerb::Go(address) => format!("go {}", address.label()),
+                DeckVerb::Back => "back".into(),
+                DeckVerb::Older => "older".into(),
             };
             format!("deck {} {said}", deck.label())
         }
@@ -1874,6 +1880,16 @@ mod tests {
                 Command::Deck(DeckId::A, DeckVerb::Phrase(16)),
             ),
             ("phrase 32", Command::FocusedDeck(DeckVerb::Phrase(32))),
+            // **The jumplist and hot cues as motions** (#520).
+            ("deck a back", Command::Deck(DeckId::A, DeckVerb::Back)),
+            ("deck focused older", Command::FocusedDeck(DeckVerb::Older)),
+            (
+                "deck b go next-mark",
+                Command::Deck(
+                    DeckId::B,
+                    DeckVerb::Go(gmuse_engine::instruction::Address::NextMark),
+                ),
+            ),
             // **Bar addresses** (#519).
             (
                 "deck a go bar 33",
@@ -2033,6 +2049,8 @@ mod tests {
             "deck a go bar",
             "deck a go bar x",
             "deck a go first last",
+            "deck a back now",
+            "deck a older still",
             "deck a ghost +",
             "deck a ghost -0",
         ] {

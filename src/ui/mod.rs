@@ -4993,6 +4993,11 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
             // **In deck mode, on the focused deck** (#517), wherever the cursor is.
             if ui.context() == crate::cmd::Context::Deck {
                 match letter {
+                    // **`''` is back to before the last jump** (#520), as vim's is: the mark
+                    // named `'` is the jump.
+                    Some('\'') if !marking => {
+                        execute(ui, ctx, Command::FocusedDeck(crate::cmd::DeckVerb::Back))
+                    }
                     None => {
                         ui.awaiting = Some(if marking {
                             Awaiting::Mark
@@ -16868,6 +16873,11 @@ mod tests {
             ("G", "deck focused go last"),
             ("3 3 G", "deck focused go bar 33"),
             ("1 2 g g", "deck focused go bar 12"),
+            // **The jumplist and hot cues as motions** (#520): `''` is the mark `'`.
+            ("' '", "deck focused back"),
+            ("C-o", "deck focused older"),
+            ("] '", "deck focused go next-mark"),
+            ("[ '", "deck focused go prev-mark"),
         ] {
             let before = noted.asked().len();
             press(&mut ui, &ctx, keys);

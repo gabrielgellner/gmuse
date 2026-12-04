@@ -223,8 +223,13 @@ pub enum DeckVerb {
     Move(gmuse_engine::instruction::Unit, f64),
     /// **This deck's phrase, in bars** — #518: `phrase 16`, until the next load.
     Phrase(u8),
-    /// **A bar address** — #519: `go start`, `go end`, `go first`, `go last`, `go bar 33`.
+    /// **A bar address** — #519: `go start`, `go end`, `go first`, `go last`, `go bar 33`, and
+    /// #520's `go next-mark` and `go prev-mark`.
     Go(gmuse_engine::instruction::Address),
+    /// **`back`**: to before the last jump, and back again — #520, vim's `''`.
+    Back,
+    /// **`older`**: an older jump — #520, vim's `C-o`.
+    Older,
     /// **The ghost** — #514: `ghost` on or off, `ghost on`, `ghost off`, `ghost 5:20` there,
     /// `ghost +8` moved as a jog moves; and its own transport, `ghost play`, `pause`,
     /// `toggle` and `cue`.

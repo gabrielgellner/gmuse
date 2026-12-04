@@ -139,6 +139,12 @@ Focus
   o              the other deck, for the next key
 ```
 
+**Hot cues as motions, and the jumplist** (#520): `]'` and `['` go by time to the next and previous hot cue; a jump — a
+phrase, `gg`, `G`, `{n}G`, `'a`, `]'`, `['` — is remembered before it is made, on its target's own list in the engine,
+kept by the buffer's id so a load starts it again. `''` returns to the last and swaps it for where it was, so `''`
+toggles; `C-o` walks back. `m a` straight after a motion now marks where the motion put the deck, a pending seek
+counted, as the motions read it.
+
 **Bar addresses** (#519): `0 $ gg G`, and a count on `G` or `gg` is that bar — one `go` operation resolved by the
 engine, on the downbeat paused and in phase playing, and to the ghost on a playing deck as a motion is. (`z` became the
 editor's view prefix in #545, below.)

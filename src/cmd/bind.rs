@@ -338,6 +338,12 @@ pub const DEFAULTS: &[&str] = &[
     "bind deck $ deck focused go end",
     "bind deck \"g g\" deck focused go first",
     "bind deck G deck focused go last",
+    // **Hot cues as motions, and the jumplist** (#520): `]'` and `['` the next and previous hot
+    // cue, `''` (the mark `'`, below) back to before the last jump, `C-o` older ones. `C-i` is
+    // `Tab` to a terminal, which is the focus.
+    "bind deck \"] '\" deck focused go next-mark",
+    "bind deck \"[ '\" deck focused go prev-mark",
+    "bind deck C-o deck focused older",
     "bind deck tab focus",
     "bind deck m mark",
     "bind deck ' recall",
