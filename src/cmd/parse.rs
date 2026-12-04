@@ -71,6 +71,7 @@ pub const VERBS: &[&str] = &[
     "zoom",
     "follow",
     "other",
+    "visual",
     "deck",
     "split",
     "sweep",
@@ -296,6 +297,7 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
             let (_, verb) = deck_spec(&format!("a {verb}"))?;
             Command::OtherDeck(verb)
         }
+        "visual" => Command::Visual(visual_spec(rest)?),
         "other" => {
             if !rest.trim().is_empty() {
                 return Err(ParseError::Bad(
@@ -1067,6 +1069,16 @@ fn follow_spec(rest: &str) -> Result<Option<crate::cmd::Follow>, ParseError> {
     })
 }
 
+/// `visual`, `visual on`, `visual off` — #537; bare turns it on or off.
+fn visual_spec(rest: &str) -> Result<Option<bool>, ParseError> {
+    match rest.trim() {
+        "" => Ok(None),
+        "on" => Ok(Some(true)),
+        "off" => Ok(Some(false)),
+        other => Err(ParseError::Bad(other.into(), "visual, on or off")),
+    }
+}
+
 /// `zoom in`, `out`, `whole`, `phrase` — #545; bare is a phrase across.
 fn zoom_spec(rest: &str) -> Result<crate::cmd::ZoomTo, ParseError> {
     Ok(match rest.trim() {
@@ -1583,6 +1595,9 @@ pub fn format(cmd: &Command) -> String {
         Command::OtherDeck(verb) => format(&Command::Deck(crate::audio::deck::DeckId::A, *verb))
             .replacen("deck a ", "deck other ", 1),
         Command::OtherOnce => "other".into(),
+        Command::Visual(None) => "visual".into(),
+        Command::Visual(Some(true)) => "visual on".into(),
+        Command::Visual(Some(false)) => "visual off".into(),
         Command::Follow(None) => "follow".into(),
         Command::Follow(Some(crate::cmd::Follow::Page)) => "follow page".into(),
         Command::Follow(Some(crate::cmd::Follow::Scroll)) => "follow scroll".into(),

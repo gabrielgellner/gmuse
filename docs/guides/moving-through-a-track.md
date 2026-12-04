@@ -84,6 +84,16 @@ deck was before it. `''` goes back there, and `''` again comes back, so you can 
 and where you were; `C-o` walks further back. A beat or a bar's motion is not a jump, nor `0` or `$`. Each deck and each
 ghost keeps its own list, and loading a track starts it again.
 
+## Selecting a stretch
+
+    v                a selection from here; the motions extend it
+    escape           drop it — a second escape leaves deck mode
+
+**`v` is vim's visual mode**: it marks where the focused deck is, and as the motions move it the stretch between is the
+selection — shaded in the editor, its start, end and length in bars in the rows under it, the badge reading `VISUAL a`.
+`escape` drops it and stays in deck mode. What a selection does is still to come: a loop over it first, and a ghost
+looping it to rehearse one passage. For now it is a way to measure a stretch by eye and by bars.
+
 ## On a playing deck, the ghost moves
 
 **A motion on a playing deck goes to its ghost.** Moving what the room hears is more often a slip than not, so `j` on a

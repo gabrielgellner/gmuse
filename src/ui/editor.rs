@@ -162,6 +162,8 @@ pub struct Ink {
     pub phrase: [u8; 3],
     pub cue: [u8; 3],
     pub mark: [u8; 3],
+    /// **A selection's ground** (#537), behind everything.
+    pub select: [u8; 3],
 }
 
 /// What a page is drawn from, apart from the detail: enough to say when it must be drawn again.
@@ -172,6 +174,8 @@ pub struct Page {
     pub phrase: u8,
     pub cue: f64,
     pub marks: crate::audio::Marks,
+    /// **Visual mode's selection** (#537), from and to in seconds, or `None`.
+    pub selection: Option<(f64, f64)>,
     pub columns: usize,
     pub rows: usize,
     pub cell: Cell,
@@ -188,6 +192,9 @@ impl Page {
         self.grid.hash(&mut hasher);
         self.phrase.hash(&mut hasher);
         self.cue.to_bits().hash(&mut hasher);
+        self.selection
+            .map(|(a, b)| (a.to_bits(), b.to_bits()))
+            .hash(&mut hasher);
         for at in self.marks.iter() {
             at.map(f32::to_bits).hash(&mut hasher);
         }
@@ -211,6 +218,18 @@ impl Page {
             }
         };
         let tick = (height / 6).max(1);
+        // **The selection, behind everything** (#537): its stretch's whole height, so the
+        // waveform and the grid read over it.
+        if let Some((from, to)) = self.selection {
+            let start = ((from - self.window.start) / self.window.length * width as f64)
+                .clamp(0.0, width as f64) as usize;
+            let end = ((to - self.window.start) / self.window.length * width as f64)
+                .clamp(0.0, width as f64)
+                .ceil() as usize;
+            for x in start..end.max(start) {
+                column(x, self.ink.select, &mut (0..height));
+            }
+        }
         // The grid, behind.
         let mut phrases = Vec::new();
         if let Some(grid) = self.grid {
@@ -382,13 +401,24 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         phrase: rgb(theme::Role::StatusText),
         cue: rgb(theme::Role::BadgeTransport),
         mark: rgb(theme::Role::StatusPlaying),
+        select: theme
+            .get(theme::Role::SelectionFocused)
+            .bg
+            .map_or(super::theme::BASE, |bg| super::theme::rgb_of(Some(bg))),
     };
+    // **Visual mode's stretch**, on the target it was begun on (#537): from where `v` was
+    // pressed to where the target is now, whichever way round.
+    let selection = ui
+        .visual
+        .filter(|(on, _)| *on == focus)
+        .map(|(_, anchor)| (anchor.min(target), anchor.max(target)));
     let page_of = |window: Window| Page {
         window,
         grid: d.grid,
         phrase: d.phrase,
         cue: d.cue,
         marks: d.marks,
+        selection,
         columns,
         rows,
         cell: ui.cell,
@@ -599,6 +629,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
             window,
             ui.editor_zoom.get(),
             scrolling,
+            selection,
             length,
             theme,
         )),
@@ -821,6 +852,7 @@ fn readouts(
     window: Window,
     zoom: Zoom,
     scrolling: bool,
+    selection: Option<(f64, f64)>,
     length: f64,
     theme: &theme::Theme,
 ) -> Vec<Line<'static>> {
@@ -867,7 +899,20 @@ fn readouts(
             at.map(|at| format!("  {} {}", char::from(b'a' + i as u8), clock(f64::from(at))))
         })
         .collect();
+    // **Visual mode says what it has**: its stretch, and in bars where there is a grid (#537).
+    let selected = selection.map(|(from, to)| {
+        let bars = d
+            .grid
+            .map(|grid| format!(", {:.2} bars", (to - from) / (4.0 * grid.period())))
+            .unwrap_or_default();
+        format!(
+            "  visual {} – {}{bars} — loops come later   ",
+            clock(from),
+            clock(to)
+        )
+    });
     let second = Line::from(vec![
+        Span::styled(selected.unwrap_or_default(), text),
         Span::styled(ghost, text),
         Span::styled(format!("   cue {}", clock(d.cue)), dim),
         Span::styled(
@@ -966,6 +1011,7 @@ mod tests {
             phrase: [4, 4, 4],
             cue: [5, 5, 5],
             mark: [6, 6, 6],
+            select: [8, 8, 8],
         };
         let mut marks = crate::audio::Marks::default();
         marks[0] = Some(5.0);
@@ -975,6 +1021,7 @@ mod tests {
             phrase: 8,
             cue: 3.0,
             marks,
+            selection: None,
             columns: 16,
             rows: 2,
             cell: Cell::default(),
@@ -1009,6 +1056,23 @@ mod tests {
         let p = whole.picture(&silent);
         let ticks = (0..128).filter(|x| at(&p, *x, 0) == [2, 2, 2]).count();
         assert_eq!(ticks, 0, "beats drawn at the whole track's zoom");
+        // **A selection is the ground behind its stretch** (#537): from 4.5 s to 6.5 s is
+        // columns 32 to 48, the selection's colour where the silent page has nothing else, and
+        // not outside it.
+        let selected = Page {
+            selection: Some((4.5, 6.5)),
+            ..page
+        };
+        let p = selected.picture(&silent);
+        assert_eq!(at(&p, 34, 10), [8, 8, 8], "inside the selection");
+        assert_eq!(at(&p, 30, 10), [0, 0, 0], "before it");
+        assert_eq!(at(&p, 50, 10), [0, 0, 0], "after it");
+        assert_eq!(at(&p, 36, 16), [6, 6, 6], "a hot cue over the selection");
+        assert_ne!(
+            selected.key(&silent),
+            page.key(&silent),
+            "a selection is a new page"
+        );
         // **A cell is the page's own pixels with the line through it.**
         let p = page.picture(&loud);
         let line = waveform::Line {
