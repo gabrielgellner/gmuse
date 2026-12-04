@@ -331,17 +331,25 @@ pub fn placeholder_row(row: usize, columns: usize) -> String {
 
 /// **Placeholders for columns `columns` of row `row`**, so another image can take a cell in the
 /// middle of a row — the playhead's, over a deck's waveform.
+///
+/// **Only the first cell says where it is** (#567): a placeholder with no diacritics is the
+/// cell to its left's row and the next column, when it is the same image. Kitty works that out
+/// as it draws, not as the cell is written — measured: a run's first cell rewritten from column
+/// 0 to 5, and the nineteen bare cells after it, never rewritten, showed 6 to 19. So a run that
+/// scrolls changes only its first cell, and the rest are the same text frame after frame, which
+/// the frame's diff then never sends. Every cell spelled out, a scrolling panel rewrote all of
+/// them at every step.
 pub fn placeholder_cells(row: usize, columns: std::ops::Range<usize>) -> String {
     let columns = columns.start.min(MOST_CELLS)..columns.end.min(MOST_CELLS);
-    columns
-        .flat_map(|column| {
-            [
-                PLACEHOLDER,
-                POSITIONS[row.min(MOST_CELLS - 1)],
-                POSITIONS[column],
-            ]
-        })
-        .collect()
+    let mut out = String::with_capacity(columns.len() * 4 + 4);
+    for column in columns.clone() {
+        out.push(PLACEHOLDER);
+        if column == columns.start {
+            out.push(POSITIONS[row.min(MOST_CELLS - 1)]);
+            out.push(POSITIONS[column]);
+        }
+    }
+    out
 }
 
 /// The foreground that says which image a placeholder belongs to: the id, as a colour.
@@ -666,18 +674,22 @@ mod tests {
         );
     }
 
+    /// **A run's first cell says its row and column, and the rest are bare** (#567), which
+    /// the terminal reads as the next column along: a run from column 4 is its head and then
+    /// placeholders alone.
     #[test]
     fn a_placeholder_says_its_row_and_column() {
         let row: Vec<char> = placeholder_row(1, 2).chars().collect();
+        assert_eq!(row, [PLACEHOLDER, POSITIONS[1], POSITIONS[0], PLACEHOLDER]);
+        let run: Vec<char> = placeholder_cells(2, 4..7).chars().collect();
         assert_eq!(
-            row,
+            run,
             [
                 PLACEHOLDER,
-                POSITIONS[1],
-                POSITIONS[0],
+                POSITIONS[2],
+                POSITIONS[4],
                 PLACEHOLDER,
-                POSITIONS[1],
-                POSITIONS[1]
+                PLACEHOLDER
             ]
         );
         assert_eq!(id_color(0x01_02_03), Color::Rgb(1, 2, 3));
