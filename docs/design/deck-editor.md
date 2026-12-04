@@ -111,9 +111,9 @@ pixel width, when it opens or zooms or turns a page.
 - **Measured**, 64 s of playback at 30 frames a second in the test terminal: paging 26.5 MB, scrolling 31.2 MB — the
   difference a page sent ahead. A first version sent 64 MB, nearly all of it the whole-track map re-sent as its lit
   stretch moved a pixel; its edges are now whole cells of the map.
-- **Both are dominated by the moving line**: the playhead's cell is the waveform's full height, re-sent nearly every
-  frame — 21.1 MB of paging's 26.5, about 1.3 MB/s at a real cell size. That is #554's, and is the editor's cost
-  whichever way it follows.
+- **Both were dominated by the moving line**: the playhead's cell is the waveform's full height, re-sent nearly every
+  frame — 21.1 MB of paging's 26.5. #554 made every picture go zlib-compressed: at a real cell size the editor went from
+  1.8 MB/s to 72 KB/s, at no more time spent sending (Decision Log, 2026-12-04).
 - **Paging stays the default**, as decided (E-2); which one should be is the author's to say having seen both.
 
 ## 6. Order of work

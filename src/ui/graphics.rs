@@ -390,11 +390,20 @@ pub struct Image<'a> {
     pub rows: usize,
 }
 
+/// **How hard an image is compressed** — #554: zlib's fastest level. A waveform's cell is long
+/// runs of one colour or none, so the fastest level already takes it down fifty-fold or more,
+/// and costs less than base64-encoding the raw pixels did.
+const LEVEL: u8 = 1;
+
 /// **Send an image for placeholders to place**, in pieces, replacing any under its id. `U=1`
 /// makes the placement a virtual one, which is what placeholders show; `q=2` keeps the
-/// terminal from answering, as its answers would arrive as key presses.
+/// terminal from answering, as its answers would arrive as key presses. **`o=z`: the pixels go
+/// zlib-compressed** (#554), which kitty and Ghostty inflate; the deck editor's moving line was
+/// 1.3 MB/s raw.
 pub fn transmit(out: &mut impl Write, image: &Image) -> io::Result<()> {
-    let encoded = base64(image.rgba);
+    let encoded = base64(&miniz_oxide::deflate::compress_to_vec_zlib(
+        image.rgba, LEVEL,
+    ));
     let mut chunks = encoded.as_bytes().chunks(CHUNK).peekable();
     let mut first = true;
     while let Some(chunk) = chunks.next() {
@@ -408,7 +417,9 @@ pub fn transmit(out: &mut impl Write, image: &Image) -> io::Result<()> {
                 rows,
                 ..
             } = image;
-            format!("a=T,U=1,f=32,s={width},v={height},i={id},c={columns},r={rows},q=2,m={more}")
+            format!(
+                "a=T,U=1,f=32,o=z,s={width},v={height},i={id},c={columns},r={rows},q=2,m={more}"
+            )
         } else {
             format!("q=2,m={more}")
         };
@@ -549,7 +560,16 @@ mod tests {
 
     #[test]
     fn a_large_image_goes_in_pieces_and_only_the_first_says_what_it_is() {
-        let rgba = vec![7u8; 3 * CHUNK];
+        // Pixels that do not compress, so the image still needs more than one piece.
+        let mut seed = 0x2545_f491_u32;
+        let rgba: Vec<u8> = (0..3 * CHUNK)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            })
+            .collect();
         let mut out = Vec::new();
         transmit(
             &mut out,
@@ -565,11 +585,85 @@ mod tests {
         .unwrap();
         let text = String::from_utf8(out).unwrap();
         let commands: Vec<&str> = text.split("\x1b_G").filter(|c| !c.is_empty()).collect();
-        assert_eq!(commands.len(), base64(&rgba).len().div_ceil(CHUNK));
-        assert!(commands[0].starts_with("a=T,U=1,f=32,s=64,v=48,i=1001,c=8,r=3,q=2,m=1;"));
+        let packed = miniz_oxide::deflate::compress_to_vec_zlib(&rgba, LEVEL);
+        assert_eq!(commands.len(), base64(&packed).len().div_ceil(CHUNK));
+        assert!(
+            commands.len() > 1,
+            "one piece: the test says nothing about pieces"
+        );
+        assert!(commands[0].starts_with("a=T,U=1,f=32,o=z,s=64,v=48,i=1001,c=8,r=3,q=2,m=1;"));
         assert!(commands[1].starts_with("q=2,m=1;"));
         assert!(commands.last().unwrap().starts_with("q=2,m=0;"));
         assert!(commands.iter().all(|c| c.ends_with("\x1b\\")));
+        // **The pieces put together inflate to the pixels** (#554): what the terminal is
+        // given is what was drawn.
+        let payload: String = commands
+            .iter()
+            .map(|c| &c[c.find(';').unwrap() + 1..c.len() - 2])
+            .collect();
+        let inflated = miniz_oxide::inflate::decompress_to_vec_zlib(&unbase64(&payload)).unwrap();
+        assert_eq!(inflated, rgba);
+    }
+
+    /// Standard base64 back to bytes, for reading what [`transmit`] wrote.
+    fn unbase64(text: &str) -> Vec<u8> {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let value = |c: u8| ALPHABET.iter().position(|a| *a == c).unwrap() as u32;
+        let mut out = Vec::new();
+        for quad in text.as_bytes().chunks(4) {
+            let n = quad.iter().enumerate().fold(0u32, |n, (i, c)| {
+                n | if *c == b'=' {
+                    0
+                } else {
+                    value(*c) << (18 - 6 * i)
+                }
+            });
+            let pad = quad.iter().filter(|c| **c == b'=').count();
+            out.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8][..3 - pad]);
+        }
+        out
+    }
+
+    /// **A waveform's cell goes over the wire many times smaller** — #554. A cell the deck editor
+    /// sends as its line moves: 17 by 495 pixels, a band of the waveform's colour across the
+    /// middle, the line down it. Raw it was 33,660 bytes; it must go in under a twentieth.
+    #[test]
+    fn a_waveforms_cell_goes_many_times_smaller() {
+        let (w, h) = (17usize, 495usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            let reach = 200 + (y * 7919 % 40);
+            for x in 0..w {
+                let px = if x == 8 {
+                    [0xc6, 0xd0, 0xf5, 255]
+                } else if (y as isize - h as isize / 2).unsigned_abs() <= reach {
+                    [0x8c, 0xaa, 0xee, 255]
+                } else {
+                    continue;
+                };
+                rgba[(y * w + x) * 4..][..4].copy_from_slice(&px);
+            }
+        }
+        let mut out = Vec::new();
+        transmit(
+            &mut out,
+            &Image {
+                id: 7,
+                width: w,
+                height: h,
+                rgba: &rgba,
+                columns: 1,
+                rows: 15,
+            },
+        )
+        .unwrap();
+        assert!(
+            out.len() * 20 < rgba.len(),
+            "{} bytes on the wire for {} of pixels",
+            out.len(),
+            rgba.len()
+        );
     }
 
     #[test]
