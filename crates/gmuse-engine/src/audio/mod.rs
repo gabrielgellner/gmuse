@@ -2260,6 +2260,11 @@ impl PlayerHandle {
                 filter: band(&self.deck(d).filter),
                 ghost: self.deck(d).ghost_seconds(),
                 phrase: self.deck(d).phrase(),
+                cue: {
+                    let deck = self.deck(d);
+                    let rate = f64::from(deck.source_rate.load(Ordering::Relaxed).max(1));
+                    f64::from_bits(deck.cue.load(Ordering::Relaxed)) / rate
+                },
                 ghost_playing: self.deck(d).ghost_seconds().is_some()
                     && self.deck(d).ghost_playing.load(Ordering::Relaxed),
             }),

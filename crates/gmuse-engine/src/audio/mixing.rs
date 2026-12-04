@@ -131,6 +131,10 @@ pub struct Deck {
     /// **Whether the ghost plays** — its own transport, apart from `playing`.
     #[serde(default)]
     pub ghost_playing: bool,
+    /// **Its cue point, in seconds into the track** — #544, for the deck editor to draw. The
+    /// top of the track until one is set (D-14).
+    #[serde(default)]
+    pub cue: f64,
     /// **Its phrase, in bars** — #518: what `:phrase` set, or the default, eight.
     #[serde(default = "eight")]
     pub phrase: u8,
@@ -308,6 +312,7 @@ mod tests {
             ghost: None,
             ghost_playing: false,
             phrase: 8,
+            cue: 0.0,
         };
         Mixing {
             focus: Focus::A,

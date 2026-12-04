@@ -152,6 +152,20 @@ pub fn head_picture(
     let (width, height) = (columns * cell.across, rows * cell.down);
     let from = column * cell.across;
     let mut rgba = paint(overview, width, from..from + cell.across, height, rgb);
+    ink(&mut rgba, cell, height, lines);
+    Picture {
+        width: cell.across,
+        height,
+        rgba,
+        columns: 1,
+        rows,
+    }
+}
+
+/// **Each of `lines` down a cell's pixels**, `height` tall, later over earlier — the playhead's
+/// and the ghost's lines, on whatever the cell already shows: the overview's slice here, the
+/// deck editor's page there (#544). A line is kept whole inside the cell.
+pub fn ink(rgba: &mut [u8], cell: Cell, height: usize, lines: &[Line]) {
     let wide = cell.line().min(cell.across);
     // Where a line may start: leaving a pixel each side for its edge, where there is room.
     let room = cell.across - wide;
@@ -174,13 +188,6 @@ pub fn head_picture(
         for x in start..start + wide {
             set(x, *line);
         }
-    }
-    Picture {
-        width: cell.across,
-        height,
-        rgba,
-        columns: 1,
-        rows,
     }
 }
 
