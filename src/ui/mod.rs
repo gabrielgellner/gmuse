@@ -950,6 +950,9 @@ pub struct Ui {
     /// page is the same frame after frame, and asking every frame would walk the whole track's
     /// fine overview thirty times a second at the widest zoom.
     pub editor_peaks: std::cell::RefCell<Vec<(editor::Asked, crate::audio::deck::Overview)>>,
+    /// **The in-time panel's anchors, tiles and peaks** (#525): kept between frames so a tile
+    /// is painted once and the centre cell cut from it as it moves.
+    pub in_time: std::cell::RefCell<align::Held>,
     /// **Page by page, or scrolling under a fixed centre** (#548): a view's, as its zoom is.
     pub editor_follow: std::cell::Cell<editor::Follow>,
     /// **A cell's size in the terminal's pixels**, read before each frame where images are
@@ -1088,6 +1091,7 @@ impl Ui {
             graphics: false,
             pictures: std::cell::RefCell::default(),
             editor_page: std::cell::RefCell::default(),
+            in_time: std::cell::RefCell::default(),
             editor_zoom: std::cell::Cell::default(),
             editor_map: std::cell::RefCell::default(),
             editor_peaks: std::cell::RefCell::default(),
@@ -16501,6 +16505,75 @@ mod tests {
         assert_eq!(cue - start, columns / 2, "the cue is not half way:\n{out}");
     }
 
+    /// **The in-time panel in pixels** (#525, #526): deck a's three rows are the panel's images,
+    /// and the middle column of each is the centre line's own — a cell cut from the tile — with
+    /// the tile's columns either side. Deck b, with nothing loaded, says so in text. Counted by
+    /// rows that hold the panel's placeholders, which is how the claim could fail by there
+    /// being none.
+    #[test]
+    fn the_in_time_panel_is_tiles_with_the_centre_a_cell_of_its_own() {
+        let store = fixture();
+        let noted = Noted::default();
+        *noted.3.lock().unwrap() = Some(a_mixing());
+        let detail: crate::audio::deck::Overview = (0..2000).map(|i| (i % 200) as u8).collect();
+        noted.5.lock().unwrap()[0] = Some(detail);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        press(&mut ui, &ctx, "<leader> 4");
+        follow_the_meters(&mut ui, &ctx);
+        ui.graphics = true;
+        let mut terminal = Terminal::new(TestBackend::new(130, 34)).unwrap();
+        terminal.draw(|f| draw(f, &ui, &ctx)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let width = usize::from(buf.area.width);
+        let centre_id = graphics::id_color(super::align::TILE_ID + 3);
+        let rows: Vec<Vec<ratatui::style::Color>> = buf
+            .content()
+            .chunks(width)
+            .map(|row| {
+                row.iter()
+                    .filter(|c| {
+                        c.symbol().starts_with(graphics::PLACEHOLDER)
+                            && super::align::is_in_time(c.fg)
+                    })
+                    .map(|c| c.fg)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|row| !row.is_empty())
+            .collect();
+        assert_eq!(
+            rows.len(),
+            3,
+            "deck a is not three rows of the panel's images"
+        );
+        for row in &rows {
+            assert!(
+                row.len() > 40,
+                "too few cells to be the panel: {}",
+                row.len()
+            );
+            let centre = row.len() / 2;
+            assert_eq!(
+                row[centre], centre_id,
+                "the middle is not the centre line's cell"
+            );
+            assert_eq!(
+                row.iter().filter(|fg| **fg == centre_id).count(),
+                1,
+                "the centre line is not one cell"
+            );
+        }
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains("b: nothing loaded"),
+            "deck b's emptiness is not said:\n{out}"
+        );
+    }
+
     #[test]
     fn a_decks_waveform_is_on_its_strip_with_the_playhead_under_it() {
         let store = fixture();
@@ -16591,6 +16664,8 @@ mod tests {
             .content()
             .iter()
             .filter(|c| c.symbol().starts_with(graphics::PLACEHOLDER))
+            // **The strip's, not the in-time panel's** above it (#525), which has its own ids.
+            .filter(|c| !super::align::is_in_time(c.fg))
             .map(|c| c.fg)
             .collect();
         assert!(
@@ -16619,7 +16694,9 @@ mod tests {
         let first = buf
             .content()
             .iter()
-            .position(|c| c.symbol().starts_with(graphics::PLACEHOLDER))
+            .position(|c| {
+                c.symbol().starts_with(graphics::PLACEHOLDER) && !super::align::is_in_time(c.fg)
+            })
             .unwrap();
         assert_eq!(
             row_of_head - first,
@@ -17302,6 +17379,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| c.symbol().starts_with(graphics::PLACEHOLDER))
+                .filter(|(_, c)| !super::align::is_in_time(c.fg))
                 .map(|(i, c)| (i, c.fg))
                 .collect();
             (placed, render(ui, &ctx, 130, 34))
