@@ -141,6 +141,12 @@ Focus
   o              the other deck, for the next key
 ```
 
+**Motions on the beat** (#522, N-2): a playing deck with a grid no longer seeks for a motion. The handle posts the jump
+— whole beats, so it keeps the phase — with its boundary, the next beat for a beat or a bar and the next bar for a
+phrase or an address, and the render step makes it on that frame, splitting its stretch there as a synced start does,
+under the seek's declick. A second motion before the beat adds to the first. A paused deck, a ghost, and a track with no
+grid still move at once; a load drops a jump still waiting.
+
 **Hot cues as motions, and the jumplist** (#520): `]'` and `['` go by time to the next and previous hot cue; a jump — a
 phrase, `gg`, `G`, `{n}G`, `'a`, `]'`, `['` — is remembered before it is made, on its target's own list in the engine,
 kept by the buffer's id so a load starts it again. `''` returns to the last and swaps it for where it was, so `''`

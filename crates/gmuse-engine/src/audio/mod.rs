@@ -1328,7 +1328,19 @@ impl PlayerHandle {
                 };
                 let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
                 let playing = self.deck_playing(deck);
-                d.seek(self.moved(deck, from, playing, unit, by) * rate);
+                let to = self.moved(deck, from, playing, unit, by);
+                // **Playing on a grid, on the beat** (#522): a beat or a bar at the next beat, a
+                // phrase at the next bar — the jump is whole beats, so it lands on one.
+                if playing && self.deck_grid(deck).is_some() {
+                    let unit = if unit == crate::instruction::Unit::Phrase {
+                        4
+                    } else {
+                        1
+                    };
+                    d.jump_on_the_beat((to - from) * rate, unit);
+                } else {
+                    d.seek(to * rate);
+                }
             }
             DeckOp::Back | DeckOp::Older => {
                 let older = op == DeckOp::Older;
@@ -1345,7 +1357,23 @@ impl PlayerHandle {
                 };
                 let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
                 let playing = self.deck_playing(deck);
-                d.seek(self.addressed(deck, from, playing, address) * rate);
+                // Counted from where a jump still waiting will leave it (#522).
+                let from = from + d.jump_waiting();
+                let to = self.addressed(deck, from, playing, address);
+                // **Playing on a grid, at the next bar** (#522): an address is whole beats from
+                // where the deck is, and a bar is what one is counted in.
+                if playing
+                    && self.deck_grid(deck).is_some()
+                    && !matches!(
+                        address,
+                        crate::instruction::Address::NextMark
+                            | crate::instruction::Address::PrevMark
+                    )
+                {
+                    d.jump_on_the_beat((to - from) * rate, 4);
+                } else {
+                    d.seek(to * rate);
+                }
             }
             DeckOp::Phrase(bars) => self
                 .deck(deck)
@@ -3553,6 +3581,104 @@ pub(crate) mod tests {
             player.deck_do(a, DeckOp::Back),
             Err(DeckRefused::NoJump(a)),
             "a load kept the last track's jumps"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A playing deck's motion waits for the beat** — #522: on a grid it posts a jump rather
+    /// than seeking — `seek_seq` unmoved, `jump_seq` on — and two posted before the beat add
+    /// up, a bar's two seconds at 120 twice to four, the unit the larger of the two. Paused, the
+    /// same motion seeks at once: the instrument that the post is the playing deck's.
+    #[test]
+    fn a_playing_decks_motion_waits_for_the_beat() {
+        use crate::instruction::{DeckOp, Unit};
+        use deck::{DeckId, DeckNews, Grid, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-on-beat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 60);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::Fast).unwrap();
+        player
+            .load_deck(
+                DeckId::A,
+                track.clone(),
+                Known {
+                    grid: Some(Grid {
+                        bpm_milli: 120_000,
+                        first_beat_us: 0,
+                        bar_phase: 0,
+                        analyser: 1,
+                    }),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        let a = DeckId::A;
+        let d = player.deck(a);
+        let seeks = d.seek_seq.load(Ordering::Acquire);
+        player.deck_do(a, DeckOp::Move(Unit::Bar, 1.0)).unwrap();
+        assert_eq!(
+            d.seek_seq.load(Ordering::Acquire),
+            seeks + 1,
+            "paused, it seeks"
+        );
+        // Playing: posted, and nothing seeks. The render step may make it at once, but it only
+        // marks it done — the amount and the unit stay as posted.
+        d.playing.store(true, Ordering::Relaxed);
+        let (seeks, jumps) = (
+            d.seek_seq.load(Ordering::Acquire),
+            d.jump_seq.load(Ordering::Acquire),
+        );
+        player.deck_do(a, DeckOp::Move(Unit::Phrase, 1.0)).unwrap();
+        assert_eq!(
+            d.seek_seq.load(Ordering::Acquire),
+            seeks,
+            "playing, it sought"
+        );
+        assert_eq!(
+            d.jump_seq.load(Ordering::Acquire),
+            jumps + 1,
+            "playing, no jump posted"
+        );
+        assert_eq!(
+            f64::from_bits(d.jump_by.load(Ordering::Relaxed)) / 48_000.0,
+            16.0
+        );
+        assert_eq!(
+            d.jump_unit.load(Ordering::Relaxed),
+            4,
+            "a phrase waits for the bar"
+        );
+        // **Two before the beat add up** — on a deck's own atomics, with no render step to make
+        // the first in between: a bar (2 s) and a quarter phrase (4 s), at the bar.
+        let alone = deck::DeckShared::new();
+        alone.source_rate.store(48_000, Ordering::Relaxed);
+        alone.jump_on_the_beat(2.0 * 48_000.0, 1);
+        alone.jump_on_the_beat(4.0 * 48_000.0, 4);
+        assert_eq!(alone.jump_waiting(), 6.0);
+        assert_eq!(alone.jump_unit.load(Ordering::Relaxed), 4);
+        alone
+            .jump_done
+            .store(alone.jump_seq.load(Ordering::Acquire), Ordering::Release);
+        assert_eq!(alone.jump_waiting(), 0.0, "a jump made is not waiting");
+        alone.jump_on_the_beat(2.0 * 48_000.0, 1);
+        assert_eq!(
+            alone.jump_waiting(),
+            2.0,
+            "a new one started from the last made"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

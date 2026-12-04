@@ -169,8 +169,9 @@ whichever has it. The engine holds the focus, so every view and `gmuse ctl` agre
 a bar, `{` and `}` a phrase, and a count goes in front — `4j` is four bars on, one move rather than four. **Paused, a
 motion lands on the grid**: from between two beats `l` goes to the next one, `j` to the next 1, `}` to the next phrase's
 first bar — counting from the grid's first downbeat — which is how a deck is cued. **Playing, it keeps the phase**: a
-bar on is exactly a bar on from wherever the playhead is, so a deck in sync stays in it. On a track with no grid a beat
-is a second and a bar four.
+bar on is exactly a bar on from wherever the playhead is, so a deck in sync stays in it — **and it waits for the beat**:
+a beat or a bar is made on the next beat, a phrase or a bar address on the next 1, so the jump lands on the music rather
+than wherever the key was pressed. On a track with no grid a beat is a second and a bar four, made at once.
 
 **A motion on a playing deck goes to its ghost.** Moving what the room hears is more often a slip than not, so `j` on a
 playing deck brings in its ghost — paused, at the playhead — moves that a bar, and puts the focus on it: you are working

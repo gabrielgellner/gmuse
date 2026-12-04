@@ -212,6 +212,13 @@ pub struct DeckShared {
     pub ghost_to: AtomicU64,
     /// **Where the ghost is**, in source frames: the render step's.
     pub ghost_at: AtomicU64,
+    /// **A motion waiting for its beat** (#522): `jump_by` source frames, made at the next of
+    /// this deck's own beats (`jump_unit` 1) or bars (4), posted as a seek is — the amount and
+    /// unit first, then `jump_seq` bumped — and `jump_done` the last the render step made.
+    pub jump_seq: AtomicU64,
+    pub jump_by: AtomicU64,
+    pub jump_unit: AtomicU32,
+    pub jump_done: AtomicU64,
     /// **The last of `seek_seq` the render step has done** (#518), as `ghost_done` is the
     /// ghost's: so a motion made before the last has landed moves on from where it is going.
     pub seek_done: AtomicU64,
@@ -257,6 +264,10 @@ impl DeckShared {
             ghost_at: AtomicU64::new(0.0f64.to_bits()),
             ghost_done: AtomicU64::new(0),
             seek_done: AtomicU64::new(0),
+            jump_seq: AtomicU64::new(0),
+            jump_by: AtomicU64::new(0.0f64.to_bits()),
+            jump_unit: AtomicU32::new(1),
+            jump_done: AtomicU64::new(0),
             phrase_bars: AtomicU8::new(0),
         }
     }
@@ -294,6 +305,39 @@ impl DeckShared {
             self.playhead()
         };
         Some(frames / f64::from(rate))
+    }
+
+    /// **Post a jump for the next beat or bar** (#522): `by` source frames at the next of the
+    /// deck's beats (`unit` 1) or bars (4). One not yet made is added to, so two motions faster
+    /// than a beat land where both put it, at the later of the two units.
+    pub fn jump_on_the_beat(&self, by: f64, unit: u32) {
+        let (asked, done) = (
+            self.jump_seq.load(Ordering::Acquire),
+            self.jump_done.load(Ordering::Acquire),
+        );
+        let (before, unit) = if asked != done {
+            (
+                f64::from_bits(self.jump_by.load(Ordering::Relaxed)),
+                unit.max(self.jump_unit.load(Ordering::Relaxed)),
+            )
+        } else {
+            (0.0, unit)
+        };
+        self.jump_by
+            .store((before + by).to_bits(), Ordering::Relaxed);
+        self.jump_unit.store(unit, Ordering::Relaxed);
+        self.jump_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// **The jump waiting for its beat, in seconds** — #522, 0 with none.
+    pub fn jump_waiting(&self) -> f64 {
+        let rate = self.source_rate.load(Ordering::Relaxed);
+        if rate == 0
+            || self.jump_seq.load(Ordering::Acquire) == self.jump_done.load(Ordering::Acquire)
+        {
+            return 0.0;
+        }
+        f64::from_bits(self.jump_by.load(Ordering::Relaxed)) / f64::from(rate)
     }
 
     /// **This deck's phrase, in bars** — #518: what `:phrase` set, or [`PHRASE_BARS`].
@@ -820,6 +864,9 @@ impl Decks {
             // A seek asked for the track this replaces is not one for this track.
             slot.serviced = to.seek_seq.load(Ordering::Acquire);
             to.seek_done.store(slot.serviced, Ordering::Release);
+            // **And no jump waiting for a beat** (#522): it was the last track's.
+            to.jump_done
+                .store(to.jump_seq.load(Ordering::Acquire), Ordering::Release);
             // **The default phrase again** (#518): the last track's was a fact about it.
             to.phrase_bars.store(0, Ordering::Relaxed);
             slot.playhead = 0.0;
@@ -919,6 +966,9 @@ impl Decks {
         // deck is before it moves, as the plans are.
         let starts: [Option<usize>; DECKS] =
             std::array::from_fn(|i| self.start_at(i, shared, bars, &plans, device_rate, n / BUS));
+        // **And which motions waiting for their beat are made in it, and where** (#522).
+        let jumps: [Option<(usize, f64, u64)>; DECKS] =
+            std::array::from_fn(|i| self.jump_at(i, shared, &plans, device_rate, n / BUS));
         let scratch = &mut self.scratch[..n];
         for (i, deck) in self.decks.iter_mut().enumerate() {
             let fader = f32::from_bits(shared[i].fader.load(Ordering::Relaxed));
@@ -933,13 +983,52 @@ impl Decks {
                 None => 0,
             };
             let trim = f32::from_bits(shared[i].trim.load(Ordering::Relaxed));
-            let sound = render(
-                deck,
-                &shared[i],
-                device_rate,
-                &mut scratch[from..],
-                plans[i],
-            );
+            // **A motion on the beat is two stretches**: up to the beat as planned, and from it
+            // with the jump made (#522) — `render` makes a plan's jump first, under its declick.
+            let sound = match jumps[i] {
+                Some((at, by, asked)) => {
+                    shared[i].jump_done.store(asked, Ordering::Release);
+                    let at = (at * BUS).max(from);
+                    let before = if at > from {
+                        let sound = render(
+                            deck,
+                            &shared[i],
+                            device_rate,
+                            &mut scratch[from..at],
+                            plans[i],
+                        );
+                        if sound == Sound::Silent {
+                            scratch[from..at].fill(0.0);
+                        }
+                        sound
+                    } else {
+                        Sound::Silent
+                    };
+                    let jump = by + if at == from { plans[i].jump } else { 0.0 };
+                    let after = render(
+                        deck,
+                        &shared[i],
+                        device_rate,
+                        &mut scratch[at..],
+                        Plan {
+                            rate: plans[i].rate,
+                            jump,
+                        },
+                    );
+                    match (before, after) {
+                        (Sound::Silent, Sound::Silent) => Sound::Silent,
+                        (Sound::Starting, _) | (_, Sound::Starting) => Sound::Starting,
+                        _ => Sound::Sounding,
+                    }
+                }
+                None => render(
+                    deck,
+                    &shared[i],
+                    device_rate,
+                    &mut scratch[from..],
+                    plans[i],
+                ),
+            };
             if sound == Sound::Silent {
                 mixer.deck_at_rest(i, fader, pfl, trim);
                 continue;
@@ -1009,6 +1098,51 @@ impl Decks {
     /// waiting. On the frame the other deck's next beat falls on; at once if there is no
     /// longer a beat to wait for — sync gone, the other deck stopped, a grid missing — since
     /// what was asked for was a start.
+    /// **Where deck `i`'s motion waiting for its beat is made this stretch** (#522), as frames
+    /// in, with the jump and the ask it answers — or `None` while its beat is still to come. A
+    /// deck not playing, or with no grid, makes it at once: there is no beat to wait for.
+    fn jump_at(
+        &self,
+        i: usize,
+        shared: &[DeckShared; DECKS],
+        plans: &[Plan; DECKS],
+        device_rate: u32,
+        frames: usize,
+    ) -> Option<(usize, f64, u64)> {
+        let s = &shared[i];
+        let asked = s.jump_seq.load(Ordering::Acquire);
+        if asked == s.jump_done.load(Ordering::Acquire) {
+            return None;
+        }
+        let by = f64::from_bits(s.jump_by.load(Ordering::Relaxed));
+        let deck = &self.decks[i];
+        let (Some(buffer), true) = (deck.buffer.as_ref(), s.playing.load(Ordering::Relaxed)) else {
+            return Some((0, by, asked));
+        };
+        let Some(grid) = buffer.grid else {
+            return Some((0, by, asked));
+        };
+        let unit = f64::from(s.jump_unit.load(Ordering::Relaxed).max(1));
+        let phase = if unit > 1.0 {
+            f64::from(grid.bar_phase)
+        } else {
+            0.0
+        };
+        let source = f64::from(buffer.rate);
+        let step = plans[i].rate.max(0.0) * source / f64::from(device_rate.max(1));
+        let now = grid.beats_at(deck.playhead / source);
+        let then = grid.beats_at((deck.playhead + step * frames as f64) / source);
+        // **The next boundary at or after now**: a playhead on a beat makes it there.
+        let next = ((now - phase) / unit - 1e-9).ceil() * unit + phase;
+        if next >= then {
+            return None;
+        }
+        let at = ((next - now) / (then - now) * frames as f64 - 1e-6)
+            .ceil()
+            .max(0.0) as usize;
+        Some((at.min(frames - 1), by, asked))
+    }
+
     fn start_at(
         &self,
         i: usize,
@@ -1938,6 +2072,70 @@ mod tests {
             analyser: 1,
         });
         buffer
+    }
+
+    /// **A motion waits for its beat, then jumps** — #522. A deck at 120 on a 48 kHz device: a
+    /// beat every 24,000 frames. Played from beat 2.5 (60,000) with four beats posted for the
+    /// next beat, it plays on unjumped while beat 3 (72,000) is still to come; in the period
+    /// that holds beat 3 the jump is made; after it the playhead is the frames played plus
+    /// 96,000, exactly — a whole number of beats, so it lands on beat 7's place in its beat. The
+    /// same posted for the next bar waits for beat 4, the 1 of bar 2, rather than beat 3.
+    #[test]
+    fn a_motion_waits_for_its_beat_then_jumps() {
+        let played = |unit: u32| -> (Vec<(f64, bool)>, f64, Vec<f32>) {
+            let (mut rt, mut handoff, shared) = renderer(2);
+            put(&mut handoff, DeckId::A, measured(120.0, 0.0, 20, 1));
+            run(&mut rt, 2, 1);
+            let a = &shared.decks[0];
+            a.seek(60_000.0);
+            run(&mut rt, 2, 1);
+            a.playing.store(true, Ordering::Relaxed);
+            let start = a.playhead();
+            a.jump_on_the_beat(96_000.0, unit);
+            let mut seen = Vec::new();
+            let mut heard = Vec::new();
+            for _ in 0..70 {
+                heard.extend(run(&mut rt, 2, 1));
+                let made =
+                    a.jump_seq.load(Ordering::Acquire) == a.jump_done.load(Ordering::Acquire);
+                seen.push((a.playhead(), made));
+            }
+            (seen, start, heard)
+        };
+        let (seen, start, heard) = played(1);
+        assert_eq!(start, 60_000.0);
+        // **On the beat's own frame**: the jump is made under the seek's declick, so the sound
+        // is full just before frame 12,000 — beat 3, from 60,000 — and next to nothing after.
+        let loudest = |frames: std::ops::Range<usize>| {
+            frames.map(|f| heard[f * 2].abs()).fold(0.0f32, f32::max)
+        };
+        assert!(loudest(11_800..11_990) > 0.4, "not playing before the beat");
+        assert!(
+            loudest(12_000..12_020) < 0.05,
+            "not jumping at the beat's frame"
+        );
+        let (beat_three, last) = (72_000.0, seen.last().unwrap().0);
+        // Before the period holding beat 3, nothing made and the deck where playing put it.
+        for (k, (at, made)) in seen.iter().enumerate() {
+            let played_to = start + ((k + 1) * PERIOD) as f64;
+            if played_to <= beat_three {
+                assert!(!made && *at == played_to, "jumped early, period {k}: {at}");
+            } else {
+                assert!(*made, "beat 3 passed in period {k} and no jump");
+                assert_eq!(*at, played_to + 96_000.0, "period {k}");
+            }
+        }
+        assert_eq!(last, start + (70 * PERIOD) as f64 + 96_000.0);
+        // **On the next bar**: past beat 3, still waiting, until beat 4 (96,000).
+        let (seen, start, _) = played(4);
+        for (k, (at, made)) in seen.iter().enumerate() {
+            let played_to = start + ((k + 1) * PERIOD) as f64;
+            assert_eq!(
+                *made,
+                played_to > 96_000.0,
+                "the bar's jump, period {k}: at {at}"
+            );
+        }
     }
 
     /// **How far deck b's beat is behind deck a's**, in beats, from the two playheads and
