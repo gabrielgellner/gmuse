@@ -16878,6 +16878,8 @@ mod tests {
             ("C-o", "deck focused older"),
             ("] '", "deck focused go next-mark"),
             ("[ '", "deck focused go prev-mark"),
+            // **`gh` the focused deck's ghost** (#521).
+            ("g h", "deck focused ghost"),
         ] {
             let before = noted.asked().len();
             press(&mut ui, &ctx, keys);

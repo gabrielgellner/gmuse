@@ -40,6 +40,10 @@ is in your headphones and not the room. That is the ordinary way of cueing a tra
 
 ## A rehearsal, step by step
 
+**In deck mode it is shorter**: `gh` brings the focused deck's ghost in with the focus on it, and then the deck's own
+keys are the ghost's — `x` plays it, `c` cues it, `j` `k` `{` `}` move it, `tab` goes back to the deck. The steps below
+use the `<leader>a g` keys, which work from any view.
+
 1. **`<leader>a g g` brings the ghost in.** It arrives **paused**, 32 bars before the end of the track's beat grid —
    where an outro usually starts — or a minute before the end if the track has no grid. A pink line on deck a's waveform
    shows where it is, and the deck's clock reads `▶ 2:14 / 6:30  ghost ⏸ 5:12`: the room at 2:14, the ghost at 5:12.

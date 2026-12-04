@@ -1464,6 +1464,20 @@ impl PlayerHandle {
         use crate::instruction::{DeckOp, Ghost, Switch};
         let focus = self.focus();
         let deck = focus.deck();
+        // **The ghost brought in or taken away from deck mode** (#521): on the focused deck or
+        // its ghost, and the focus follows it — on to a ghost brought in, so the keys move it at
+        // once; back to the deck from one taken away (`unfocus_ghost`).
+        if let DeckOp::Ghost(Ghost::Switch(_)) = op {
+            let done = self.deck_do(deck, op);
+            if done.is_ok() && self.deck(deck).ghost.load(Ordering::Relaxed) {
+                self.shared.focus.store(
+                    Self::focus_index(mixing::Focus::of(deck, true)),
+                    Ordering::Relaxed,
+                );
+                self.shared.focus_chosen.store(true, Ordering::Relaxed);
+            }
+            return (deck, done);
+        }
         // **A motion on a playing deck goes to its ghost** (#546, deck-editor E-1): moving what
         // the room hears is more often a mistake than not. The focus moves to the ghost —
         // brought in, paused, at the playhead if there is none — and the motion moves that.
@@ -3396,6 +3410,67 @@ pub(crate) mod tests {
         assert_eq!(
             player.focused_do(DeckOp::Jump(4.0)),
             (DeckId::B, Err(DeckRefused::Empty(DeckId::B)))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **`gh` brings a ghost in and focuses it, and takes it away back to the deck** — #521.
+    /// Focused on deck a, the ghost comes in and the focus is on it; a motion then moves the
+    /// ghost, not the deck. `gh` again — focused on the ghost — takes it away and the focus is
+    /// the deck's. The instrument is the deck's own place, unmoved by the ghost's motion.
+    #[test]
+    fn gh_brings_a_ghost_in_and_focuses_it() {
+        use crate::instruction::{DeckOp, Ghost, Switch, Unit};
+        use deck::{DeckId, DeckNews, Known};
+        use mixing::Focus;
+        let dir = std::env::temp_dir().join(format!("gmuse-gh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 60);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        player
+            .load_deck(DeckId::A, track.clone(), Known::default(), true)
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        let gh = DeckOp::Ghost(Ghost::Switch(Switch::Flip));
+        assert_eq!(player.mixing().focus, Focus::A);
+        player.focused_do(gh).1.unwrap();
+        assert_eq!(
+            player.mixing().focus,
+            Focus::AGhost,
+            "the ghost came in unfocused"
+        );
+        let ghost = player.mixing().decks[0].ghost.expect("no ghost");
+        player.focused_do(DeckOp::Move(Unit::Bar, 1.0)).1.unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        let a = player.mixing().decks[0];
+        assert!(
+            a.ghost.is_some_and(|g| (g - ghost - 4.0).abs() < 1e-6),
+            "the motion did not move the ghost: {:?} from {ghost}",
+            a.ghost
+        );
+        assert!(a.at.is_some_and(|at| at < 1.0), "the motion moved the deck");
+        player.focused_do(gh).1.unwrap();
+        assert_eq!(
+            player.mixing().decks[0].ghost,
+            None,
+            "gh on the ghost left it"
+        );
+        assert_eq!(
+            player.mixing().focus,
+            Focus::A,
+            "the focus stayed on a ghost gone"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
