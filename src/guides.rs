@@ -62,6 +62,10 @@ pub const GUIDES: &[Guide] = &[
         body: Body::Text(include_str!("../docs/guides/two-decks.md")),
     },
     Guide {
+        title: "Moving through a track",
+        body: Body::Text(include_str!("../docs/guides/moving-through-a-track.md")),
+    },
+    Guide {
         title: "Rehearsing a mix",
         body: Body::Text(include_str!("../docs/guides/rehearsing-a-mix.md")),
     },

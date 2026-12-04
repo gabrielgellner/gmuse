@@ -210,6 +210,13 @@ INTERACTION = [
                 source="guides",
             ),
             Doc(
+                file="moving-through-a-track.md",
+                title="Moving through a track",
+                standing="**A guide.** Deck mode's motions: a track as a buffer, beats as columns, bars as "
+                "lines, the focus, the jumplist and the deck editor.",
+                source="guides",
+            ),
+            Doc(
                 file="rehearsing-a-mix.md",
                 title="Rehearsing a mix",
                 standing="**A guide.** Practising a mix out in the headphones with a deck's ghost, "
@@ -265,7 +272,7 @@ INTERACTION = [
             ),
             Doc(
                 file="deck-navigation.md",
-                title="Moving through a track",
+                title="A deck's motions",
                 standing="**Proposal, not built.** Vim's motions on a deck: bars as lines, beats as "
                 "columns, one focused deck.",
                 split=True,

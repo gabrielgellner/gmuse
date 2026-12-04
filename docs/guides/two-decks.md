@@ -123,77 +123,10 @@ The routing and the cue mix are in view 5 with the other settings.
 
 ## Deck mode: the keys move the focused deck
 
-    :mode transport  deck mode, while mixing — the badge says DECK a
-    escape           back to normal mode
-    x                the focused deck: pause or play
-    space            the same
-    c                its cue
-    zi               the editor zoomed in by two
-    zo               zoomed out by two
-    zO               the whole track
-    zv               a phrase across
-    zz               scroll under a fixed centre, or turn pages again
-    m a              a hot cue called a, at its playhead
-    ' a              back to its hot cue a
-    tab              the focus to the next deck or ghost
-    gh               the focused deck's ghost in — focused — or away
-    o                the next key to the other deck, once — o x starts it
-    <leader><Tab>    the same, from normal mode
-    h / l            a beat back / on
-    k / j            a bar back / on — a bar is a line, so later is lower
-    { / }            a phrase back / on, eight bars unless told otherwise
-    4j, 16h, 2}      a count moves that many
-    0                its bar's downbeat
-    $                its bar's last beat
-    gg               bar 1 — the grid's first downbeat
-    G                the last bar
-    33G, 33gg        bar 33
-    ]'               the next hot cue
-    ['               the hot cue before
-    ''               back to before the last jump, and '' again to return
-    C-o              an older jump
-    :phrase 16       this deck phrases in sixteens, until the next load
-
-**Transport mode while mixing is deck mode.** Listening, transport mode's letters are the player's; mixing, the player
-is silent, so the same letters move **the focused deck** — the bare transport row, without `<leader>a` in front. The
-badge names it: `DECK a`.
-
-**One deck has the focus.** It shows on the badge and as `◆` on its strip's title — `deck a ◆ ghost` when it is a's
-ghost — and `tab` moves it: a, a's ghost, b, b's ghost, skipping a ghost that is not there. **Focused on a ghost, the
-row is the ghost's**: `x` plays the ghost and not the deck, `c` cues it, `j` and `k` move it a bar. A fader or an EQ
-stays the deck's, a ghost having none of its own. A focus on a ghost that goes away moves to its deck.
-
-From the line: `:focus b`, `:focus a ghost`, `:focus` for the next; and `:deck focused toggle` — any deck verb — for
-whichever has it. The engine holds the focus, so every view and `gmuse ctl` agree on it.
-
-**A track is a buffer: beats are columns, bars are lines, phrases are paragraphs.** `h` and `l` move a beat, `j` and `k`
-a bar, `{` and `}` a phrase, and a count goes in front — `4j` is four bars on, one move rather than four. **Paused, a
-motion lands on the grid**: from between two beats `l` goes to the next one, `j` to the next 1, `}` to the next phrase's
-first bar — counting from the grid's first downbeat — which is how a deck is cued. **Playing, it keeps the phase**: a
-bar on is exactly a bar on from wherever the playhead is, so a deck in sync stays in it — **and it waits for the beat**:
-a beat or a bar is made on the next beat, a phrase or a bar address on the next 1, so the jump lands on the music rather
-than wherever the key was pressed. On a track with no grid a beat is a second and a bar four, made at once.
-
-**`o` is the other deck, for one key.** Focused on deck a, `o x` starts deck b and the focus stays on a — the next `x`
-is a's again. While `o` waits for its key the badge says `DECK b once`. Any other key spends it. A motion after `o`
-moves deck b itself even while it plays: naming it is the deliberate act.
-
-**A motion on a playing deck goes to its ghost.** Moving what the room hears is more often a slip than not, so `j` on a
-playing deck brings in its ghost — paused, at the playhead — moves that a bar, and puts the focus on it: you are working
-ahead in your headphones while the room carries on. To move a playing deck itself, choose it: `tab` round to it, or
-`:focus a`, and its motions are its own until the focus moves. `x` and `c` are always the deck's.
-
-**Bars have numbers**, the ones the beat line counts: bar 1 is the grid's first downbeat. `33G` goes to bar 33, `G` to
-the last, `gg` to the first, `0` to the 1 of the bar you are in and `$` to its last beat. Like the other motions they
-land on the downbeat when paused and keep the phase when playing, and on a playing deck they go to its ghost.
-
-**Jumps are remembered.** A phrase, a bar address that is not `0` or `$`, a hot cue — each remembers where the deck was
-before it, as vim's jumplist does. `''` goes back there, and `''` again comes back; `C-o` walks further back through
-older ones. A beat or a bar's motion is not a jump. Each deck and each ghost keeps its own, and loading a track starts
-it again.
-
-A phrase is eight bars. When a track is heard phrasing in sixteens, `:phrase 16` says so for the focused deck, the beat
-line shows `phrase 16`, and `{` and `}` move by it until another track is loaded. `:phrase` alone puts eight back.
+**Transport mode while mixing is deck mode**: `:mode transport`, and the bare letters move the focused deck — `x` plays
+it, `j` moves it a bar, `33G` to bar 33 — while view 4 shows it up close.
+[Moving through a track](moving-through-a-track.md) is the whole of it: the focus, the motions, bars by number, the
+jumplist and the editor.
 
 ## Rehearsing a mix: the ghost
 
@@ -304,6 +237,9 @@ started a beat or a bar early and come in on the other deck's downbeat, and a ho
 anywhere else.
 
 ## Jumping by beats
+
+These and the position field are the ways from normal mode; deck mode's motions —
+[Moving through a track](moving-through-a-track.md) — do the same with bare keys and counts.
 
     <leader>a z      deck a a bar back
     <leader>a v      deck a a bar on
