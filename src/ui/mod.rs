@@ -937,6 +937,9 @@ pub struct Ui {
     /// **How far in the deck editor is** (#545): a view's, so two views can look at one deck at
     /// two zooms.
     pub editor_zoom: std::cell::Cell<editor::Zoom>,
+    /// **The whole track's picture under the editor, as last drawn** (#547), for the playhead's
+    /// cell to be cut from as the page's is.
+    pub editor_map: std::cell::RefCell<Option<(u64, graphics::Picture)>>,
     /// **The last window of peaks the editor asked for**, by what it asked with (#545): the
     /// page is the same frame after frame, and asking every frame would walk the whole track's
     /// fine overview thirty times a second at the widest zoom.
@@ -1076,6 +1079,7 @@ impl Ui {
             pictures: std::cell::RefCell::default(),
             editor_page: std::cell::RefCell::default(),
             editor_zoom: std::cell::Cell::default(),
+            editor_map: std::cell::RefCell::default(),
             editor_peaks: std::cell::RefCell::default(),
             cell: waveform::Cell::default(),
             // **The fact log starts folded** (#128). Eleven facts is fine
@@ -16623,6 +16627,9 @@ mod tests {
             first.contains(&page) && first.contains(&head),
             "nothing placed"
         );
+        // **And the whole track under it** (#547), with its playhead's cell.
+        let map = format!("i={},", editor::MAP_ID);
+        assert!(first.contains(&map), "the whole track was not placed");
         noted.3.lock().unwrap().as_mut().unwrap().decks[0].at = Some(5.0);
         let _ = render(&ui, &ctx, 130, 34);
         let moved = sent(&ui);

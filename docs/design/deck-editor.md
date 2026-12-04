@@ -95,6 +95,12 @@ pixel width, when it opens or zooms or turns a page.
 - **Lines closer than four pixels are left out**, beats first, so a zoomed-out page is not a grey wash.
 - **`z` is vim's view prefix in deck mode**; `k` is the bar back it was.
 
+### What step 4 built (#547)
+
+- **A row of the whole track under the page**: the overview at the cell's pixels, dim, with the page's stretch lit in
+  the waveform's colour and the playhead as a cell cut from it, as the page's are. The picture is sent when the page
+  turns; the playhead's cell as it moves. In text, the page's columns lit and `┃` the playhead.
+
 ## 6. Order of work
 
 1. **The editor in view 4** (#544) (E-3): deck mode's surface — the large waveform of the focused target at a fixed
