@@ -933,7 +933,7 @@ pub struct Ui {
     /// **The deck editor's page, as last drawn** (#544), by what it shows: the playhead's and
     /// the ghost's cells are cut from it every frame, and painting the page that often would be
     /// the cost the page was made to avoid.
-    pub editor_page: std::cell::RefCell<Option<(u64, graphics::Picture)>>,
+    pub editor_page: std::cell::RefCell<Vec<(u64, graphics::Picture)>>,
     /// **How far in the deck editor is** (#545): a view's, so two views can look at one deck at
     /// two zooms.
     pub editor_zoom: std::cell::Cell<editor::Zoom>,
@@ -943,7 +943,9 @@ pub struct Ui {
     /// **The last window of peaks the editor asked for**, by what it asked with (#545): the
     /// page is the same frame after frame, and asking every frame would walk the whole track's
     /// fine overview thirty times a second at the widest zoom.
-    pub editor_peaks: std::cell::RefCell<Option<(editor::Asked, crate::audio::deck::Overview)>>,
+    pub editor_peaks: std::cell::RefCell<Vec<(editor::Asked, crate::audio::deck::Overview)>>,
+    /// **Page by page, or scrolling under a fixed centre** (#548): a view's, as its zoom is.
+    pub editor_follow: std::cell::Cell<editor::Follow>,
     /// **A cell's size in the terminal's pixels**, read before each frame where images are
     /// drawn, so a picture is made at the size it is shown and never scaled.
     pub cell: waveform::Cell,
@@ -1081,6 +1083,7 @@ impl Ui {
             editor_zoom: std::cell::Cell::default(),
             editor_map: std::cell::RefCell::default(),
             editor_peaks: std::cell::RefCell::default(),
+            editor_follow: std::cell::Cell::default(),
             cell: waveform::Cell::default(),
             // **The fact log starts folded** (#128). Eleven facts is fine
             // and eleven hundred is not, and what a reader opened the panel
@@ -4513,6 +4516,12 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 ui.notify(why);
             }
         }
+        // **How the deck editor follows** — #548, a view's own.
+        Command::Follow(to) => ui.editor_follow.set(match to {
+            Some(follow) => follow,
+            None if ui.editor_follow.get() == editor::Follow::Page => editor::Follow::Scroll,
+            None => editor::Follow::Page,
+        }),
         // **The deck editor's zoom** — #545, on the focused deck's phrase and length.
         Command::Zoom(to) => {
             let Some(d) = ctx
@@ -16641,7 +16650,101 @@ mod tests {
         // A phrase at 120 is 16 s: 17 s is the next page.
         noted.3.lock().unwrap().as_mut().unwrap().decks[0].at = Some(17.0);
         let _ = render(&ui, &ctx, 130, 34);
-        assert!(sent(&ui).contains(&page), "the page did not turn");
+        // The next page is an odd one, under the other page id (#548).
+        let odd = format!("i={},", editor::PAGE_ID + 3);
+        assert!(sent(&ui).contains(&odd), "the page did not turn");
+    }
+
+    /// **Scrolling under a fixed centre costs what paging does** — #548. A phrase at 120 is a
+    /// 16 s page. Scrolling, deck a at 12 s shows 4 s to 20 s: two pages side by side, both
+    /// placed. Moving a few columns sends no page, only the playhead's cell; crossing into a
+    /// third page sends that page and not the two already there. And over 64 s of playback at
+    /// 30 frames a second, **the bytes sent scrolling are within a page or two of paging's** —
+    /// the same pages, sent once each, one ahead. The instrument is paging's own count, which
+    /// must be more than nothing for the comparison to say anything.
+    #[test]
+    fn scrolling_under_a_centre_costs_what_paging_does() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        mixing.decks[0].grid = Some(crate::audio::deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        mixing.decks[0].at = Some(12.0);
+        *noted.3.lock().unwrap() = Some(mixing);
+        noted.5.lock().unwrap()[0] = Some((0..512).map(|i| (i % 255) as u8).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        ui.graphics = true;
+        follow_the_meters(&mut ui, &ctx);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        let at = |t: f64| noted.3.lock().unwrap().as_mut().unwrap().decks[0].at = Some(t);
+        let sent = |ui: &Ui| {
+            let _ = render(ui, &ctx, 130, 34);
+            let mut out = Vec::new();
+            ui.pictures.borrow_mut().send(&mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let (even, odd) = (
+            format!("i={},", editor::PAGE_ID),
+            format!("i={},", editor::PAGE_ID + 3),
+        );
+        press(&mut ui, &ctx, "z z");
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(out.contains("centred"), "zz did not centre:\n{out}");
+        let first = sent(&ui);
+        assert!(
+            first.contains(&even) && first.contains(&odd),
+            "two pages are not placed: {:?}",
+            first
+                .split("\x1b_G")
+                .filter(|c| c.starts_with("a=T"))
+                .map(|c| c.split(';').next().unwrap_or(""))
+                .collect::<Vec<_>>()
+        );
+        at(12.5);
+        let moved = sent(&ui);
+        assert!(
+            !moved.contains(&even) && !moved.contains(&odd),
+            "a page was sent again for a move of a few columns"
+        );
+        assert!(
+            moved.contains(&format!("i={},", editor::PAGE_ID + 1)),
+            "the playhead did not move"
+        );
+        at(28.0);
+        let crossed = sent(&ui);
+        assert!(crossed.contains(&even), "the third page was not sent");
+        assert!(!crossed.contains(&odd), "the second page was sent again");
+
+        // **The cost, played**: 64 s at 30 frames a second, paging and scrolling.
+        let played = |ui: &mut Ui, follow: crate::cmd::Follow| {
+            ui.editor_follow.set(follow);
+            *ui.pictures.borrow_mut() = Default::default();
+            ui.editor_page.borrow_mut().clear();
+            let mut bytes = 0;
+            for frame in 0..(64 * 30) {
+                at(frame as f64 / 30.0);
+                bytes += sent(ui).len();
+            }
+            bytes
+        };
+        let paging = played(&mut ui, crate::cmd::Follow::Page);
+        let scrolling = played(&mut ui, crate::cmd::Follow::Scroll);
+        assert!(paging > 100_000, "paging sent next to nothing: {paging}");
+        eprintln!("64 s at 30 fps: paging {paging} bytes, scrolling {scrolling} bytes");
+        assert!(
+            scrolling < paging * 3 / 2,
+            "scrolling sent {scrolling} bytes to paging's {paging}"
+        );
     }
 
     /// **The editor zooms, and asks for the window it shows** — #545. A phrase at 120 is a

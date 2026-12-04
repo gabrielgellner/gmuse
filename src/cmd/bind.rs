@@ -320,6 +320,9 @@ pub const DEFAULTS: &[&str] = &[
     "bind deck \"z o\" zoom out",
     "bind deck \"z O\" zoom whole",
     "bind deck \"z v\" zoom phrase",
+    // **`zz` centres** (#548), as vim's does: the editor scrolls under a fixed centre line
+    // instead of turning pages, and `zz` again turns pages.
+    "bind deck \"z z\" follow",
     // **The motions** (#518), a track as a buffer: a beat is a column (`h` `l`), a bar a line
     // (`k` `j`, later is lower), a phrase a paragraph (`{` `}`). Each takes a count, `4j`.
     // Paused they land on the grid; playing they keep the phase.

@@ -132,6 +132,7 @@ The routing and the cue mix are in view 5 with the other settings.
     zo               zoomed out by two
     zO               the whole track
     zv               a phrase across
+    zz               scroll under a fixed centre, or turn pages again
     m a              a hot cue called a, at its playhead
     ' a              back to its hot cue a
     tab              the focus to the next deck or ghost

@@ -494,6 +494,15 @@ impl SettingKey {
     ];
 }
 
+/// **How the editor follows its target** — #548: a page at a time (E-2), or scrolling under a
+/// fixed centre, a column at a time. `zz` turns one into the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Follow {
+    #[default]
+    Page,
+    Scroll,
+}
+
 /// Where `:zoom` takes the deck editor — #545.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoomTo {
@@ -999,6 +1008,9 @@ pub enum Command {
     /// **`focus`, `focus a`, `focus b ghost`** — #516: which target the deck keys move.
     /// `focus` alone, or `focus next`, is the next one.
     Focus(gmuse_engine::instruction::FocusTo),
+    /// **`follow page`, `follow scroll`, or `follow` to turn one into the other** — #548: how the
+    /// deck editor keeps its target in view. A view's.
+    Follow(Option<Follow>),
     /// **`zoom in`, `zoom out`, `zoom whole`, `zoom phrase`** — #545: how far in the deck editor
     /// is. A view's, so it is never sent to the engine.
     Zoom(ZoomTo),
