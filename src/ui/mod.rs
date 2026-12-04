@@ -4460,6 +4460,21 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         {
             ui.visual = None;
         }
+        // **The focused deck's phrase, picked** — #538, from the lengths a track phrases in.
+        Command::PhrasePick => {
+            let Some(deck) = ctx.player.and_then(|p| p.mixing()).map(|m| m.focus.deck()) else {
+                ui.notify("no decks here");
+                return;
+            };
+            open_picker(
+                ui,
+                ctx,
+                crate::ui::picker::Source::Values(crate::cmd::param::Knob::Deck(
+                    deck,
+                    crate::cmd::param::DeckKnob::Phrase,
+                )),
+            );
+        }
         // **Visual mode** — #537: begun where the focused target is.
         Command::Visual(to) => {
             let on = to.unwrap_or(ui.visual.is_none());
@@ -16843,6 +16858,56 @@ mod tests {
         );
     }
 
+    /// **`K` picks the focused deck's phrase** — #538. In deck mode, focused on a: the picker
+    /// opens on deck a's phrase with 4, 8, 16 and 32, the cursor on 8 as it is; `j` and `enter`
+    /// send `deck a phrase 16`. Focused on b, it is b's — the instrument that the deck is the
+    /// focused one and not a fixed a.
+    #[test]
+    fn k_picks_the_focused_decks_phrase() {
+        use crate::audio::deck::DeckId::{A, B};
+        use crate::cmd::param::{DeckKnob, Knob};
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        *noted.3.lock().unwrap() = Some(mixing);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        follow_the_meters(&mut ui, &ctx);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        press(&mut ui, &ctx, "K");
+        let picker = ui.picker.as_ref().expect("K opened nothing");
+        assert_eq!(
+            picker.source,
+            crate::ui::picker::Source::Values(Knob::Deck(A, DeckKnob::Phrase))
+        );
+        let labels: Vec<&str> = picker.shown.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["4", "8", "16", "32"]);
+        assert_eq!(picker.selected, 1, "the cursor is not on the phrase it is");
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "j enter");
+        assert!(
+            noted.asked()[before..]
+                .iter()
+                .any(|a| a.contains("deck a") && a.contains("16")),
+            "picking 16 sent {:?}",
+            &noted.asked()[before..]
+        );
+        noted.3.lock().unwrap().as_mut().unwrap().focus = crate::audio::mixing::Focus::B;
+        press(&mut ui, &ctx, "K");
+        assert_eq!(
+            ui.picker.as_ref().map(|p| p.source),
+            Some(crate::ui::picker::Source::Values(Knob::Deck(
+                B,
+                DeckKnob::Phrase
+            )))
+        );
+    }
+
     /// **`v` selects from where the deck is to where the motions take it** — #537. Deck a at
     /// 0:30: `v` and the badge says `VISUAL a`; the deck moved to 0:34 (as `j` would), the
     /// readouts say the stretch, 0:30 to 0:34, two bars at 120. `escape` drops the selection and
@@ -17061,8 +17126,16 @@ mod tests {
         press(&mut ui, &ctx, "<leader> 4");
         let out = render(&ui, &ctx, 130, 34);
         assert!(out.contains("bar "), "no beat line to read:\n{out}");
+        // The beat line — the one with the tempo — says nothing of a phrase of eight; the
+        // strip's own `phrase` field (#538) is a different row.
+        let beat_line = |out: &str| {
+            out.lines()
+                .find(|l| l.contains(" bpm "))
+                .unwrap_or_default()
+                .to_string()
+        };
         assert!(
-            !out.contains("phrase"),
+            !beat_line(&out).contains("phrase"),
             "the default phrase is said:\n{out}"
         );
         ui.mode = crate::cmd::Mode::Normal;
@@ -17079,7 +17152,7 @@ mod tests {
         noted.3.lock().unwrap().as_mut().unwrap().decks[0].phrase = 16;
         let out = render(&ui, &ctx, 130, 34);
         assert!(
-            out.contains("phrase 16"),
+            beat_line(&out).contains("phrase 16"),
             "a phrase of sixteen is not said:\n{out}"
         );
     }
@@ -17389,7 +17462,8 @@ mod tests {
         );
 
         // A fader is not a band.
-        press(&mut ui, &ctx, "G k k k k");
+        // From the bottom (#538's phrase, then key lock, sync, pfl, speed) up to the fader.
+        press(&mut ui, &ctx, "G k k k k k");
         assert_eq!(
             mixer::knob_at(ui.live, ui.mixer_sel),
             Some(Knob::Deck(A, DeckKnob::Fader))
@@ -17421,17 +17495,17 @@ mod tests {
         press(&mut ui, &ctx, "G");
         assert_eq!(
             here(&ui),
-            Some(Knob::Deck(A, DeckKnob::KeyLock)),
+            Some(Knob::Deck(A, DeckKnob::Phrase)),
             "G left deck a"
         );
         press(&mut ui, &ctx, "j j");
         assert_eq!(
             here(&ui),
-            Some(Knob::Deck(A, DeckKnob::KeyLock)),
+            Some(Knob::Deck(A, DeckKnob::Phrase)),
             "j walked into deck b"
         );
         press(&mut ui, &ctx, "l");
-        assert_eq!(here(&ui), Some(Knob::Deck(B, DeckKnob::KeyLock)));
+        assert_eq!(here(&ui), Some(Knob::Deck(B, DeckKnob::Phrase)));
         press(&mut ui, &ctx, "g g");
         assert_eq!(
             here(&ui),

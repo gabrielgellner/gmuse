@@ -141,6 +141,19 @@ Focus
   o              the other deck, for the next key
 ```
 
+**A picker of phrase lengths** (#538, the first half): the phrase is a field of the deck now, `phrase`, on each strip
+with the others, choosing from 4, 8, 16 and 32 bars, and `K` in deck mode opens its picker on the focused deck — `K`
+being "choose" on a field. A length the picker does not offer (`:phrase 12`) still reads as the deck's, a number.
+
+**A track's phrase kept in the library** (#538, the second half) — **proposed, not built**. Today `:phrase 16` lasts
+until the next load. The proposal is a fact beside the tempo's:
+`Fact::RecordingPhraseAsserted { recording, bars, basis }`, named as `RecordingTempoAsserted` is (#138) and read the
+same way — the highest source wins, a person over an analyser over a tag. Setting a deck's phrase would assert it for
+the recording at the person's rung, through the librarian like any write (the engine appends nothing of its own); a load
+would carry it in `Known` beside the grid and the trim, so the deck starts at the track's length rather than eight; and
+an analyser that measures structure could propose one later at `inferred`. Open: whether the picker writes the fact
+every time, or only when told to keep it — a length set to try something is not always a fact about the track.
+
 **Visual mode** (#537, N-11): `v` anchors a selection at the focused target's place, and the motions — moving the target
 as they always do, so on a playing deck its ghost — extend it; it is shaded behind the editor's waveform, said in its
 rows with its length in bars, and the badge reads `VISUAL a`. `escape` drops it before it leaves deck mode, as vim's

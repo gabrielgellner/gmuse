@@ -52,6 +52,9 @@ pub enum DeckKnob {
     Position,
     Eq(Band),
     Filter,
+    /// **Its phrase, in bars** — #538: what `{` and `}` move by, picked from the lengths a
+    /// track phrases in, until the next load.
+    Phrase,
 }
 
 /// What kind of value a knob takes.
@@ -130,6 +133,7 @@ impl Knob {
                     DeckKnob::Pfl,
                     DeckKnob::Sync,
                     DeckKnob::KeyLock,
+                    DeckKnob::Phrase,
                 ]
                 .map(|k| Knob::Deck(deck, k)),
             );
@@ -301,6 +305,12 @@ impl Knob {
                             on(false),
                             "its speed moves without its pitch",
                         ),
+                        DeckKnob::Phrase => (
+                            "phrase",
+                            Kind::Listed(vec!["4", "8", "16", "32"]),
+                            Some(Reading::Choice("8")),
+                            "a phrase's length in bars, what { and } move by, until the next load",
+                        ),
                         DeckKnob::Position => (
                             "position",
                             number(0.0, 100.0, 1.0, 4.0, "%"),
@@ -383,6 +393,7 @@ impl Knob {
                 DeckKnob::Pfl => format!("deck {} pfl {text}", deck.label()),
                 DeckKnob::Sync => format!("deck {} sync {text}", deck.label()),
                 DeckKnob::KeyLock => format!("deck {} keylock {text}", deck.label()),
+                DeckKnob::Phrase => format!("deck {} phrase {text}", deck.label()),
                 DeckKnob::Trim => format!("deck {} trim {text}", deck.label()),
                 DeckKnob::Eq(band) => format!("deck {} eq {} {text}", deck.label(), band.label()),
                 DeckKnob::Filter => format!("deck {} sweep {text}", deck.label()),

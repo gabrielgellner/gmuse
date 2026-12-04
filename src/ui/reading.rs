@@ -53,6 +53,15 @@ pub(super) fn now(ui: &Ui, ctx: &Context<'_>, knob: Knob) -> Option<Reading> {
                 DeckKnob::Pfl => Reading::Switch(d.pfl),
                 DeckKnob::Sync => Reading::Switch(d.sync),
                 DeckKnob::KeyLock => Reading::Switch(d.keylock),
+                // **One of the picker's lengths, or the number** (#538): `:phrase 12` is a
+                // length the picker does not offer and still the deck's.
+                DeckKnob::Phrase => match d.phrase {
+                    4 => Reading::Choice("4"),
+                    8 => Reading::Choice("8"),
+                    16 => Reading::Choice("16"),
+                    32 => Reading::Choice("32"),
+                    other => Reading::Number(f64::from(other)),
+                },
                 DeckKnob::Position => match (d.at, d.length) {
                     (Some(at), Some(length)) if length > 0.0 => {
                         Reading::Number((at / length * 1000.0).round() / 10.0)

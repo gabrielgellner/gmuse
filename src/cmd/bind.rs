@@ -347,6 +347,9 @@ pub const DEFAULTS: &[&str] = &[
     // **`v` is visual mode** (#537, N-11): a selection from here, which the motions extend and
     // `escape` drops. What a selection does waits for loops.
     "bind deck v visual",
+    // **`K` picks the focused deck's phrase** (#538): 4, 8, 16 or 32 bars — what `{` and `}`
+    // move by. `K` is "choose" on a field; deck mode's one field to choose is this.
+    "bind deck K phrase-pick",
     // **Hot cues as motions, and the jumplist** (#520): `]'` and `['` the next and previous hot
     // cue, `''` (the mark `'`, below) back to before the last jump, `C-o` older ones. `C-i` is
     // `Tab` to a terminal, which is the focus.
