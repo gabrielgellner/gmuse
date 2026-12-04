@@ -158,6 +158,10 @@ pub enum DeckOp {
     Phrase(u8),
     /// **A bar address** — #519, `deck-navigation.md` §1: `0`, `$`, `gg`, `G`, `{n}G`.
     Go(Address),
+    /// **`''`: back to before the last jump** — #520, and `''` again comes back.
+    Back,
+    /// **`C-o`: an older jump**, walking back through the target's jumplist — #520.
+    Older,
 }
 
 /// **Where a bar address goes** — #519. Bars count from the grid's first downbeat, bar 1, as
@@ -174,6 +178,10 @@ pub enum Address {
     Last,
     /// `{n}G`: bar n.
     Bar(i64),
+    /// `]'`: the next hot cue after the target — #520.
+    NextMark,
+    /// `['`: the one before it.
+    PrevMark,
 }
 
 impl Address {
@@ -184,6 +192,8 @@ impl Address {
             Address::First => "first".into(),
             Address::Last => "last".into(),
             Address::Bar(n) => format!("bar {n}"),
+            Address::NextMark => "next-mark".into(),
+            Address::PrevMark => "prev-mark".into(),
         }
     }
 }

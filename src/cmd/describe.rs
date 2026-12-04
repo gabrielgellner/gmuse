@@ -158,6 +158,14 @@ pub fn describe(cmd: &Command) -> String {
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(None)) => {
                     format!("deck {d} somewhere else in the headphones, or not")
                 }
+                DeckVerb::Go(gmuse_engine::instruction::Address::NextMark) => {
+                    format!("deck {d} to its next hot cue")
+                }
+                DeckVerb::Go(gmuse_engine::instruction::Address::PrevMark) => {
+                    format!("deck {d} to its hot cue before")
+                }
+                DeckVerb::Back => format!("deck {d} back to before its last jump"),
+                DeckVerb::Older => format!("deck {d} to an older jump"),
                 DeckVerb::Go(gmuse_engine::instruction::Address::BarStart) => {
                     format!("deck {d} to its bar's downbeat")
                 }

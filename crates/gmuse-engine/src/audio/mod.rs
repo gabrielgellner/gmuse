@@ -953,6 +953,10 @@ pub struct PlayerHandle {
     /// kept against the load they were set on, so a new track's marks start empty without
     /// anyone clearing them.
     marks: std::sync::Mutex<[(u64, Marks); deck::DECKS]>,
+    /// **Each target's jumplist** — #520, `deck-navigation.md` §5: deck a, its ghost, deck b, its
+    /// ghost, in [`mixing::Focus::ALL`]'s order, each kept by the buffer id its deck held when
+    /// it was made, so a load starts it again as it does the marks.
+    jumps: std::sync::Mutex<[(u64, Jumps); 4]>,
     /// **The last CPU figure, and when it was taken** — #486, [`PlayerHandle::load`].
     load: std::sync::Mutex<(Option<std::time::Instant>, Load)>,
 }
@@ -1010,6 +1014,8 @@ pub enum DeckRefused {
     NoKeyLock,
     #[error("deck {} has no ghost to focus", .0.label())]
     NoGhost(deck::DeckId),
+    #[error("deck {} has no jump to go back to", .0.label())]
+    NoJump(deck::DeckId),
 }
 
 impl PlayerHandle {
@@ -1095,6 +1101,7 @@ impl PlayerHandle {
             overviews,
             grids,
             marks: std::sync::Mutex::new([(0, Marks::default()); deck::DECKS]),
+            jumps: std::sync::Mutex::default(),
             load: std::sync::Mutex::new((None, Load::default())),
         })
     }
@@ -1180,6 +1187,7 @@ impl PlayerHandle {
             overviews,
             grids,
             marks: std::sync::Mutex::new([(0, Marks::default()); deck::DECKS]),
+            jumps: std::sync::Mutex::default(),
             load: std::sync::Mutex::new((None, Load::default())),
         })
     }
@@ -1255,6 +1263,13 @@ impl PlayerHandle {
         op: crate::instruction::DeckOp,
     ) -> Result<(), DeckRefused> {
         use crate::instruction::{DeckOp, Fader, Switch};
+        // **A jump is remembered before it is made** (#520): where the deck was goes on its list.
+        let target = mixing::Focus::of(deck, false);
+        if is_jump(&op)
+            && let Some(here) = self.target_place(target)
+        {
+            self.with_jumps(target, |jumps| jumps.push(here));
+        }
         match op {
             DeckOp::Play => self.deck_play(deck, true),
             DeckOp::Pause => self.deck_play(deck, false),
@@ -1314,6 +1329,14 @@ impl PlayerHandle {
                 let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
                 let playing = self.deck_playing(deck);
                 d.seek(self.moved(deck, from, playing, unit, by) * rate);
+            }
+            DeckOp::Back | DeckOp::Older => {
+                let older = op == DeckOp::Older;
+                let Some(to) = self.jumped_back(target, older) else {
+                    return Err(DeckRefused::NoJump(deck));
+                };
+                let d = self.deck(deck);
+                d.seek(to * f64::from(d.source_rate.load(Ordering::Relaxed)));
             }
             DeckOp::Go(address) => {
                 let d = self.deck(deck);
@@ -1379,6 +1402,20 @@ impl PlayerHandle {
         address: crate::instruction::Address,
     ) -> f64 {
         use crate::instruction::Address;
+        // **The next or previous hot cue** (#520), by time; none that way is staying put.
+        if matches!(address, Address::NextMark | Address::PrevMark) {
+            let marks = self.deck_marks(deck);
+            let times = marks.iter().flatten().map(|at| f64::from(*at));
+            return match address {
+                Address::NextMark => times
+                    .filter(|t| *t > from + 1e-3)
+                    .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.min(t)))),
+                _ => times
+                    .filter(|t| *t < from - 1e-3)
+                    .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.max(t)))),
+            }
+            .unwrap_or(from);
+        }
         let length = self.deck_duration(deck).map_or(0.0, |l| l.as_secs_f64());
         match self.deck_grid(deck) {
             Some(grid) => {
@@ -1394,6 +1431,7 @@ impl PlayerHandle {
                     Address::First => phase,
                     Address::Last => last * 4.0 + phase,
                     Address::Bar(n) => (n as f64 - 1.0) * 4.0 + phase,
+                    Address::NextMark | Address::PrevMark => here,
                 };
                 let past = if playing { here - here.floor() } else { 0.0 };
                 grid.beat_seconds(beat + past)
@@ -1407,6 +1445,7 @@ impl PlayerHandle {
                     Address::First => 0.0,
                     Address::Last => ((length - 1e-6).max(0.0) / 4.0).floor() * 4.0,
                     Address::Bar(n) => (n as f64 - 1.0) * 4.0,
+                    Address::NextMark | Address::PrevMark => from,
                 }
             }
         }
@@ -1431,7 +1470,10 @@ impl PlayerHandle {
         // **A deck chosen by `tab` or `:focus` keeps its motions**, so moving a playing deck is
         // still there, and deliberate.
         if !focus.ghost()
-            && matches!(op, DeckOp::Move(..) | DeckOp::Go(..))
+            && matches!(
+                op,
+                DeckOp::Move(..) | DeckOp::Go(..) | DeckOp::Back | DeckOp::Older
+            )
             && self.deck_playing(deck)
             && !self.shared.focus_chosen.load(Ordering::Relaxed)
         {
@@ -1450,6 +1492,12 @@ impl PlayerHandle {
         if !focus.ghost() {
             return (deck, self.deck_do(deck, op));
         }
+        // **The ghost's jumps are its own** (#520), remembered before it moves.
+        if is_jump(&op)
+            && let Some(here) = self.target_place(focus)
+        {
+            self.with_jumps(focus, |jumps| jumps.push(here));
+        }
         let ghost = match op {
             DeckOp::Play => Ghost::Play(Switch::On),
             DeckOp::Pause => Ghost::Play(Switch::Off),
@@ -1467,6 +1515,10 @@ impl PlayerHandle {
                 let playing = d.ghost_playing.load(Ordering::Relaxed);
                 Ghost::At(self.moved(deck, from, playing, unit, by))
             }
+            DeckOp::Back | DeckOp::Older => match self.jumped_back(focus, op == DeckOp::Older) {
+                Some(to) => Ghost::At(to),
+                None => return (deck, Err(DeckRefused::NoJump(deck))),
+            },
             DeckOp::Go(address) => {
                 let d = self.deck(deck);
                 let from = d.ghost_place().unwrap_or_default();
@@ -1749,6 +1801,43 @@ impl PlayerHandle {
 
     /// **A deck's marks, for the track on it now** — #467: empty for a track that has had
     /// none set, whatever the last one had.
+    /// **The target's jumplist, as of its deck's track**, to read or change — #520. A track the
+    /// list was not made on is a list started again.
+    fn with_jumps<T>(&self, target: mixing::Focus, f: impl FnOnce(&mut Jumps) -> T) -> Option<T> {
+        let on = self.deck(target.deck()).loaded.load(Ordering::Acquire);
+        let index = Self::focus_index(target) as usize;
+        let mut held = self.jumps.lock().ok()?;
+        let (made_on, jumps) = &mut held[index];
+        if *made_on != on {
+            *made_on = on;
+            *jumps = Jumps::default();
+        }
+        Some(f(jumps))
+    }
+
+    /// **Where a target is going**: the deck's playhead or its ghost's, a pending move counted.
+    fn target_place(&self, target: mixing::Focus) -> Option<f64> {
+        let d = self.deck(target.deck());
+        if target.ghost() {
+            d.ghost_place()
+        } else {
+            d.place()
+        }
+    }
+
+    /// **Where `''` or `C-o` takes a target** — #520, and the jumplist moved on for it.
+    fn jumped_back(&self, target: mixing::Focus, older: bool) -> Option<f64> {
+        let here = self.target_place(target)?;
+        self.with_jumps(target, |jumps| {
+            if older {
+                jumps.older()
+            } else {
+                jumps.back(here)
+            }
+        })
+        .flatten()
+    }
+
     pub fn deck_marks(&self, deck: deck::DeckId) -> Marks {
         let on = self.deck(deck).loaded.load(Ordering::Acquire);
         match self.marks.lock() {
@@ -1760,7 +1849,9 @@ impl PlayerHandle {
     /// **Set a hot cue at the playhead**, as vim's `m` sets a mark — #467.
     pub fn set_deck_mark(&self, deck: deck::DeckId, letter: char) -> Result<(), DeckRefused> {
         let slot = mark_slot(letter)?;
-        let at = self.deck_seconds(deck).ok_or(DeckRefused::Empty(deck))? as f32;
+        // **Where the deck is going**, a move not yet landed counted (#520): `m a` straight after a
+        // motion marks where the motion put it, not where the render step had got to.
+        let at = self.deck(deck).place().ok_or(DeckRefused::Empty(deck))? as f32;
         let on = self.deck(deck).loaded.load(Ordering::Acquire);
         if let Ok(mut held) = self.marks.lock() {
             let (load, marks) = &mut held[deck.index()];
@@ -2545,6 +2636,63 @@ pub fn ghost_home(grid: Option<&deck::Grid>, length: f64) -> f64 {
     at.max(0.0)
 }
 
+/// **A target's jumplist** — #520, `deck-navigation.md` §5: where it was before each jump, the
+/// newest last, fifty at most, as vim keeps. `walk` is how far `C-o` has gone back.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Jumps {
+    list: Vec<f64>,
+    walk: usize,
+}
+
+impl Jumps {
+    const MOST: usize = 50;
+
+    /// **Remember a place jumped from**; a new jump starts the walk back again from the newest.
+    /// **The same place twice running is kept once**, as vim keeps a line: a `]'` with no hot
+    /// cue past it jumps nowhere, and `C-o` should not step through it again and again.
+    pub fn push(&mut self, at: f64) {
+        self.walk = self.list.len();
+        if self
+            .list
+            .last()
+            .is_some_and(|last| (last - at).abs() < 1e-3)
+        {
+            return;
+        }
+        self.list.push(at);
+        if self.list.len() > Self::MOST {
+            self.list.remove(0);
+        }
+        self.walk = self.list.len();
+    }
+
+    /// **`''`**: the place jumped from last, which becomes `here` — so `''` again returns.
+    pub fn back(&mut self, here: f64) -> Option<f64> {
+        let last = self.list.last_mut()?;
+        let to = *last;
+        *last = here;
+        self.walk = self.list.len();
+        Some(to)
+    }
+
+    /// **`C-o`**: one older than the last `C-o` reached, or the newest to begin with.
+    pub fn older(&mut self) -> Option<f64> {
+        self.walk = self.walk.checked_sub(1)?;
+        self.list.get(self.walk).copied()
+    }
+}
+
+/// **Whether an operation is a jump** (#520), as vim counts them: a phrase or more, a bar
+/// address that is not the bar's own ends, a hot cue — not a beat or a bar, and not `0` or `$`.
+fn is_jump(op: &crate::instruction::DeckOp) -> bool {
+    use crate::instruction::{Address, DeckOp, Unit};
+    match op {
+        DeckOp::Move(Unit::Phrase, _) | DeckOp::Recall(_) => true,
+        DeckOp::Go(address) => !matches!(address, Address::BarStart | Address::BarEnd),
+        _ => false,
+    }
+}
+
 /// **`width` peaks across `from` to `to` seconds of `peaks`**, `per_second` of them a second —
 /// #545. Each is the loudest bin under its stretch, or the bin it falls in where a stretch is
 /// narrower than a bin; nothing outside the track.
@@ -3248,6 +3396,88 @@ pub(crate) mod tests {
         assert_eq!(
             player.focused_do(DeckOp::Jump(4.0)),
             (DeckId::B, Err(DeckRefused::Empty(DeckId::B)))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **The jumplist: `''` toggles, `C-o` walks back, a bar is not a jump** — #520, on a paused
+    /// deck a with no grid (60 s; a bar is four seconds) and hot cues at 10 s and 30 s. From 5 s:
+    /// `G` to 56 and `''` back to 5, `''` again to 56; `'a` to 10, `]'` to 30, `['` to 10. Then
+    /// `C-o` walks back through where each jump came from — 30, 10, 56, 5 — and past the oldest
+    /// is refused. A bar's motion between is not on the list. A load starts it again.
+    #[test]
+    fn the_jumplist_toggles_walks_back_and_skips_small_motions() {
+        use crate::instruction::{Address, DeckOp, Unit};
+        use deck::{DeckId, DeckNews, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-jumps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 60);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let load = || {
+            player
+                .load_deck(DeckId::A, track.clone(), Known::default(), true)
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "never loaded");
+                if let Ok(PlayerEvent::Deck {
+                    news: DeckNews::Loaded { .. },
+                    ..
+                }) = player.events().recv_timeout(Duration::from_millis(100))
+                {
+                    break;
+                }
+            }
+        };
+        load();
+        let a = DeckId::A;
+        let at = || player.deck(a).place().unwrap();
+        let go = |op: DeckOp, want: f64| {
+            player.deck_do(a, op).unwrap();
+            assert!(
+                (at() - want).abs() < 1e-6,
+                "{op:?} went to {}, not {want}",
+                at()
+            );
+        };
+        go(
+            DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(10))),
+            10.0,
+        );
+        player.deck_do(a, DeckOp::Mark('a')).unwrap();
+        go(
+            DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(30))),
+            30.0,
+        );
+        player.deck_do(a, DeckOp::Mark('b')).unwrap();
+        go(DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(5))), 5.0);
+        go(DeckOp::Go(Address::Last), 56.0);
+        go(DeckOp::Back, 5.0);
+        go(DeckOp::Back, 56.0);
+        go(DeckOp::Move(Unit::Bar, -1.0), 52.0);
+        go(DeckOp::Recall('a'), 10.0);
+        go(DeckOp::Go(Address::NextMark), 30.0);
+        // No hot cue past 30: it stays, and 30 — already the newest jumped from — is not kept
+        // twice, nor again by the `['` from it.
+        go(DeckOp::Go(Address::NextMark), 30.0);
+        go(DeckOp::Go(Address::PrevMark), 10.0);
+        // Jumped from, newest last: 5, 52, 10, 30. (56 was `''`'s, and 52 is where the bar's
+        // motion left it when `'a` jumped.)
+        go(DeckOp::Older, 30.0);
+        go(DeckOp::Older, 10.0);
+        go(DeckOp::Older, 52.0);
+        go(DeckOp::Older, 5.0);
+        assert_eq!(
+            player.deck_do(a, DeckOp::Older),
+            Err(DeckRefused::NoJump(a))
+        );
+        load();
+        assert_eq!(
+            player.deck_do(a, DeckOp::Back),
+            Err(DeckRefused::NoJump(a)),
+            "a load kept the last track's jumps"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
