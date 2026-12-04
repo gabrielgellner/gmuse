@@ -141,6 +141,11 @@ Focus
   o              the other deck, for the next key
 ```
 
+**The other deck, once** (#523, N-6): `o` makes the next deck verb `deck other …`, resolved by the engine as the deck
+not focused — deck b from a or from a's ghost — and the deck itself, a motion on it playing being its own. The focus
+does not move. Any key but `o`, or `m` and `'` waiting for their letter, spends it. **O-1 answered**: the badge says
+`DECK b once` while it waits, since a key going somewhere the badge does not name is what D-16 forbids.
+
 **Motions on the beat** (#522, N-2): a playing deck with a grid no longer seeks for a motion. The handle posts the jump
 — whole beats, so it keeps the phase — with its boundary, the next beat for a beat or a bar and the next bar for a
 phrase or an address, and the render step makes it on that frame, splitting its stretch there as a synced start does,

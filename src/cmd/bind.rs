@@ -341,6 +341,9 @@ pub const DEFAULTS: &[&str] = &[
     // **`gh` brings the focused deck's ghost in, or takes it away** (#521) — deck mode's own way,
     // `<leader>` being normal mode's. In, the focus goes to it, so the keys move it at once.
     "bind deck \"g h\" deck focused ghost",
+    // **`o` is the other deck, once** (#523, N-6): `o x` starts the deck not focused and leaves
+    // the focus where it is — D-4's `Other`, vim's register prefix.
+    "bind deck o other",
     // **Hot cues as motions, and the jumplist** (#520): `]'` and `['` the next and previous hot
     // cue, `''` (the mark `'`, below) back to before the last jump, `C-o` older ones. `C-i` is
     // `Tab` to a terminal, which is the focus.

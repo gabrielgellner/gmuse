@@ -132,6 +132,12 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
             ))
         }
         // **The focused deck** (#517): the named deck's translation, resolved by the engine.
+        Command::OtherDeck(verb) => {
+            match instruction_of(&Command::Deck(crate::audio::deck::DeckId::A, *verb))? {
+                Instruction::Deck(_, op) => Ok(Instruction::Other(op)),
+                _ => Err("a deck verb that is not a deck operation"),
+            }
+        }
         Command::FocusedDeck(verb) => {
             match instruction_of(&Command::Deck(crate::audio::deck::DeckId::A, *verb))? {
                 Instruction::Deck(_, op) => Ok(Instruction::Focused(op)),

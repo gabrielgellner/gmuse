@@ -919,6 +919,8 @@ pub struct Ui {
     pub typing: Option<(crate::cmd::param::Knob, String)>,
     /// **`m` or `'` pressed, waiting for its letter** — #467, as vim's are.
     pub awaiting: Option<Awaiting>,
+    /// **`o` was pressed** (#523): the next deck verb goes to the deck not focused, once.
+    pub other_once: bool,
     /// **Listening or mixing, as last heard** — #453: which strips the mixer draws and its
     /// cursor walks. Kept here because the cursor is moved where there is no player to ask.
     pub live: crate::audio::Mode,
@@ -1076,6 +1078,7 @@ impl Ui {
             deck_names: [None, None],
             typing: None,
             awaiting: None,
+            other_once: false,
             meter_at: None,
             graphics: false,
             pictures: std::cell::RefCell::default(),
@@ -3371,8 +3374,19 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
             // three. The first is the one the count was typed for; the rest are
             // what follows it.
             let mut count = count;
+            // **`o` lasts one key** (#523): any binding but `o` itself — or `m` and `'`, which
+            // wait for their letter — spends it, deck verb or not.
+            let keeps_other = cmds.iter().all(|c| {
+                matches!(
+                    c,
+                    Command::OtherOnce | Command::MarkHere(None) | Command::RecallHere(None)
+                )
+            });
             for cmd in cmds {
                 execute_counted(ui, ctx, cmd, count.take());
+            }
+            if !keeps_other {
+                ui.other_once = false;
             }
         }
         // Wait for the rest of the chord. The status line renders the pending
@@ -4553,6 +4567,34 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         }
         // **The focused deck** — #517. A load takes the selection onto it: the view has the
         // selection and the engine does not, so this one reads the focus it was last told.
+        // **`o`, then a deck verb for the other deck** (#523).
+        Command::OtherOnce => ui.other_once = true,
+        Command::FocusedDeck(verb) if ui.other_once => {
+            ui.other_once = false;
+            execute(ui, ctx, Command::OtherDeck(verb));
+        }
+        Command::OtherDeck(crate::cmd::DeckVerb::Load { force }) => {
+            let Some(deck) = ctx
+                .player
+                .and_then(|p| p.mixing())
+                .map(|m| crate::audio::deck::DeckId::ALL[1 - m.focus.deck().index()])
+            else {
+                ui.notify("no decks here to load onto");
+                return;
+            };
+            execute(
+                ui,
+                ctx,
+                Command::Deck(deck, crate::cmd::DeckVerb::Load { force }),
+            );
+        }
+        Command::OtherDeck(verb) => {
+            if let Some(p) = ctx.player
+                && let Err(why) = p.deck_other(verb)
+            {
+                ui.notify(why);
+            }
+        }
         Command::FocusedDeck(crate::cmd::DeckVerb::Load { force }) => {
             let Some(deck) = ctx.player.and_then(|p| p.mixing()).map(|m| m.focus.deck()) else {
                 ui.notify("no decks here to load onto");
@@ -16777,6 +16819,54 @@ mod tests {
         );
     }
 
+    /// **`o` sends one key to the other deck, and only one** — #523. Focused on a: `o x` sends
+    /// `deck other toggle` and the next `x` is a's again; between them the badge says
+    /// `DECK b once`. `o` then `tab` spends it on the focus. `o m a` marks the other deck.
+    #[test]
+    fn o_sends_one_key_to_the_other_deck() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        *noted.3.lock().unwrap() = Some(mixing);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        follow_the_meters(&mut ui, &ctx);
+        ui.mode = crate::cmd::Mode::Transport;
+        let sent = |ui: &mut Ui, keys: &str| {
+            let before = noted.asked().len();
+            press(ui, &ctx, keys);
+            noted.asked()[before..].to_vec()
+        };
+        assert_eq!(sent(&mut ui, "o"), Vec::<String>::new());
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains(" DECK b once "),
+            "o is not shown waiting:\n{out}"
+        );
+        assert_eq!(sent(&mut ui, "x"), ["deck other toggle"]);
+        assert_eq!(
+            sent(&mut ui, "x"),
+            ["deck focused toggle"],
+            "o lasted past its key"
+        );
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(!out.contains("once"), "{out}");
+        sent(&mut ui, "o");
+        sent(&mut ui, "tab");
+        assert_eq!(
+            sent(&mut ui, "x"),
+            ["deck focused toggle"],
+            "o outlived a tab"
+        );
+        sent(&mut ui, "o");
+        assert_eq!(sent(&mut ui, "m a"), ["deck other mark a"]);
+    }
+
     /// **The editor zooms, and asks for the window it shows** — #545. A phrase at 120 is a
     /// 16 s page from 0 s with deck a at 2 s; `zi` halves it to 8 s, `zO` is the whole 300 s
     /// track, `zv` the phrase again — each said in the readouts and each asked of the transport
@@ -24537,6 +24627,13 @@ mod tests {
         ) -> Option<crate::audio::deck::Overview> {
             self.note(&format!("peaks {} {from}..{to} x{width}", deck.label()));
             None
+        }
+        /// **Notes the line** — #523, as the focused deck's.
+        fn deck_other(&self, verb: crate::cmd::DeckVerb) -> Result<(), String> {
+            self.note(&crate::cmd::parse::format(&crate::cmd::Command::OtherDeck(
+                verb,
+            )));
+            Ok(())
         }
         /// **Notes the line** — #517, so a deck mode key can be seen to reach the transport.
         fn deck_focused(&self, verb: crate::cmd::DeckVerb) -> Result<(), String> {

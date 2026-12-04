@@ -137,6 +137,7 @@ The routing and the cue mix are in view 5 with the other settings.
     ' a              back to its hot cue a
     tab              the focus to the next deck or ghost
     gh               the focused deck's ghost in — focused — or away
+    o                the next key to the other deck, once — o x starts it
     <leader><Tab>    the same, from normal mode
     h / l            a beat back / on
     k / j            a bar back / on — a bar is a line, so later is lower
@@ -172,6 +173,10 @@ first bar — counting from the grid's first downbeat — which is how a deck is
 bar on is exactly a bar on from wherever the playhead is, so a deck in sync stays in it — **and it waits for the beat**:
 a beat or a bar is made on the next beat, a phrase or a bar address on the next 1, so the jump lands on the music rather
 than wherever the key was pressed. On a track with no grid a beat is a second and a bar four, made at once.
+
+**`o` is the other deck, for one key.** Focused on deck a, `o x` starts deck b and the focus stays on a — the next `x`
+is a's again. While `o` waits for its key the badge says `DECK b once`. Any other key spends it. A motion after `o`
+moves deck b itself even while it plays: naming it is the deliberate act.
 
 **A motion on a playing deck goes to its ghost.** Moving what the room hears is more often a slip than not, so `j` on a
 playing deck brings in its ghost — paused, at the playhead — moves that a bar, and puts the focus on it: you are working
