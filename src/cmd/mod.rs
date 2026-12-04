@@ -1029,6 +1029,9 @@ pub enum Command {
     OtherDeck(DeckVerb),
     /// **`other`** — #523, deck mode's `o`: the next deck verb goes to the other deck.
     OtherOnce,
+    /// **`phrase-pick`** — #538, deck mode's `K`: the focused deck's phrase length, picked from
+    /// the common ones.
+    PhrasePick,
     /// **`visual`, `visual on`, `visual off`** — #537, deck mode's `v`: a selection from where
     /// the focused target is to wherever the motions take it.
     Visual(Option<bool>),

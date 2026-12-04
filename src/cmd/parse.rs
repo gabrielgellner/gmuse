@@ -72,6 +72,7 @@ pub const VERBS: &[&str] = &[
     "follow",
     "other",
     "visual",
+    "phrase-pick",
     "deck",
     "split",
     "sweep",
@@ -298,6 +299,15 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
             Command::OtherDeck(verb)
         }
         "visual" => Command::Visual(visual_spec(rest)?),
+        "phrase-pick" => {
+            if !rest.trim().is_empty() {
+                return Err(ParseError::Bad(
+                    rest.trim().into(),
+                    "phrase-pick, with nothing after it",
+                ));
+            }
+            Command::PhrasePick
+        }
         "other" => {
             if !rest.trim().is_empty() {
                 return Err(ParseError::Bad(
@@ -1595,6 +1605,7 @@ pub fn format(cmd: &Command) -> String {
         Command::OtherDeck(verb) => format(&Command::Deck(crate::audio::deck::DeckId::A, *verb))
             .replacen("deck a ", "deck other ", 1),
         Command::OtherOnce => "other".into(),
+        Command::PhrasePick => "phrase-pick".into(),
         Command::Visual(None) => "visual".into(),
         Command::Visual(Some(true)) => "visual on".into(),
         Command::Visual(Some(false)) => "visual off".into(),
