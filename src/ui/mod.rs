@@ -17410,6 +17410,58 @@ mod tests {
         );
     }
 
+    /// **The in-time panel draws the ghost in its deck's row while it plays** — #528. In text,
+    /// deck a at 30 s with its ghost playing at 60 s draws the rows deck a at 60 s would; the
+    /// instrument is that deck a at 30 s draws other rows, so the two are not the same picture.
+    #[test]
+    fn the_in_time_panel_draws_the_ghost_in_its_decks_row_while_it_plays() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        mixing.decks[0].playing = true;
+        *noted.3.lock().unwrap() = Some(mixing);
+        noted.5.lock().unwrap()[0] = Some((0..20_000).map(|i| (i * 37 % 251) as u8).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        press(&mut ui, &ctx, "<leader> 4");
+        follow_the_meters(&mut ui, &ctx);
+        let rows = |ui: &Ui| {
+            let out = render(ui, &ctx, 130, 34);
+            let lines: Vec<&str> = out.lines().collect();
+            let top = lines
+                .iter()
+                .position(|l| l.contains("in time"))
+                .expect("no panel");
+            lines[top + 1].to_string() + lines[top + 2]
+        };
+        let set = |at: f64, ghost: Option<f64>| {
+            let mut m = noted.3.lock().unwrap();
+            let d = &mut m.as_mut().unwrap().decks[0];
+            d.at = Some(at);
+            d.ghost = ghost;
+            d.ghost_playing = ghost.is_some();
+        };
+        set(60.0, None);
+        let at_sixty = rows(&ui);
+        set(30.0, None);
+        assert_ne!(
+            rows(&ui),
+            at_sixty,
+            "the fixture draws the same rows at 30 s and 60 s"
+        );
+        set(30.0, Some(60.0));
+        assert_eq!(
+            rows(&ui),
+            at_sixty,
+            "the row is not the ghost's while it plays"
+        );
+    }
+
     /// **`gr` rehearses, and the badge says which deck is out of the room** — #532. The key
     /// sends the deck verb; with deck b held the badge reads `REHEARSE · b out`, and without it
     /// says nothing of a rehearsal.

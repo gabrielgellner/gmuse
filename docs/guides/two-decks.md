@@ -222,6 +222,10 @@ column off the line — the same half for both decks. **Both decks scroll on one
 the same picture and a beat heard together on both decks sits in the same pixel: a slip is a step between the two tick
 rows, as fine as a few milliseconds. Text stays where there are no images.
 
+**While a deck's ghost plays, its row is the ghost's** — the ghost's place, its loop — with the centre line pink, the
+ghost's colour. It is what the other deck's sync follows in a rehearsal ([Rehearsing a mix](rehearsing-a-mix.md)), so
+the panel lines up what is being lined up: the ghost in your headphones against the incoming deck.
+
 ## Moving through a track, and hot cues
 
 A deck's first field in the mixer is its **position** — the waveform's own row. On it, the keys that turn a value move

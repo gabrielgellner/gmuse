@@ -460,6 +460,24 @@ impl Tile {
     }
 }
 
+/// **A deck's row as the panel shows it** — #528: **its ghost while the ghost plays**, the
+/// ghost's place, transport and loop in the deck's; the deck otherwise. The same rule the other
+/// deck's sync follows (#531), so in a rehearsal the panel lines up what is being lined up — the
+/// ghost in the headphones against the incoming deck — and a beat heard together sits in one
+/// column. The second is whether it is the ghost, for its line to be drawn in the ghost's colour.
+pub fn shown(d: &crate::audio::mixing::Deck) -> (crate::audio::mixing::Deck, bool) {
+    match d.ghost {
+        Some(at) if d.ghost_playing => {
+            let mut ghost = *d;
+            ghost.at = Some(at);
+            ghost.playing = true;
+            ghost.looped = d.ghost_loop;
+            (ghost, true)
+        }
+        _ => (*d, false),
+    }
+}
+
 /// **The view's clock**, in seconds: what the decks' columns are anchored to.
 fn room_clock() -> f64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -518,8 +536,9 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
     let dim = theme.get(theme::Role::StatusDim);
     let mut held = ui.in_time.borrow_mut();
     let details = DeckId::ALL.map(|deck| ctx.player.and_then(|p| p.deck_detail(deck)));
+    let rows = [0, 1].map(|i| shown(&mixing.decks[i]));
     let wheres = [0, 1].map(|i| {
-        let d = &mixing.decks[i];
+        let d = &rows[i].0;
         details[i].as_ref()?;
         Some(Where {
             at: d.at?,
@@ -530,7 +549,7 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
     held.placed = place(held.placed, wheres, room, per_column);
     let mut lines: Vec<Line> = Vec::with_capacity(6);
     for (i, deck) in DeckId::ALL.into_iter().enumerate() {
-        let d = &mixing.decks[i];
+        let (d, ghosted) = &rows[i];
         let (Some(at), Some(detail), Some(placed)) = (d.at, details[i].clone(), held.placed[i])
         else {
             let empty = Line::styled(format!(" {}: nothing loaded", deck.label()), dim);
@@ -612,7 +631,19 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
         let in_tile = (here_column - j * tile_columns as i64) as usize;
         if let Some((_, key, picture, _)) = drawn.iter().find(|(t, ..)| *t == j) {
             let pixel = ui.cell.across / 2;
-            let line = super::waveform::Line { pixel, ..head };
+            // **The ghost's line in the ghost's colour** (#528), so a row showing it says so.
+            let line = if *ghosted {
+                super::waveform::Line {
+                    pixel,
+                    line: rgb(theme::Role::Ghost),
+                    edge: theme
+                        .get(theme::Role::Ghost)
+                        .bg
+                        .map_or(theme::BASE, |bg| theme::rgb_of(Some(bg))),
+                }
+            } else {
+                super::waveform::Line { pixel, ..head }
+            };
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (key, in_tile, pixel).hash(&mut h);
@@ -696,7 +727,9 @@ pub fn draw_text(
     let mut next: Option<f64> = None;
     let mut lines: Vec<Line> = Vec::new();
     for (i, deck) in DeckId::ALL.into_iter().enumerate() {
-        let d = &mixing.decks[i];
+        // **Its ghost while the ghost plays** (#528), as the pixels show it.
+        let (row, _) = shown(&mixing.decks[i]);
+        let d = &row;
         let detail = ctx.player.and_then(|p| p.deck_detail(deck));
         let (Some(at), Some(detail)) = (d.at, detail) else {
             let empty = Line::styled(format!(" {}: nothing loaded", deck.label()), dim);
@@ -737,6 +770,35 @@ pub fn draw_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A row shows its ghost while the ghost plays** — #528: the ghost's place, a playing
+    /// transport and the ghost's loop in the deck's, and said to be the ghost; a paused ghost
+    /// leaves the row the deck's, as sync does (#531).
+    #[test]
+    fn a_row_shows_its_ghost_while_the_ghost_plays() {
+        let mut d = crate::ui::tests::a_mixing().decks[0];
+        d.at = Some(30.0);
+        d.playing = false;
+        d.looped = None;
+        d.ghost = Some(60.0);
+        d.ghost_loop = Some(crate::audio::mixing::Loop {
+            from: 58.0,
+            to: 62.0,
+            on: true,
+        });
+        d.ghost_playing = true;
+        let (row, ghosted) = shown(&d);
+        assert!(ghosted, "a playing ghost is not shown");
+        assert_eq!((row.at, row.playing), (Some(60.0), true));
+        assert_eq!(
+            row.looped, d.ghost_loop,
+            "the ghost's loop is not the row's"
+        );
+        d.ghost_playing = false;
+        let (row, ghosted) = shown(&d);
+        assert!(!ghosted, "a paused ghost is shown");
+        assert_eq!(row.at, Some(30.0), "a paused ghost took the row");
+    }
 
     /// **Two decks playing step a column at the same moment** (#525): anchored on one clock,
     /// deck a at 30 s and deck b at 75.3 s playing 2% fast are at the same fraction of a column —

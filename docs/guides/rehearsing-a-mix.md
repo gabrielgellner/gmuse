@@ -103,6 +103,8 @@ away takes its loop with it.
   practise a bass swap would take the bass out of the room. The ghost's start flat, or as deck a's when you rehearse.
 - **Deck b's channel is the real one until you rehearse.** Without `gr` its fader puts it in the room — keep it down and
   hear b on pfl; with `gr` it is out of the room, fader and all.
+- **The in-time panel shows the ghost while it plays**, in deck a's row with a pink centre line, so b's ticks are seen
+  against the ghost's as they are heard.
 - **Sync follows the ghost while it plays.** A synced deck b keeps the ghost's beat, not deck a's, and an armed b starts
   on the ghost's 1 — so b comes in 1 on 1 against what you hear. Pause the ghost and b follows deck a again.
 - **On a key-locked deck the ghost keeps its pitch too**, through a stretcher of its own — which costs what the deck's
