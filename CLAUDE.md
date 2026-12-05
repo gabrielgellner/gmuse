@@ -80,6 +80,11 @@ move, replayable to the same audio. Read it before logging or replaying anything
 is the moves as the engine made them, not as they were asked**: concrete decks, absolute values, toggles as what they
 did, so a log replays the mix and not the keys.
 
+[`docs/design/midi.md`](docs/design/midi.md) is a **proposal, not built**: the Midi Fighter Twister, set up by default
+for DJ mode. Read it before binding a controller to anything — the rule it turns on is that **the ring is the parameter,
+written back**: the engine writes every value to its knob, so a turn is read as a distance from it and no soft takeover
+is needed. Measured on the unit, colour is a note-on on channel 2, not the manual's CC.
+
 [`docs/design/info-panel.md`](docs/design/info-panel.md) is a **proposal**, not built: the surface that shows what the
 library says about one thing and who said it. Read it before adding anything that displays metadata — the rule it turns
 on is that a claim is never a value.
