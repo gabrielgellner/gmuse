@@ -185,7 +185,7 @@ impl Fade {
 
 /// Raised cosine over `0.0..=1.0`. Continuous in slope at both ends, where a
 /// linear ramp still has a corner.
-fn raised_cosine(position: f32) -> f32 {
+pub(super) fn raised_cosine(position: f32) -> f32 {
     (1.0 - (position * std::f32::consts::PI).cos()) * 0.5
 }
 

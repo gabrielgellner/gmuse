@@ -77,6 +77,21 @@ crosses into the callback** — two more frame positions to read, and one more p
 - **Cost**: the playhead's position against two numbers per stretch. Measured as each step lands, against the §13 rule;
   nothing in it allocates, locks or loops without bound.
 
+### What step 1 built (#574)
+
+- **The loop is a seqlock on the deck** — in, out and on, the handle its one writer — read by the render step when it
+  moves. A load clears it from the handle's side, and the render step reads it again as the track lands.
+- **The wrap is not the jump's declick after all.** A jump drops to silence and fades in over 8 ms, which is right for a
+  seek and wrong every lap: it would soften the downbeat a loop's in is usually on. The wrap is made in the per-frame
+  loop instead — sample-accurate, as often as a stretch needs — and **the 3 ms after it are crossfaded** with what would
+  have followed the out, read from the same buffer. Measured: a sine looped a third of a cycle out of phase moves no
+  more from frame to frame than the sine does.
+- **Key lock reads round the loop.** The stretcher reads ahead of the playhead, so its input is read _through_ the loop
+  — past the out is from the in — and its feed comes round with the playhead: a click in a looped stretch is heard once
+  a lap, a lap apart, within the 3 ms the key-lock tests allow.
+- **Cost**: 0.60% of a core for the engine with one deck playing, 0.65% looping a second — within what a run varies by.
+- **The ghost's loop is refused** while the ghost is focused, rather than given to the deck (#578).
+
 ## 5. On the wire
 
 `deck.loop` was sketched as `DeckLoop { deck, start: When, beats: u16 }`. Resolved against what has been built since:

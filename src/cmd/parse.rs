@@ -924,6 +924,7 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         "phrase" => DeckVerb::Phrase(phrase_spec(arg)?),
         "go" => DeckVerb::Go(go_spec(arg)?),
         "back" => bare(DeckVerb::Back)?,
+        "loop" => DeckVerb::Loop(loop_spec(arg)?),
         "older" => bare(DeckVerb::Older)?,
         // **The ghost** (#514): a switch, a time, or a signed number of steps — the sign is
         // what tells `ghost +8` (move it) from `ghost 8` (eight seconds in).
@@ -1184,6 +1185,23 @@ fn speed_spec(rest: &str) -> Result<f64, ParseError> {
 
 /// `90`, `1:30`, `+10`, `-1:05`. The sign is what makes it relative, so `+0`
 /// is a no-op rather than a jump to the start.
+/// `loop from 1:04 to 1:12`, `loop on`, `loop off`, `loop toggle` — #574.
+fn loop_spec(rest: &str) -> Result<gmuse_engine::instruction::LoopOp, ParseError> {
+    use gmuse_engine::instruction::LoopOp;
+    const SAY: &str = "loop from a time to a time, or on, off or toggle";
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    Ok(match words.as_slice() {
+        ["on"] => LoopOp::On,
+        ["off"] => LoopOp::Off,
+        ["toggle"] | [] => LoopOp::Toggle,
+        ["from", from, "to", to] => {
+            let at = |t: &str| clock(t).ok_or_else(|| ParseError::Bad(t.into(), SAY));
+            LoopOp::Range(at(from)?, at(to)?)
+        }
+        _ => return Err(ParseError::Bad(rest.into(), SAY)),
+    })
+}
+
 fn seek_spec(rest: &str) -> Result<SeekSpec, ParseError> {
     if rest.is_empty() {
         return Err(ParseError::Missing {
@@ -1612,6 +1630,14 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Go(address) => format!("go {}", address.label()),
                 DeckVerb::Back => "back".into(),
                 DeckVerb::Older => "older".into(),
+                DeckVerb::Loop(op) => match op {
+                    gmuse_engine::instruction::LoopOp::On => "loop on".into(),
+                    gmuse_engine::instruction::LoopOp::Off => "loop off".into(),
+                    gmuse_engine::instruction::LoopOp::Toggle => "loop toggle".into(),
+                    gmuse_engine::instruction::LoopOp::Range(from, to) => {
+                        format!("loop from {from} to {to}")
+                    }
+                },
             };
             format!("deck {} {said}", deck.label())
         }
@@ -2292,6 +2318,45 @@ mod tests {
     }
 
     use super::*;
+
+    /// **A deck's loop on the line** — #574: from and to as times, `on`, `off`, `toggle` (and
+    /// bare, which is toggle), each reading back as itself; anything else refused.
+    #[test]
+    fn a_decks_loop_is_said_on_the_line() {
+        use crate::audio::deck::DeckId;
+        use crate::cmd::DeckVerb;
+        use gmuse_engine::instruction::LoopOp;
+        assert_eq!(
+            command("deck a loop from 1:04 to 72.5").unwrap(),
+            Command::Deck(DeckId::A, DeckVerb::Loop(LoopOp::Range(64.0, 72.5)))
+        );
+        for (line, op) in [
+            ("deck focused loop on", LoopOp::On),
+            ("deck focused loop off", LoopOp::Off),
+            ("deck focused loop toggle", LoopOp::Toggle),
+            ("deck focused loop", LoopOp::Toggle),
+        ] {
+            assert_eq!(
+                command(line).unwrap(),
+                Command::FocusedDeck(DeckVerb::Loop(op)),
+                "{line}"
+            );
+        }
+        for line in ["deck a loop on", "deck b loop from 64 to 72.5"] {
+            assert_eq!(
+                format(&command(line).unwrap()),
+                line,
+                "{line} does not read back"
+            );
+        }
+        for bad in [
+            "deck a loop sideways",
+            "deck a loop from 1:04",
+            "deck a loop from x to 2",
+        ] {
+            assert!(command(bad).is_err(), "{bad} was taken");
+        }
+    }
 
     /// **`phrase keep` writes; `phrase 16` does not** — #538. A trailing `keep` is the one
     /// that writes, with the number before it set first; without it the line is the deck's

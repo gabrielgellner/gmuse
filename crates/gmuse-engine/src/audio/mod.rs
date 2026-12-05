@@ -1016,6 +1016,12 @@ pub enum DeckRefused {
     NoGhost(deck::DeckId),
     #[error("deck {} has no jump to go back to", .0.label())]
     NoJump(deck::DeckId),
+    #[error("deck {} has no loop to turn on", .0.label())]
+    NoLoop(deck::DeckId),
+    /// **A ghost's loop is its own** (`loops.md` L-2), and not built until #578: refused rather
+    /// than looping the deck the ghost belongs to.
+    #[error("deck {}'s ghost has no loop of its own yet (#578)", .0.label())]
+    GhostLoop(deck::DeckId),
 }
 
 impl PlayerHandle {
@@ -1242,6 +1248,9 @@ impl PlayerHandle {
         }
         // A load takes the deck's ghost away (#514), and with it the focus on the ghost.
         self.unfocus_ghost(deck);
+        // **A loop is the deck's until the next load** (#574, `loops.md` L-4): cleared here,
+        // by the seqlock's one writer, and read again by the render step as the track lands.
+        self.deck(deck).post_loop(0.0, 0.0, false);
         if let Some(tx) = &self.deck_loads {
             let _ = tx.try_send(deck::LoadCmd::Load {
                 deck,
@@ -1380,6 +1389,43 @@ impl PlayerHandle {
                 .deck(deck)
                 .phrase_bars
                 .store(bars.max(1), Ordering::Relaxed),
+            DeckOp::Loop(op) => return self.deck_loop(deck, op),
+        }
+        Ok(())
+    }
+
+    /// **A deck's loop** — #574, `loops.md` L-1 and L-3. A range is snapped to the deck's grid,
+    /// each end to its nearest beat, and is at least a beat long; with no grid a beat is a
+    /// second. Turned off it is kept, for `on` or `toggle` to bring back.
+    fn deck_loop(
+        &self,
+        deck: deck::DeckId,
+        op: crate::instruction::LoopOp,
+    ) -> Result<(), DeckRefused> {
+        use crate::instruction::LoopOp;
+        let d = self.deck(deck);
+        if d.place().is_none() {
+            return Err(DeckRefused::Empty(deck));
+        }
+        let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+        let length = self.deck_duration(deck).map_or(0.0, |l| l.as_secs_f64());
+        let kept = d.looped();
+        match op {
+            LoopOp::Range(from, to) => {
+                let (from, to) = loop_on_grid(self.deck_grid(deck).as_ref(), from, to, length);
+                d.post_loop(from * rate, to * rate, true);
+            }
+            LoopOp::Off => {
+                if let Some((from, to, _)) = kept {
+                    d.post_loop(from, to, false);
+                }
+            }
+            LoopOp::On | LoopOp::Toggle => {
+                let Some((from, to, on)) = kept else {
+                    return Err(DeckRefused::NoLoop(deck));
+                };
+                d.post_loop(from, to, op == LoopOp::On || !on);
+            }
         }
         Ok(())
     }
@@ -1584,6 +1630,7 @@ impl PlayerHandle {
             DeckOp::Seek(SeekTo::Relative(by)) => {
                 Ghost::At(self.deck(deck).ghost_place().unwrap_or_default() + by)
             }
+            DeckOp::Loop(_) => return (deck, Err(DeckRefused::GhostLoop(deck))),
             other => return (deck, self.deck_do(deck, other)),
         };
         (deck, self.deck_ghost(deck, ghost))
@@ -1841,6 +1888,9 @@ impl PlayerHandle {
         ] {
             to.store(from.load(Ordering::Relaxed), Ordering::Relaxed);
         }
+        // **A loop is the deck's until the next load** (#574, `loops.md` L-4): cleared here,
+        // by the seqlock's one writer, and read again by the render step as the track lands.
+        self.deck(deck).post_loop(0.0, 0.0, false);
         if let Some(tx) = &self.deck_loads {
             let _ = tx.try_send(deck::LoadCmd::Load {
                 deck,
@@ -2515,6 +2565,14 @@ impl PlayerHandle {
                 filter: band(&self.deck(d).filter),
                 ghost: self.deck(d).ghost_seconds(),
                 phrase: self.deck(d).phrase(),
+                looped: self.deck(d).looped().map(|(from, to, on)| {
+                    let rate = f64::from(self.deck(d).source_rate.load(Ordering::Relaxed).max(1));
+                    mixing::Loop {
+                        from: from / rate,
+                        to: to / rate,
+                        on,
+                    }
+                }),
                 cue: {
                     let deck = self.deck(d);
                     let rate = f64::from(deck.source_rate.load(Ordering::Relaxed).max(1));
@@ -2776,6 +2834,23 @@ pub fn window_peaks(
                 .unwrap_or(0)
         })
         .collect()
+}
+
+/// **A loop's ends on the grid** — #574, `loops.md` L-3: each end to its nearest beat, the
+/// pair the right way round, at least a beat long, and inside the track. With no grid a beat
+/// is a second, as the motions take it.
+fn loop_on_grid(grid: Option<&deck::Grid>, from: f64, to: f64, length: f64) -> (f64, f64) {
+    let (from, to) = (from.min(to), from.max(to));
+    let (a, b, beat) = match grid {
+        Some(grid) => {
+            let at = |t: f64| grid.beat(grid.beats_at(t).round() as i64);
+            (at(from), at(to), grid.period())
+        }
+        None => (from.round(), to.round(), 1.0),
+    };
+    let to = if b - a < beat * 0.5 { a + beat } else { b };
+    let end = if length > 0.0 { length } else { f64::INFINITY };
+    (a.clamp(0.0, end), to.min(end))
 }
 
 /// **Where `steps` of `unit` beats from beat `here` lands, on the grid** — #518, the jog's rule
@@ -3264,6 +3339,109 @@ pub(crate) mod tests {
             "past the end"
         );
         assert_eq!(window_peaks(&peaks, 10, 0.0, 3.0, 700).len(), 700);
+    }
+
+    /// **A loop is set on the grid, kept while off, and gone with the track** — #574, `loops.md`
+    /// L-1, L-3, L-4. At 120 a beat is half a second: 2.3 s to 4.1 s is 2.5 to 4.0; a stretch
+    /// shorter than a beat, 3.1 to 3.2, is the beat at 3.0; off keeps its ends, `toggle` turns it
+    /// on again, and the snapshot says each. With no loop `on` is refused; the deck's ghost
+    /// focused, a loop is refused rather than given to the deck (#578); a load clears it.
+    #[test]
+    fn a_loop_is_set_on_the_grid_kept_while_off_and_gone_with_the_track() {
+        use crate::instruction::{DeckOp, Ghost, LoopOp, Switch};
+        use deck::{DeckId, DeckNews, Grid, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 20);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let a = DeckId::A;
+        let load = || {
+            player
+                .load_deck(
+                    a,
+                    track.clone(),
+                    Known {
+                        grid: Some(Grid {
+                            bpm_milli: 120_000,
+                            first_beat_us: 0,
+                            bar_phase: 0,
+                            analyser: 1,
+                        }),
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "never loaded");
+                if let Ok(PlayerEvent::Deck {
+                    news: DeckNews::Loaded { .. },
+                    ..
+                }) = player.events().recv_timeout(Duration::from_millis(100))
+                {
+                    break;
+                }
+            }
+        };
+        let said = || {
+            player.mixing().decks[0]
+                .looped
+                .map(|l| (l.from, l.to, l.on))
+        };
+        assert_eq!(
+            player.deck_do(a, DeckOp::Loop(LoopOp::Range(1.0, 2.0))),
+            Err(DeckRefused::Empty(a)),
+            "an empty deck took a loop"
+        );
+        load();
+        assert_eq!(
+            player.deck_do(a, DeckOp::Loop(LoopOp::On)),
+            Err(DeckRefused::NoLoop(a))
+        );
+        player
+            .deck_do(a, DeckOp::Loop(LoopOp::Range(2.3, 4.1)))
+            .unwrap();
+        assert_eq!(said(), Some((2.5, 4.0, true)), "not snapped to the beats");
+        player
+            .deck_do(a, DeckOp::Loop(LoopOp::Range(3.2, 3.1)))
+            .unwrap();
+        assert_eq!(
+            said(),
+            Some((3.0, 3.5, true)),
+            "less than a beat is not a beat"
+        );
+        player.deck_do(a, DeckOp::Loop(LoopOp::Off)).unwrap();
+        assert_eq!(said(), Some((3.0, 3.5, false)), "off lost the loop");
+        player.deck_do(a, DeckOp::Loop(LoopOp::Toggle)).unwrap();
+        assert_eq!(
+            said(),
+            Some((3.0, 3.5, true)),
+            "toggle did not turn it on again"
+        );
+
+        let (_, ghost) = player.focused_do(DeckOp::Ghost(Ghost::Switch(Switch::On)));
+        ghost.unwrap();
+        assert!(
+            player.focus().ghost(),
+            "the fixture did not focus the ghost"
+        );
+        assert_eq!(
+            player.focused_do(DeckOp::Loop(LoopOp::Toggle)).1,
+            Err(DeckRefused::GhostLoop(a)),
+            "a loop asked of the ghost was not refused"
+        );
+        assert_eq!(
+            said(),
+            Some((3.0, 3.5, true)),
+            "the ghost's loop went to the deck"
+        );
+
+        load();
+        assert_eq!(said(), None, "the loop outlived its track");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **A motion lands on the grid paused and keeps the phase playing** — #518, deck-navigation

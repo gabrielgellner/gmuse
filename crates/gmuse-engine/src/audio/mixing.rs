@@ -138,6 +138,18 @@ pub struct Deck {
     /// **Its phrase, in bars** — #518: what `:phrase` set, or the default, eight.
     #[serde(default = "eight")]
     pub phrase: u8,
+    /// **Its loop** — #574, `loops.md`: from and to in seconds of the track, and whether it is
+    /// on; kept while off, for a reloop. `None` with none set.
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub looped: Option<Loop>,
+}
+
+/// **A deck's loop, as a view reads it** — #574.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Loop {
+    pub from: f64,
+    pub to: f64,
+    pub on: bool,
 }
 
 /// **A focus target** — #516: deck a or b, or one's ghost. On the wire as `"a"`, `"b"`,
@@ -312,6 +324,7 @@ mod tests {
             ghost: None,
             ghost_playing: false,
             phrase: 8,
+            looped: None,
             cue: 0.0,
         };
         Mixing {

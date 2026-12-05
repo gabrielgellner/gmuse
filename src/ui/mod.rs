@@ -15545,6 +15545,7 @@ mod tests {
             ghost: None,
             ghost_playing: false,
             phrase: 8,
+            looped: None,
             cue: 0.0,
         };
         let noted = Noted::default();
@@ -15815,6 +15816,7 @@ mod tests {
             ghost: None,
             ghost_playing: false,
             phrase: 8,
+            looped: None,
             cue: 0.0,
         };
         Mixing {

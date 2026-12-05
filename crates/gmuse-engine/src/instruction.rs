@@ -165,6 +165,19 @@ pub enum DeckOp {
     Back,
     /// **`C-o`: an older jump**, walking back through the target's jumplist — #520.
     Older,
+    /// **The deck's loop** — #574, `loops.md`: set, or turned off and on again.
+    Loop(LoopOp),
+}
+
+/// **What to do to a deck's loop** — #574.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LoopOp {
+    /// From and to, in seconds of the track: snapped to the deck's grid, and on.
+    Range(f64, f64),
+    On,
+    Off,
+    /// Off if it is on, on again if it is off (`loops.md` L-7).
+    Toggle,
 }
 
 /// **Where a bar address goes** — #519. Bars count from the grid's first downbeat, bar 1, as
