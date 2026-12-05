@@ -32,6 +32,41 @@ impl Drop for Engine {
     }
 }
 
+/// Where a test engine's stderr goes: a file in its scratch directory, so a failure can quote it.
+fn engine_stderr(dir: &std::path::Path) -> std::fs::File {
+    std::fs::File::create(dir.join("engine.err")).expect("a file for the engine's stderr")
+}
+
+/// **Wait until the engine answers, or fail saying why it did not** — #359.
+///
+/// Every start helper waited ten seconds for the socket and then carried on regardless, with
+/// the engine's stderr thrown away — a harness that could silently do less than it claims. An
+/// engine that died at startup, or was still starting on a loaded machine, left the test
+/// running against nothing, and whatever failed next failed far from the cause. Suspected
+/// while chasing #359's hand-over flake and ruled out as its cause (the engine was up), but
+/// the wait was blind either way.
+fn answering(child: &mut std::process::Child, socket: &std::path::Path, dir: &std::path::Path) {
+    let said = || std::fs::read_to_string(dir.join("engine.err")).unwrap_or_default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            panic!(
+                "the engine exited before it answered ({status}):\n{}",
+                said()
+            );
+        }
+        if socket.exists() && std::os::unix::net::UnixStream::connect(socket).is_ok() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the engine did not answer within 30s:\n{}",
+            said()
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 fn binary() -> PathBuf {
     // **Asked of cargo, not worked out from where this test happens to be.**
     //
@@ -49,24 +84,19 @@ fn start(name: &str) -> Engine {
     std::fs::create_dir_all(&dir).expect("scratch");
     let socket = dir.join("engine.sock");
 
-    let child = Command::new(binary())
+    let mut child = Command::new(binary())
         .args(["engine", "--foreground", "--null-audio"])
         .env("GMUSE_SOCKET", &socket)
         // The other tests do not append, and a startup scan of the real library
         // would make every one of them wait on it.
         .env("GMUSE_ROOTS", "")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(engine_stderr(&dir))
         .spawn()
         .expect("spawn gmuse engine — run `cargo build --release` first");
 
     // Wait for it to bind rather than sleeping a guess.
-    for _ in 0..400 {
-        if socket.exists() && std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    answering(&mut child, &socket, &dir);
 
     Engine { child, dir, socket }
 }
@@ -482,7 +512,7 @@ fn start_with_library(name: &str) -> (Engine, PathBuf) {
     let socket = dir.join("engine.sock");
     let data = dir.join("data");
 
-    let child = Command::new(binary())
+    let mut child = Command::new(binary())
         .args(["engine", "--foreground", "--null-audio"])
         .env("GMUSE_SOCKET", &socket)
         .env("GMUSE_DATA_DIR", &data)
@@ -491,16 +521,10 @@ fn start_with_library(name: &str) -> (Engine, PathBuf) {
         // seventy seconds of disk.
         .env("GMUSE_ROOTS", "")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(engine_stderr(&dir))
         .spawn()
         .expect("spawn gmuse engine");
-
-    for _ in 0..400 {
-        if socket.exists() && std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    answering(&mut child, &socket, &dir);
     (
         Engine {
             child,
@@ -949,7 +973,7 @@ fn start_with_a_track(name: &str) -> (Engine, String) {
         .to_string();
 
     let socket = dir.join("engine.sock");
-    let child = Command::new(binary())
+    let mut child = Command::new(binary())
         .args(["engine", "--foreground", "--null-audio"])
         .env("GMUSE_SOCKET", &socket)
         .env("GMUSE_DATA_DIR", &data)
@@ -963,16 +987,10 @@ fn start_with_a_track(name: &str) -> (Engine, String) {
         // library and a test that fails for the wrong reason.
         .env("GMUSE_ROOTS", &dir)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(engine_stderr(&dir))
         .spawn()
         .expect("spawn gmuse engine");
-
-    for _ in 0..400 {
-        if socket.exists() && std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    answering(&mut child, &socket, &dir);
     (Engine { child, dir, socket }, recording)
 }
 
@@ -1146,7 +1164,8 @@ fn a_writing_subcommand_hands_its_facts_to_the_engine_that_holds_the_log() {
     // process did the disk work and the engine did the appending.
     assert!(
         said.contains("handed to the running engine"),
-        "it appended beside the engine instead of handing over: {said}"
+        "it appended beside the engine instead of handing over: {said}\nthe engine said:\n{}",
+        std::fs::read_to_string(engine.dir.join("engine.err")).unwrap_or_default()
     );
 
     // And a dry run is unaffected, because reading takes no right to append.
@@ -2092,15 +2111,16 @@ fn a_programmes_modes_outlive_the_engine_and_its_queue_does_not() {
 
     let socket = first.dir.join("engine.sock");
     let _ = std::fs::remove_file(&socket);
-    let child = Command::new(binary())
+    let mut child = Command::new(binary())
         .args(["engine", "--foreground", "--null-audio"])
         .env("GMUSE_SOCKET", &socket)
         .env("GMUSE_DATA_DIR", &data)
         .env("GMUSE_ROOTS", &first.dir)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(engine_stderr(&first.dir))
         .spawn()
         .expect("spawn a second gmuse engine");
+    answering(&mut child, &socket, &first.dir);
     let second = Engine {
         child,
         dir: first.dir.clone(),
@@ -2108,13 +2128,6 @@ fn a_programmes_modes_outlive_the_engine_and_its_queue_does_not() {
     };
     // The fixture's `Drop` would remove the directory out from under the second engine.
     std::mem::forget(first);
-
-    for _ in 0..400 {
-        if socket.exists() && std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
 
     let client = Client::connect(&second.socket, "view", "0").expect("connect to the second");
     let back = client.call("queue.get", None).expect("queue.get");
