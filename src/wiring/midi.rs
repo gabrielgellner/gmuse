@@ -162,13 +162,33 @@ pub struct Palette {
 impl Palette {
     pub fn of(theme: &crate::ui::theme::Theme) -> Self {
         use crate::ui::theme::{Role, rgb_of};
-        let fg = |role| rgb_of(theme.get(role).fg);
+        let fg = |role| vivid(rgb_of(theme.get(role).fg));
         Palette {
             decks: [fg(Role::DeckA), fg(Role::DeckB)],
             ghost: fg(Role::Ghost),
             looping: fg(Role::Loop),
         }
     }
+}
+
+/// **A theme colour as an LED can show it** — its hue, at full saturation and brightness.
+///
+/// The default theme is Frappé's, a pastel palette, and an RGB LED mixes pastels toward white:
+/// on the unit, deck a's blue and deck b's peach both read as light blue (2026-12-05). A
+/// screen shows a pastel; a knob needs the hue. A grey, which has none, stays a grey.
+fn vivid([r, g, b]: [u8; 3]) -> [u8; 3] {
+    let (r, g, b) = (f32::from(r), f32::from(g), f32::from(b));
+    let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+    if hi - lo < 1.0 {
+        return [hi as u8; 3];
+    }
+    // Stretch each channel from the darkest to the brightest: the darkest goes to nothing and
+    // the brightest to full, which keeps the hue and drops the white mixed into it. Then a
+    // gamma of 2.2, because an LED's output is linear and the eye is not: stretched alone,
+    // the peach came out yellow on the unit, its middle channel — green, which an LED shows
+    // brightest — reading far stronger than its number.
+    let full = |c: f32| (((c - lo) / (hi - lo)).powf(2.2) * 255.0).round() as u8;
+    [full(r), full(g), full(b)]
 }
 
 /// `share` of the way from `colour` to white: brighter, and still the same hue.
@@ -1045,6 +1065,24 @@ mod tests {
         assert!(
             old.leave().is_empty(),
             "old firmware was sent native mode off"
+        );
+    }
+
+    /// **A pastel theme colour reaches the LED as its hue** — Frappé's blue as a blue, its peach
+    /// as an orange, so the two decks are told apart on the knobs as on the screen.
+    #[test]
+    fn a_pastel_becomes_its_hue_at_full_strength() {
+        let blue = vivid([0x8c, 0xaa, 0xee]);
+        let peach = vivid([0xef, 0x9f, 0x76]);
+        assert_eq!((blue[2], blue[0]), (255, 0), "blue: {blue:?}");
+        assert_eq!((peach[0], peach[2]), (255, 0), "peach: {peach:?}");
+        // Orange, not yellow: the green an LED shows brightest is kept low.
+        assert!(peach[1] < 40, "peach reads yellow: {peach:?}");
+        assert_eq!(vivid([0x62, 0x68, 0x80]).iter().max(), Some(&255));
+        assert_eq!(
+            vivid([90, 90, 90]),
+            [90, 90, 90],
+            "a grey has no hue to give"
         );
     }
 
