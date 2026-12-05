@@ -17,11 +17,12 @@
 //! The centre line is a one-cell image cut from the tile under it, held in the middle of its
 //! cell while the picture steps under it (#567).
 //!
-//! **Both decks scroll on one clock**, the view's: a deck's columns are anchored so that its
-//! column number is the clock's, and so two decks playing step a column at the same moment and
-//! a beat heard together on both sits in the same pixel. Anchored to each deck's own playhead
-//! instead, each would be off by its own fraction of a column, and two decks in time could look
-//! a column apart — the one thing this panel is for reading.
+//! **Both decks step a column at the same moment**: a deck's columns are anchored beside the
+//! other deck's when the other plays — the same column number, so the same fraction of a
+//! column — and on the view's clock only when it plays alone ([`place`], #571). So a beat heard
+//! together on both sits in the same pixel. Anchored to each deck's own playhead, or to the
+//! view's clock at different moments, each would be off by its own fraction of a column, and
+//! two decks in time could look a column apart — the one thing this panel is for reading.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -159,10 +160,10 @@ pub fn is_in_time(fg: ratatui::style::Color) -> bool {
 /// **The widest a tile is, in cells**: the placeholder's column marks run out at 297.
 const TILE_MOST: usize = 290;
 
-/// **How far a playing deck may drift from the clock before it is anchored again**, in
-/// columns: an extrapolated playhead wanders a few milliseconds either way of a steady clock,
-/// and anchoring again repaints its tiles.
-const DRIFT: f64 = 0.25;
+/// **How far a playing deck may move from where it was due before it counts as moved**, in
+/// columns: a seek, a nudge. An extrapolated playhead wanders well under a hundredth of a
+/// column frame to frame (measured), and anchoring again repaints its tiles.
+const JUMP: f64 = 0.05;
 
 /// **Where a deck's columns are fixed in its track** — `origin` the track's seconds at column
 /// 0, `width` the track's seconds a column. Column `k` is always the same stretch of track while
@@ -189,15 +190,14 @@ impl Anchor {
         (at - self.origin) / self.width
     }
 
-    /// **Still good** for a deck at `at` playing at `rate`: the same width, and — playing — on
-    /// the clock within [`DRIFT`]. A paused deck keeps its anchor wherever it is moved, since
-    /// nothing scrolls; it is anchored again when it plays.
-    pub fn holds(self, at: f64, rate: f64, playing: bool, room: f64, per_column: f64) -> bool {
+    /// **A deck at `at` playing at `rate`, on the columns of another deck at `column`**: the
+    /// same column number, so the fraction of a column is the other's and the two step as one.
+    pub fn beside(at: f64, rate: f64, column: f64, per_column: f64) -> Anchor {
         let width = per_column * rate;
-        if (self.width - width).abs() > width.abs() * 1e-9 {
-            return false;
+        Anchor {
+            origin: at - column * width,
+            width,
         }
-        !playing || (self.column(at) - room / per_column).abs() <= DRIFT
     }
 
     /// The track's seconds tile `j` of `tile` columns covers.
@@ -207,11 +207,88 @@ impl Anchor {
     }
 }
 
-/// **What the panel keeps between frames** in pixels: each deck's anchor, its tiles as drawn,
+/// **A deck as the panel last placed it**: its anchor, the column it was at, when, and whether
+/// it was playing — enough to tell a deck moving on from a deck that was moved.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    pub anchor: Anchor,
+    pub column: f64,
+    pub room: f64,
+    pub playing: bool,
+}
+
+/// **Where a deck is, for placing**: its playhead, its rate, whether it plays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Where {
+    pub at: f64,
+    pub rate: f64,
+    pub playing: bool,
+}
+
+/// **Both decks placed for this frame** — #525, and #571 for what it turns on.
+///
+/// **Two decks in time must step a column at the same moment**, or for a stretch they are drawn
+/// a whole column apart while heard together. That needs their columns to share one fraction,
+/// and the view's clock cannot give it: the decks move by the audio clock, and the two clocks
+/// part by a hundredth of a column a second (measured on the silent engine), so a deck anchored
+/// to the view's clock at one moment and a deck anchored at another disagree by what the clocks
+/// parted in between. Deck a playing for ten seconds before deck b started was 15% of frames a
+/// column off.
+///
+/// So **a deck is anchored beside the other when the other plays** — the same column number, so
+/// the same fraction, held for as long as both play since both move by one clock — and on the
+/// view's clock only when it is alone. A deck keeps its anchor while it moves on as it was due
+/// to, a column of the view's time a column, within [`JUMP`]; it is anchored again when it is
+/// moved (a seek, a nudge), its rate changes, or it starts. A paused deck keeps its anchor
+/// wherever it is moved, since nothing scrolls.
+pub fn place(
+    before: [Option<Placed>; 2],
+    decks: [Option<Where>; 2],
+    room: f64,
+    per_column: f64,
+) -> [Option<Placed>; 2] {
+    let holds = |was: Option<Placed>, now: Option<Where>| -> Option<Anchor> {
+        let (was, now) = (was?, now?);
+        let width = per_column * now.rate;
+        if (was.anchor.width - width).abs() > width.abs() * 1e-9 {
+            return None;
+        }
+        if !now.playing {
+            return Some(was.anchor);
+        }
+        let due = was.column + (room - was.room) / per_column;
+        (was.playing && (was.anchor.column(now.at) - due).abs() <= JUMP).then_some(was.anchor)
+    };
+    let mut anchors = [holds(before[0], decks[0]), holds(before[1], decks[1])];
+    for i in 0..2 {
+        let Some(now) = decks[i] else { continue };
+        if anchors[i].is_some() {
+            continue;
+        }
+        let j = 1 - i;
+        anchors[i] = Some(match (anchors[j], decks[j]) {
+            (Some(other), Some(them)) if them.playing => {
+                Anchor::beside(now.at, now.rate, other.column(them.at), per_column)
+            }
+            _ => Anchor::new(now.at, now.rate, room, per_column),
+        });
+    }
+    [0, 1].map(|i| {
+        let (anchor, now) = (anchors[i]?, decks[i]?);
+        Some(Placed {
+            anchor,
+            column: anchor.column(now.at),
+            room,
+            playing: now.playing,
+        })
+    })
+}
+
+/// **What the panel keeps between frames** in pixels: each deck as placed, its tiles as drawn,
 /// and the peaks they were drawn from.
 #[derive(Debug, Default)]
 pub struct Held {
-    anchors: [Option<Anchor>; 2],
+    placed: [Option<Placed>; 2],
     tiles: Vec<(u64, Picture)>,
     peaks: Vec<(u64, crate::audio::deck::Overview)>,
 }
@@ -412,12 +489,22 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
     let centre = columns / 2;
     let dim = theme.get(theme::Role::StatusDim);
     let mut held = ui.in_time.borrow_mut();
+    let details = DeckId::ALL.map(|deck| ctx.player.and_then(|p| p.deck_detail(deck)));
+    let wheres = [0, 1].map(|i| {
+        let d = &mixing.decks[i];
+        details[i].as_ref()?;
+        Some(Where {
+            at: d.at?,
+            rate: d.rate.max(0.01),
+            playing: d.playing,
+        })
+    });
+    held.placed = place(held.placed, wheres, room, per_column);
     let mut lines: Vec<Line> = Vec::with_capacity(6);
     for (i, deck) in DeckId::ALL.into_iter().enumerate() {
         let d = &mixing.decks[i];
-        let detail = ctx.player.and_then(|p| p.deck_detail(deck));
-        let (Some(at), Some(detail)) = (d.at, detail) else {
-            held.anchors[i] = None;
+        let (Some(at), Some(detail), Some(placed)) = (d.at, details[i].clone(), held.placed[i])
+        else {
             let empty = Line::styled(format!(" {}: nothing loaded", deck.label()), dim);
             let blank = Line::from("");
             if i == 0 {
@@ -427,12 +514,7 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
             }
             continue;
         };
-        let rate = d.rate.max(0.01);
-        let anchor = match held.anchors[i] {
-            Some(a) if a.holds(at, rate, d.playing, room, per_column) => a,
-            _ => Anchor::new(at, rate, room, per_column),
-        };
-        held.anchors[i] = Some(anchor);
+        let anchor = placed.anchor;
         let here = anchor.column(at);
         let here_column = here.floor() as i64;
         // **When it next steps** (#569): its column moves on a column of the room's time.
@@ -655,32 +737,108 @@ mod tests {
                 (fraction(b.column(at_b)) - now).abs() < 1e-6,
                 "deck b off the clock"
             );
-            assert!(a.holds(at_a, 1.0, true, room + later, per_column));
         }
     }
 
-    /// **An anchor goes when the deck leaves it**: a seek while playing, or a new rate. A paused
-    /// deck keeps its anchor wherever it is moved, since nothing scrolls, and a moment of
-    /// wobble in an extrapolated playhead is not a seek.
+    /// **An anchor goes when the deck leaves it** (#571): a playing deck moving on as it was
+    /// due keeps it; a seek, a new rate, or starting from paused lose it. A paused deck keeps it
+    /// wherever it is moved. Deck a alone, so each new anchor is on the view's clock.
     #[test]
     fn an_anchor_goes_when_the_deck_leaves_it() {
-        let (per_column, room) = (0.05, 100.0);
-        let anchor = Anchor::new(30.0, 1.0, room, per_column);
-        assert!(
-            anchor.holds(30.004, 1.0, true, room, per_column),
-            "a wobble re-anchored"
+        let per_column = 0.05;
+        let playing = |at: f64, rate: f64| {
+            Some(Where {
+                at,
+                rate,
+                playing: true,
+            })
+        };
+        let first = place([None, None], [playing(30.0, 1.0), None], 100.0, per_column);
+        let anchor = |p: [Option<Placed>; 2]| p[0].unwrap().anchor;
+        let on = place(first, [playing(30.5, 1.0), None], 100.5, per_column);
+        assert_eq!(
+            anchor(on),
+            anchor(first),
+            "moving on as due lost the anchor"
         );
-        assert!(
-            !anchor.holds(31.0, 1.0, true, room, per_column),
-            "a seek held"
+        let wobble = place(first, [playing(30.501, 1.0), None], 100.5, per_column);
+        assert_eq!(
+            anchor(wobble),
+            anchor(first),
+            "a millisecond's wobble lost it"
         );
-        assert!(
-            !anchor.holds(30.0, 1.01, true, room, per_column),
-            "a new rate held"
+        let seek = place(first, [playing(31.5, 1.0), None], 100.5, per_column);
+        assert_ne!(anchor(seek), anchor(first), "a seek kept it");
+        let rate = place(first, [playing(30.5, 1.01), None], 100.5, per_column);
+        assert_ne!(anchor(rate), anchor(first), "a new rate kept it");
+        let paused = |at: f64| {
+            Some(Where {
+                at,
+                rate: 1.0,
+                playing: false,
+            })
+        };
+        let still = place(first, [paused(95.0), None], 140.0, per_column);
+        assert_eq!(anchor(still), anchor(first), "a paused deck let it go");
+        let started = place(still, [playing(95.0, 1.0), None], 140.0, per_column);
+        assert_ne!(
+            anchor(started),
+            anchor(first),
+            "starting kept a paused deck's anchor"
         );
+    }
+
+    /// **A deck started beside a playing one steps with it** (#571), however far the view's
+    /// clock has parted from the audio's. Deck a plays from the view's 0 s with the audio clock
+    /// running 0.1% fast — a few hundredths of a column a second at this zoom, the order
+    /// measured; deck b starts at 10.37 s at +3%. Over the next ten seconds at thirty frames,
+    /// the two must move on to their next column on the same frames. The instrument is that
+    /// deck a really did part from the view's clock, which is what made the two disagree.
+    #[test]
+    fn a_deck_started_beside_a_playing_one_steps_with_it() {
+        let per_column = 0.04;
+        let audio = |room: f64| room * 1.001;
+        let a_at = |room: f64| 60.0 + audio(room);
+        let b_at = |room: f64, from: f64| 12.3 + (audio(room) - audio(from)) * 1.03;
+        let a = |room: f64| Where {
+            at: a_at(room),
+            rate: 1.0,
+            playing: true,
+        };
+        let mut placed = place([None, None], [Some(a(0.0)), None], 0.0, per_column);
+        let (start, mut frames, mut apart) = (10.37, 0, 0);
+        let mut room = 0.0;
+        let mut last: Option<(i64, i64)> = None;
+        while room < 20.0 {
+            room += 1.0 / 30.0;
+            let b = (room >= start).then(|| Where {
+                at: b_at(room, start),
+                rate: 1.03,
+                playing: true,
+            });
+            placed = place(placed, [Some(a(room)), b], room, per_column);
+            let Some(pb) = placed[1] else { continue };
+            let columns = (
+                placed[0].unwrap().column.floor() as i64,
+                pb.column.floor() as i64,
+            );
+            if let Some(was) = last {
+                frames += 1;
+                if columns.0 - was.0 != columns.1 - was.1 {
+                    apart += 1;
+                }
+            }
+            last = Some(columns);
+        }
+        let parted = placed[0].unwrap().column - room / per_column;
         assert!(
-            anchor.holds(95.0, 1.0, false, room + 40.0, per_column),
-            "a paused deck let go"
+            parted.abs() > 0.1,
+            "deck a never parted from the view's clock: {parted}"
+        );
+        assert!(frames > 250, "too few frames with both playing: {frames}");
+        assert_eq!(
+            apart, 0,
+            "the decks stepped apart on {apart} of {frames} frames"
         );
     }
 

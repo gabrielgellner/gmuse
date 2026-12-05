@@ -16605,6 +16605,15 @@ mod tests {
                 "the centre line is not one cell"
             );
         }
+        // **And it names its next step** (#569), a playing deck's column moving on.
+        assert!(
+            noted.3.lock().unwrap().as_ref().unwrap().decks[0].playing,
+            "the fixture's deck a is not playing"
+        );
+        assert!(
+            ui.next_step.get().is_some(),
+            "a playing deck in pixels named no step"
+        );
         let out = render(&ui, &ctx, 130, 34);
         assert!(
             out.contains("b: nothing loaded"),
