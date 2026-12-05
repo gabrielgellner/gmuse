@@ -215,7 +215,20 @@ pub struct Placed {
     pub column: f64,
     pub room: f64,
     pub playing: bool,
+    /// **The speed it was last seen at, and when that last changed** (#527), in the view's
+    /// seconds: a speed still moving keeps the tiles it has; one that has settled earns new ones.
+    pub rate: f64,
+    pub changed: f64,
 }
+
+/// **How far a deck's speed may part from its tiles' before they are cut again** (#527), as a
+/// fraction: within it a moving speed is drawn by naming the tile column nearest each screen
+/// column, a column skipped or named twice in fifty at most, and nothing is sent.
+const STRETCH: f64 = 0.02;
+
+/// **How long a speed must hold before its tiles are cut at it** (#527), in seconds: a drag
+/// sends nothing until it stops.
+const SETTLE: f64 = 0.5;
 
 /// **Where a deck is, for placing**: its playhead, its rate, whether it plays.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -249,9 +262,16 @@ pub fn place(
 ) -> [Option<Placed>; 2] {
     let holds = |was: Option<Placed>, now: Option<Where>| -> Option<Anchor> {
         let (was, now) = (was?, now?);
-        let width = per_column * now.rate;
-        if (was.anchor.width - width).abs() > width.abs() * 1e-9 {
-            return None;
+        // **A speed moving keeps its tiles** (#527): a pitch drag re-cut them every frame, and
+        // sent nineteen times the pixels of a steady deck. Within [`STRETCH`] of the tiles'
+        // speed they are kept while the speed moves, and cut again once it has held for
+        // [`SETTLE`] — so a steady deck is drawn a tile column a screen column, as #571 needs.
+        let parted = (per_column * now.rate / was.anchor.width - 1.0).abs();
+        if parted > 1e-9 {
+            let settled = now.rate == was.rate && room - was.changed >= SETTLE;
+            if parted > STRETCH || settled {
+                return None;
+            }
         }
         if !now.playing {
             return Some(was.anchor);
@@ -260,8 +280,12 @@ pub fn place(
         // at the end of the track, or a snapshot not yet extrapolated — has not jumped, and
         // anchoring it again every frame would repaint its tiles every frame for nothing.
         let column = was.anchor.column(now.at);
-        let due = was.column + (room - was.room) / per_column;
-        let kept = (column - due).abs() <= JUMP || (column - was.column).abs() <= JUMP;
+        let due = was.column + (room - was.room) * now.rate / was.anchor.width;
+        // **A speed change is not a seek** (#527): the view's playhead is extrapolated at the
+        // speed it last heard, and a new one moves it a little — measured 0.08 to 0.17 of a
+        // column in a drag — which at [`JUMP`] read as a seek and cut new tiles every change.
+        let slack = if now.rate == was.rate { JUMP } else { 0.5 };
+        let kept = (column - due).abs() <= slack || (column - was.column).abs() <= JUMP;
         (was.playing && kept).then_some(was.anchor)
     };
     let mut anchors = [holds(before[0], decks[0]), holds(before[1], decks[1])];
@@ -280,11 +304,17 @@ pub fn place(
     }
     [0, 1].map(|i| {
         let (anchor, now) = (anchors[i]?, decks[i]?);
+        let changed = match before[i] {
+            Some(was) if was.rate == now.rate => was.changed,
+            _ => room,
+        };
         Some(Placed {
             anchor,
             column: anchor.column(now.at),
             room,
             playing: now.playing,
+            rate: now.rate,
+            changed,
         })
     })
 }
@@ -568,11 +598,17 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
         if d.playing {
             ui.step_in((here_column as f64 + 1.0 - here) * per_column);
         }
-        let first = here_column - centre as i64;
+        // **The tile column each screen column names** (#527): the nearest to the track time it
+        // shows, at the deck's speed — one after another while the speed is the tiles', and now
+        // and then one skipped or named twice while a drag has not yet earned new ones.
+        let ratio = d.rate.max(0.01) * per_column / anchor.width;
+        let named = |c: usize| (here + (c as f64 - centre as f64) * ratio).floor() as i64;
+        let first = named(0);
+        let last = named(columns - 1);
         let tile_of = |k: i64| k.div_euclid(tile_columns as i64);
         // Each tile shown, drawn once and kept.
         let mut drawn: Vec<(i64, u64, Picture, u32)> = Vec::with_capacity(3);
-        for j in tile_of(first)..=tile_of(first + columns as i64 - 1) {
+        for j in tile_of(first)..=tile_of(last) {
             let (from, to) = anchor.tile(j, tile_columns);
             let across = tile_columns * ui.cell.across;
             let asked = {
@@ -663,11 +699,15 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
                     c += 1;
                     continue;
                 }
-                let k = first + c as i64;
+                let k = named(c);
                 let j = tile_of(k);
                 let from = (k - j * tile_columns as i64) as usize;
                 let mut until = c + 1;
-                while until < columns && until != centre && tile_of(first + until as i64) == j {
+                while until < columns
+                    && until != centre
+                    && named(until) == k + (until - c) as i64
+                    && tile_of(named(until)) == j
+                {
                     until += 1;
                 }
                 let id = drawn
@@ -869,8 +909,56 @@ mod tests {
         );
         let seek = place(first, [playing(31.5, 1.0), None], 100.5, per_column);
         assert_ne!(anchor(seek), anchor(first), "a seek kept it");
-        let rate = place(first, [playing(30.5, 1.01), None], 100.5, per_column);
-        assert_ne!(anchor(rate), anchor(first), "a new rate kept it");
+        // **A speed moving keeps its tiles; one settled, or gone far, earns new ones** (#527).
+        // The playhead moves at the speed it is at, so it is the speed that is tested and not a
+        // jump: 1% faster for half a second is 30.505 s.
+        let moving = place(first, [playing(30.505, 1.01), None], 100.5, per_column);
+        assert_eq!(
+            anchor(moving),
+            anchor(first),
+            "a speed still moving lost its tiles"
+        );
+        let held = place(
+            moving,
+            [playing(30.505 + 0.6 * 1.01, 1.01), None],
+            101.1,
+            per_column,
+        );
+        assert_ne!(
+            anchor(held),
+            anchor(first),
+            "a speed held half a second kept the old tiles"
+        );
+        assert!(
+            (anchor(held).width - per_column * 1.01).abs() < 1e-12,
+            "the new tiles are not at the new speed"
+        );
+        // A speed change moves the extrapolated playhead a little — a tenth of a column here —
+        // and that is not a seek; the same tenth with the speed unchanged is.
+        let nudged = place(
+            first,
+            [playing(30.505 + 0.1 * per_column, 1.01), None],
+            100.5,
+            per_column,
+        );
+        assert_eq!(
+            anchor(nudged),
+            anchor(first),
+            "a speed change read as a seek"
+        );
+        let jumped = place(
+            first,
+            [playing(30.5 + 0.1 * per_column, 1.0), None],
+            100.5,
+            per_column,
+        );
+        assert_ne!(
+            anchor(jumped),
+            anchor(first),
+            "a tenth of a column off at one speed kept it"
+        );
+        let far = place(first, [playing(30.525, 1.05), None], 100.5, per_column);
+        assert_ne!(anchor(far), anchor(first), "a speed 5% off kept the tiles");
         let paused = |at: f64| {
             Some(Where {
                 at,
