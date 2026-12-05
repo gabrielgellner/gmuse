@@ -168,6 +168,8 @@ pub struct Ink {
     pub loop_ground: [u8; 3],
     pub loop_on: [u8; 3],
     pub loop_off: [u8; 3],
+    /// **Every other phrase's ground** (#625), behind everything but a loop's and a selection's.
+    pub ground: waveform::Ground,
 }
 
 /// What a page is drawn from, apart from the detail: enough to say when it must be drawn again.
@@ -323,6 +325,25 @@ impl Page {
                 column(x, self.ink.mark, &mut (0..height));
             }
         }
+        // **Every other phrase, behind all of it** (#625) — only once the page is zoomed out past
+        // a phrase, where the track reads as blocks to count. A page of one phrase or less would
+        // be all band or none, turning grey and back at every page and saying nothing.
+        let end = self.window.start + self.window.length;
+        let phrase_seconds = self.grid.map_or(f64::INFINITY, |g| {
+            4.0 * f64::from(self.phrase.max(1)) * g.period()
+        });
+        if self.window.length > phrase_seconds * 1.5 {
+            waveform::paint_ground(
+                &mut rgba,
+                width,
+                height,
+                self.window.start,
+                end,
+                &waveform::phrase_bands(self.grid.as_ref(), self.phrase, self.window.start, end),
+                None,
+                self.ink.ground,
+            );
+        }
         Picture {
             width,
             height,
@@ -470,6 +491,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
             rgb(theme::Role::Loop),
             0.22,
         ))),
+        ground: super::mixer::ground(theme),
         loop_on: rgb(theme::Role::Loop),
         loop_off: super::theme::rgb_of(Some(super::theme::mix(
             super::theme::BASE,
@@ -712,6 +734,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
                 .filter(|l| l.on)
                 .map(|l| (l.from / length, l.to / length)),
             loop_ink: rgb(theme::Role::Loop),
+            grid: d.grid,
+            phrase: d.phrase,
+            length,
+            runway: super::mixer::runway(&d, columns),
+            ground: super::mixer::ground(theme),
         };
         let head = (at / length).clamp(0.0, 1.0);
         frame.render_widget(
@@ -755,6 +782,13 @@ pub struct Map {
     /// **The loop's stretch, as fractions of the track, while it is on** (#576), and its colour.
     pub looped: Option<(f64, f64)>,
     pub loop_ink: [u8; 3],
+    /// **Every other phrase, and the runway** (#625): the deck's grid and phrase to band the
+    /// track by, its length, and the playhead's cell to the out, in seconds.
+    pub grid: Option<Grid>,
+    pub phrase: u8,
+    pub length: f64,
+    pub runway: Option<(f64, f64)>,
+    pub ground: waveform::Ground,
 }
 
 impl Map {
@@ -766,6 +800,10 @@ impl Map {
             self.looped.map(|(a, b)| (a.to_bits(), b.to_bits())),
             self.loop_ink,
         )
+            .hash(&mut hasher);
+        (self.grid, self.phrase, self.length.to_bits(), self.ground).hash(&mut hasher);
+        self.runway
+            .map(|(a, b)| (a.to_bits(), b.to_bits()))
             .hash(&mut hasher);
         hasher.finish()
     }
@@ -801,6 +839,17 @@ impl Map {
                 }
             }
         }
+        let height = picture.height;
+        waveform::paint_ground(
+            &mut picture.rgba,
+            width,
+            height,
+            0.0,
+            self.length,
+            &waveform::phrase_bands(self.grid.as_ref(), self.phrase, 0.0, self.length),
+            self.runway,
+            self.ground,
+        );
         picture
     }
 }
@@ -1156,6 +1205,93 @@ mod tests {
         );
     }
 
+    /// **Zoomed out, every other phrase is shaded** — #625. 64 s across 128 pixels, a 1 on beat 1
+    /// (0.5 s): phrase 2 runs 16.5–32.5 s, so 20 s (pixel 40, between bars) is shaded and 10 s
+    /// (pixel 20, phrase 1) is not. The instrument is the bar line beside it, still the bar's.
+    #[test]
+    fn zoomed_out_every_other_phrase_is_shaded() {
+        let ground = waveform::Ground {
+            band: [13, 13, 13],
+            runway: [14, 14, 14],
+            runway_band: [15, 15, 15],
+        };
+        let ink = Ink {
+            wave: [1, 1, 1],
+            beat: [2, 2, 2],
+            bar: [3, 3, 3],
+            phrase: [4, 4, 4],
+            cue: [5, 5, 5],
+            mark: [6, 6, 6],
+            select: [8, 8, 8],
+            loop_ground: [10, 10, 10],
+            loop_on: [11, 11, 11],
+            loop_off: [12, 12, 12],
+            ground,
+        };
+        let page = Page {
+            window: Window {
+                start: 0.0,
+                length: 64.0,
+            },
+            grid: Some(GRID),
+            phrase: 8,
+            cue: -1.0,
+            marks: crate::audio::Marks::default(),
+            selection: None,
+            looped: None,
+            columns: 16,
+            rows: 2,
+            cell: Cell::default(),
+            ink,
+        };
+        let p = page.picture(&[0u8; 128]);
+        let at = |x: usize| p.rgba[(16 * p.width + x) * 4..][..3].to_vec();
+        assert_eq!(at(41), [3, 3, 3], "the bar at 20.5 s is not drawn");
+        assert_eq!(at(40), [13, 13, 13], "phrase 2 is not shaded");
+        assert_eq!(at(20), [0, 0, 0], "phrase 1 is shaded");
+        // A page of phrase 2 alone is not: all of it would be band.
+        let one = Page {
+            window: Window {
+                start: 16.5,
+                length: 16.0,
+            },
+            ..page
+        };
+        let p = one.picture(&[0u8; 128]);
+        let at = |x: usize| p.rgba[(16 * p.width + x) * 4..][..3].to_vec();
+        assert_ne!(at(10), [13, 13, 13], "a page of one phrase is all band");
+    }
+
+    /// **The map washes the runway** — #625: an out at 50 s of 100, the playhead's cell from 25
+    /// s, over 32 pixels — pixels 8 to 15 — and nothing past it.
+    #[test]
+    fn the_map_washes_the_runway() {
+        let map = Map {
+            from: 0.0,
+            to: 0.1,
+            columns: 4,
+            cell: Cell::default(),
+            dim: [1, 1, 1],
+            lit: [9, 9, 9],
+            looped: None,
+            loop_ink: [3, 3, 3],
+            grid: None,
+            phrase: 8,
+            length: 100.0,
+            runway: Some((25.0, 50.0)),
+            ground: waveform::Ground {
+                band: [13, 13, 13],
+                runway: [14, 14, 14],
+                runway_band: [15, 15, 15],
+            },
+        };
+        let p = map.picture(&[0u8; 512]);
+        let at = |x: usize| p.rgba[(4 * p.width + x) * 4..][..3].to_vec();
+        assert_eq!(at(10), [14, 14, 14], "the runway is not washed");
+        assert_eq!(at(7), [0, 0, 0], "before the playhead's cell is washed");
+        assert_eq!(at(20), [0, 0, 0], "past the out is washed");
+    }
+
     /// **The grid is in the page where it falls, and the marks over the waveform.** A page of
     /// sixteen 8-pixel cells over 16 s from 0.5 s: a pixel is an eighth of a second, a beat four
     /// pixels — just enough to be drawn. The phrase at 0.5 s is column 0; the beat at 1.0 s
@@ -1174,6 +1310,11 @@ mod tests {
             loop_ground: [10, 10, 10],
             loop_on: [11, 11, 11],
             loop_off: [12, 12, 12],
+            ground: waveform::Ground {
+                band: [13, 13, 13],
+                runway: [14, 14, 14],
+                runway_band: [15, 15, 15],
+            },
         };
         let mut marks = crate::audio::Marks::default();
         marks[0] = Some(5.0);
@@ -1354,6 +1495,15 @@ mod tests {
             lit: [9, 9, 9],
             looped: None,
             loop_ink: [3, 3, 3],
+            grid: None,
+            phrase: 8,
+            length: 100.0,
+            runway: None,
+            ground: waveform::Ground {
+                band: [13, 13, 13],
+                runway: [14, 14, 14],
+                runway_band: [15, 15, 15],
+            },
         };
         let p = map.picture(&[255; 512]);
         let at = |x: usize| p.rgba[(8 * p.width + x) * 4..][..3].to_vec();

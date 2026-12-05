@@ -476,6 +476,10 @@ struct Overview {
     phrases: Vec<f64>,
     phrase: [u8; 3],
     length: f64,
+    /// **Every other phrase shaded, and the runway** (#625): from the playhead's cell to the out.
+    bands: Vec<(f64, f64)>,
+    runway: Option<(f64, f64)>,
+    ground: super::waveform::Ground,
 }
 
 impl Overview {
@@ -498,6 +502,10 @@ impl Overview {
             at.to_bits().hash(&mut h);
         }
         self.length.to_bits().hash(&mut h);
+        for (a, b) in self.bands.iter().chain(self.runway.iter()) {
+            (a.to_bits(), b.to_bits()).hash(&mut h);
+        }
+        self.ground.hash(&mut h);
         h.finish()
     }
 
@@ -535,6 +543,17 @@ impl Overview {
                 column(x, self.mark, false);
             }
         }
+        // **The ground behind all of it** (#625): bands and the runway, where nothing is yet.
+        waveform::paint_ground(
+            &mut picture.rgba,
+            width,
+            height,
+            0.0,
+            self.length,
+            &self.bands,
+            self.runway,
+            self.ground,
+        );
         picture
     }
 }
@@ -556,6 +575,32 @@ fn phrase_lines(grid: Option<&crate::audio::deck::Grid>, phrase: u8, length: f64
         .take_while(|at| *at < length)
         .filter(|at| *at >= 0.0)
         .collect()
+}
+
+/// **The runway on a strip** — #625, `phrasing.md` §6: from the playhead to the out (hot cue
+/// `o`), none without one. It starts at the playhead's cell rather than its pixel, so the strip's
+/// picture is sent again once a column as the deck plays, not every frame; the playhead's own
+/// line covers the rest.
+pub(super) fn runway(d: &crate::audio::mixing::Deck, columns: usize) -> Option<(f64, f64)> {
+    let length = d.length.filter(|l| *l > 0.0)?;
+    let out = f64::from(d.marks[usize::from(b'o' - b'a')]?);
+    let at = d.at?.clamp(0.0, length);
+    let column = (at / length * columns as f64).floor();
+    let start = column / columns as f64 * length;
+    (start < out).then_some((start, out))
+}
+
+/// **The ground's colours** (#625), from the theme: the bands a breath off the base, the runway
+/// a breath of the marks' colour — the out is a mark — and both together a little more.
+pub(super) fn ground(theme: &theme::Theme) -> super::waveform::Ground {
+    use super::theme::{BASE, mix, rgb_of};
+    let dim = rgb_of(theme.get(theme::Role::StatusDim).fg);
+    let mark = rgb_of(theme.get(theme::Role::StatusPlaying).fg);
+    super::waveform::Ground {
+        band: rgb_of(Some(mix(BASE, dim, 0.14))),
+        runway: rgb_of(Some(mix(BASE, mark, 0.12))),
+        runway_band: rgb_of(Some(mix(BASE, mark, 0.2))),
+    }
 }
 
 /// **A deck's waveform and the ruler under it** — #426, or nothing with nothing on the deck.
@@ -615,6 +660,9 @@ fn waveform_lines(
                 0.55,
             ))),
             length,
+            bands: waveform::phrase_bands(d.grid.as_ref(), d.phrase, 0.0, length),
+            runway: runway(&d, columns),
+            ground: ground(theme),
         };
         // A line in its role's foreground, edged in its background: the base where a theme
         // gives none, so the edge is always darker than the waveform it crosses.
@@ -1329,6 +1377,86 @@ mod tests {
         assert!(phrase_lines(None, 8, 40.0).is_empty());
     }
 
+    /// **Every other phrase is shaded, and the runway washed, behind the waveform** — #625. A
+    /// strip of four 8-pixel cells over 64 s, the waveform at half scale: phrase 2 (16–32 s, pixels
+    /// 8–15) and phrase 4 (48–64 s, 24–31) shaded; the runway from 20 s to an out at 40 s (pixels
+    /// 10–19) washed, and where it crosses phrase 2 both. Only where the waveform is not: the
+    /// instrument is that the waveform's own pixel at the same column is still the waveform's.
+    #[test]
+    fn phrases_are_banded_and_the_runway_washed_behind_the_waveform() {
+        let grid = crate::audio::deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        };
+        let bands = super::super::waveform::phrase_bands(Some(&grid), 8, 0.0, 64.0);
+        assert_eq!(bands, [(16.0, 32.0), (48.0, 64.0)]);
+        let strip = Overview {
+            columns: 4,
+            cell: super::super::waveform::Cell {
+                across: 8,
+                down: 16,
+            },
+            wave: [1, 1, 1],
+            marks: crate::audio::Marks::default(),
+            mark: [7, 7, 7],
+            phrases: Vec::new(),
+            phrase: [5, 5, 5],
+            length: 64.0,
+            bands,
+            runway: Some((20.0, 40.0)),
+            ground: super::super::waveform::Ground {
+                band: [2, 2, 2],
+                runway: [3, 3, 3],
+                runway_band: [4, 4, 4],
+            },
+        };
+        let p = strip.picture(&vec![128u8; 512]);
+        let at = |x: usize, y: usize| p.rgba[(y * p.width + x) * 4..][..3].to_vec();
+        let wave_row = (0..p.height).find(|y| at(0, *y) == [1, 1, 1]).unwrap();
+        let empty_row = (0..p.height).find(|y| at(0, *y) != [1, 1, 1]).unwrap();
+        let ground = |x| at(x, empty_row);
+        assert_eq!(ground(4), [0, 0, 0], "phrase 1 is shaded");
+        assert_eq!(ground(9), [2, 2, 2], "phrase 2 is not shaded");
+        assert_eq!(ground(12), [4, 4, 4], "the runway in phrase 2 is not both");
+        assert_eq!(
+            ground(18),
+            [3, 3, 3],
+            "the runway in phrase 3 is not washed"
+        );
+        assert_eq!(ground(22), [0, 0, 0], "past the out is washed");
+        assert_eq!(ground(28), [2, 2, 2], "phrase 4 is not shaded");
+        assert_eq!(
+            at(12, wave_row),
+            [1, 1, 1],
+            "the ground covered the waveform"
+        );
+        assert_ne!(
+            strip.key(&[128u8; 512]),
+            Overview {
+                runway: Some((22.0, 40.0)),
+                ..strip.clone()
+            }
+            .key(&[128u8; 512]),
+            "the runway is not in the key"
+        );
+    }
+
+    /// **The runway starts at the playhead's cell, and needs an out** — #625. 40 columns over
+    /// 400 s: a playhead at 123 s is in column 12, which starts at 120 s; with no `o`, none.
+    #[test]
+    fn the_runway_starts_at_the_playheads_cell_and_needs_an_out() {
+        let mut d = crate::ui::tests::a_mixing().decks[0];
+        d.length = Some(400.0);
+        d.at = Some(123.0);
+        assert_eq!(runway(&d, 40), None, "a runway with no out");
+        d.marks[usize::from(b'o' - b'a')] = Some(300.0);
+        assert_eq!(runway(&d, 40), Some((120.0, 300.0)));
+        d.at = Some(310.0);
+        assert_eq!(runway(&d, 40), None, "past the out, a runway");
+    }
+
     /// **The strip's marks are in its picture** — #530. Four 8-pixel cells over 40 s, the
     /// waveform at half scale, so it fills only the middle rows: a hot cue at 10 s is a tick at pixel 8 the
     /// height of the picture, over the waveform; a phrase line at 20 s is at pixel 16 only where
@@ -1350,6 +1478,13 @@ mod tests {
             phrases: vec![0.0, 20.0],
             phrase: [5, 5, 5],
             length: 40.0,
+            bands: Vec::new(),
+            runway: None,
+            ground: super::super::waveform::Ground {
+                band: [2, 2, 2],
+                runway: [3, 3, 3],
+                runway_band: [4, 4, 4],
+            },
         };
         let glance = vec![128u8; 512];
         let p = strip.picture(&glance);

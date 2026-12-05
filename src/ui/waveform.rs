@@ -224,6 +224,82 @@ pub fn key(overview: &[u8], columns: usize, rows: usize, cell: Cell, rgb: [u8; 3
     hasher.finish()
 }
 
+/// **Every other phrase** — #625, `phrasing.md` §6: the even-numbered phrases' stretches, in
+/// seconds, that overlap `from..to`, so a track reads as blocks to be counted. Phrase 1 starts
+/// on the grid's first downbeat (`bar_phase`), as the strip counts them, and is left plain.
+pub fn phrase_bands(
+    grid: Option<&crate::audio::deck::Grid>,
+    phrase: u8,
+    from: f64,
+    to: f64,
+) -> Vec<(f64, f64)> {
+    let Some(grid) = grid else {
+        return Vec::new();
+    };
+    let every = 4.0 * f64::from(phrase.max(1));
+    let phase = f64::from(grid.bar_phase);
+    if grid.period() <= 0.0 || to <= from {
+        return Vec::new();
+    }
+    // Phrase k (from 1) is beats phase + (k − 1)·every up to phase + k·every.
+    let first = ((grid.beats_at(from) - phase) / every).floor() as i64 + 1;
+    let last = ((grid.beats_at(to) - phase) / every).floor() as i64 + 1;
+    (first..=last)
+        .filter(|k| k.rem_euclid(2) == 0)
+        .map(|k| {
+            let start = grid.beat_seconds(phase + (k - 1) as f64 * every);
+            let end = grid.beat_seconds(phase + k as f64 * every);
+            (start.max(from), end.min(to))
+        })
+        .filter(|(a, b)| b > a)
+        .collect()
+}
+
+/// **The ground a picture is painted on** (#625): the shaded phrases, the runway — the playhead
+/// to the out — and a shaded phrase inside the runway, each faint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ground {
+    pub band: [u8; 3],
+    pub runway: [u8; 3],
+    pub runway_band: [u8; 3],
+}
+
+/// **Paint the ground behind what is drawn**: only pixels still clear, so it never covers the
+/// waveform or a line already there. `width` pixels across cover seconds `from..to`.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_ground(
+    rgba: &mut [u8],
+    width: usize,
+    height: usize,
+    from: f64,
+    to: f64,
+    bands: &[(f64, f64)],
+    runway: Option<(f64, f64)>,
+    ground: Ground,
+) {
+    if width == 0 || to <= from {
+        return;
+    }
+    for x in 0..width {
+        let t = from + (x as f64 + 0.5) / width as f64 * (to - from);
+        let banded = bands.iter().any(|(a, b)| (*a..*b).contains(&t));
+        let running = runway.is_some_and(|(a, b)| (a..b).contains(&t));
+        let ink = match (running, banded) {
+            (true, true) => ground.runway_band,
+            (true, false) => ground.runway,
+            (false, true) => ground.band,
+            (false, false) => continue,
+        };
+        for y in 0..height {
+            let at = (y * width + x) * 4;
+            if rgba[at + 3] == 0 {
+                rgba[at..at + 3].copy_from_slice(&ink);
+                rgba[at + 3] = 255;
+            }
+        }
+    }
+}
+
 /// Partial blocks, from one eighth of a cell up to a whole one.
 const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
