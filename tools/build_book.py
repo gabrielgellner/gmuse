@@ -285,9 +285,17 @@ INTERACTION = [
                 split=True,
             ),
             Doc(
+                file="phrasing.md",
+                title="Mixing in phrases",
+                standing="**Proposal, not built.** How much room a mix has, and fitting a transition into it "
+                "without counting: phrases and bars as distances, where a moment lands on the other deck, "
+                "starts that land on a boundary, and fixes made in whole phrases.",
+                split=True,
+            ),
+            Doc(
                 file="midi.md",
                 title="A MIDI controller",
-                standing="**Proposal, not built.** The Midi Fighter Twister set up by default for DJ mode: "
+                standing="**Built.** The Midi Fighter Twister set up by default for DJ mode, in native mode: "
                 "knobs as deck verbs, rings that are the parameter, colours from the theme.",
                 split=True,
             ),

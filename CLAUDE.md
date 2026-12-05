@@ -80,8 +80,13 @@ move, replayable to the same audio. Read it before logging or replaying anything
 is the moves as the engine made them, not as they were asked**: concrete decks, absolute values, toggles as what they
 did, so a log replays the mix and not the keys.
 
-[`docs/design/midi.md`](docs/design/midi.md) is a **proposal, not built**: the Midi Fighter Twister, set up by default
-for DJ mode. Read it before binding a controller to anything — the rule it turns on is that **the ring is the parameter,
+[`docs/design/phrasing.md`](docs/design/phrasing.md) is a **proposal, not built**: mixing in phrases — how much room a
+mix has, where a moment on one deck lands on the other, and starts and fixes that keep two phrase grids together. Read
+it before showing a distance or quantizing a move to the other deck — the rule it turns on is that **a distance is
+phrases and bars, counted on the grid**, and that a landing is scheduled by the render step, never timed by hand.
+
+[`docs/design/midi.md`](docs/design/midi.md) is **built** (#604–#613): the Midi Fighter Twister, set up by default for
+DJ mode. Read it before binding a controller to anything — the rule it turns on is that **the ring is the parameter,
 written back**: the engine writes every value to its knob, so a turn is read as a distance from it and no soft takeover
 is needed. Measured on the unit, colour is a note-on on channel 2, not the manual's CC.
 

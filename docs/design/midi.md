@@ -1,7 +1,7 @@
 # A MIDI controller: the Twister, by default
 
-**Status: proposal, not built.** The engine architecture's performance plane (§9) decided the shape — midir in the
-engine, a mapping table, relative bindings for endless encoders — and nothing of it exists yet. This is the first
+**Status: built** (#604–#608, #611, #613; what is left is #616). The engine architecture's performance plane (§9)
+decided the shape — midir in the engine, a mapping table, relative bindings for endless encoders. This is the first
 controller, the DJ Tech Tools **Midi Fighter Twister**, set up by default for DJ mode, and the rules a second controller
 would follow.
 
