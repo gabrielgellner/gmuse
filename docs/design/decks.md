@@ -417,7 +417,10 @@ the real position heard while you hear another in the cue.
    in if it is not there, focused, its strip **set to a's** so it sounds as the room does; then the EQ keys turn the
    ghost's while it is focused. b is held at the summing stage — its cue and its meter as ever, the program and so the
    recorder hearing none of it. Off, b is back in the room **paused at its cue**.
-4. **Keeping it** (#533): the ghost's place as a hot cue in one key, and a's beat line counting down to it.
+4. **Keeping it** (#533): the ghost's place as a hot cue in one key, and a's beat line counting down to it. **Built**,
+   decided with the author 2026-12-05: `gm` (`deck a ghost keep`) keeps the ghost's **cue point** — where it was lined
+   up, not where it has played on to — as hot cue **`o`**, always, for "out"; every beat line of the deck says
+   `out in 12.2` (bars and beats, whole beats counted) while `o` is ahead, or the time with no grid.
 5. Later, and not promised (#535): the rehearsal's moves recorded into the performance log (§8 step 7) and played back
    live.
 

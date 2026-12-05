@@ -15847,7 +15847,7 @@ mod tests {
 
     /// A mixing for the mixer's tests: deck a playing half a minute into five, deck b empty
     /// with its fader at 30%, the player 4% fast with its mid killed, and recording.
-    fn a_mixing() -> crate::audio::mixing::Mixing {
+    pub(crate) fn a_mixing() -> crate::audio::mixing::Mixing {
         use crate::audio::mixing::{Deck, Eq, Mixing};
         let idle = Deck {
             playing: false,
@@ -17417,6 +17417,13 @@ mod tests {
         let before = noted.asked().len();
         press(&mut ui, &ctx, "g r");
         assert_eq!(noted.asked()[before..], ["deck focused rehearse"]);
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "g m");
+        assert_eq!(
+            noted.asked()[before..],
+            ["deck focused ghost keep"],
+            "gm (#533)"
+        );
         noted.3.lock().unwrap().as_mut().unwrap().decks[1].held = true;
         let out = render(&ui, &ctx, 130, 34);
         assert!(

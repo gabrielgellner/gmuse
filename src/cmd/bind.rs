@@ -356,6 +356,9 @@ pub const DEFAULTS: &[&str] = &[
     // **`gr` rehearses against the focused deck's ghost** (#532), beside `gh` for the ghost: the
     // other deck out of the room until `gr` again puts it back on its cue.
     "bind deck \"g r\" deck focused rehearse",
+    // **`gm` keeps the rehearsal** (#533): the ghost's lined-up place as hot cue `o`, mix out —
+    // `m` for a mark, under `g` with the ghost's other keys.
+    "bind deck \"g m\" deck focused ghost keep",
     // **Changing it** (#577, `loops.md` §3): `<` `>` halve and double, keeping the in; `(` `)`
     // move it back and on by its own length, the playhead with it — vim's sentences.
     "bind deck < deck focused loop half",

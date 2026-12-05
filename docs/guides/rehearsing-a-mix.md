@@ -78,6 +78,15 @@ none of it. So the whole transition can be practised, fader and all. The badge s
 - **`gr` again ends it: b goes back to the room at its cue, paused**, ready for the real moment, its fader where you
   practised it.
 
+## Keeping it
+
+    gm               the ghost's place, kept as deck a's hot cue o — mix out here
+
+**`gm` keeps what you rehearsed.** The ghost's cue point — where you lined it up — becomes deck a's hot cue `o`, and
+from then on **deck a's beat line counts down to it**: `out in 12.3`, twelve bars and three beats until the real
+playhead gets there (a time, on a track with no grid). `'o` goes there; `gm` again moves it. Deck b's entry is its own
+cue, already set.
+
 ## Going round one passage
 
 **The ghost loops on its own.** With it focused, `L` loops the bar it is in and `4L` four; in visual mode, `v` and a few
