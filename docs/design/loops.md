@@ -116,6 +116,16 @@ crosses into the callback** — two more frame positions to read, and one more p
 - **The badge** says `DJ a ⟳` while the focused deck's loop is on.
 - **Not the text panels**: the in-time panel and the map in text draw no loop, and the mixer's strips do not.
 
+### What step 4 built (#577)
+
+- **`<` and `>`** are `loop half` and `loop double`, keeping the in: down to a thirty-second of a beat, up to sixty-four
+  bars and the track's end. A playhead past a halved loop's new out is put back by whole new lengths at once, keeping
+  its phase. **`(` and `)`** are `loop move -1` and `+1`, the playhead with the loop when it was inside it; `2)` is two.
+- **A motion that leaves an active loop turns it off**, kept for a reloop — checked around every way a deck moves (a
+  motion, an address, a hot cue, a jump back, a jog, a beatjump, a seek), by where the deck was before and where it is
+  going after, so a new way to move a deck gets the rule without being told. **A beat or a bar wraps inside instead**,
+  by whole laps.
+
 ## 5. On the wire
 
 `deck.loop` was sketched as `DeckLoop { deck, start: When, beats: u16 }`. Resolved against what has been built since:

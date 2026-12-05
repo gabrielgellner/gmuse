@@ -1272,6 +1272,37 @@ impl PlayerHandle {
         deck: deck::DeckId,
         op: crate::instruction::DeckOp,
     ) -> Result<(), DeckRefused> {
+        // **A motion that leaves an active loop leaves it** (#577, `loops.md` §3): the loop the
+        // deck was inside before, and where the motion has it going after — off if that is
+        // outside, kept for a reloop. Beats and bars wrap inside it instead (`deck_moved`).
+        let inside = is_motion(&op).then(|| self.inside_loop(deck)).flatten();
+        let done = self.deck_did(deck, op);
+        if let Some((from, to, kept)) = inside {
+            let d = self.deck(deck);
+            let at = d.place().unwrap_or(from) + d.jump_waiting();
+            if !(from..to).contains(&at) {
+                d.post_loop(kept.0, kept.1, false);
+            }
+        }
+        done
+    }
+
+    /// **The loop deck `deck` is inside while it is on**, in seconds, with its ends as kept —
+    /// or `None` out of it, off, or with none.
+    fn inside_loop(&self, deck: deck::DeckId) -> Option<(f64, f64, (f64, f64))> {
+        let d = self.deck(deck);
+        let (from, to, on) = d.looped()?;
+        let rate = f64::from(d.source_rate.load(Ordering::Relaxed)).max(1.0);
+        let at = d.place()? + d.jump_waiting();
+        let (a, b) = (from / rate, to / rate);
+        (on && (a..b).contains(&at)).then_some((a, b, (from, to)))
+    }
+
+    fn deck_did(
+        &self,
+        deck: deck::DeckId,
+        op: crate::instruction::DeckOp,
+    ) -> Result<(), DeckRefused> {
         use crate::instruction::{DeckOp, Fader, Switch};
         // **A jump is remembered before it is made** (#520): where the deck was goes on its list.
         let target = mixing::Focus::of(deck, false);
@@ -1339,6 +1370,14 @@ impl PlayerHandle {
                 let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
                 let playing = self.deck_playing(deck);
                 let to = self.moved(deck, from, playing, unit, by);
+                // **A beat or a bar inside an active loop stays inside it** (#577): wrapped by
+                // whole laps, which are whole beats, so the phase is what the motion gave it.
+                let to = match self.inside_loop(deck) {
+                    Some((a, b, _)) if unit != crate::instruction::Unit::Phrase => {
+                        a + (to - a).rem_euclid(b - a)
+                    }
+                    _ => to,
+                };
                 // **Playing on a grid, on the beat** (#522): a beat or a bar at the next beat, a
                 // phrase at the next bar — the jump is whole beats, so it lands on one.
                 if playing && self.deck_grid(deck).is_some() {
@@ -1440,10 +1479,69 @@ impl PlayerHandle {
                     (from, to, true)
                 }
             },
+            LoopOp::Half | LoopOp::Double | LoopOp::Move(_) => {
+                let Some((from, to, on)) = kept else {
+                    return Err(DeckRefused::NoLoop(deck));
+                };
+                return self.change_loop(deck, op, (from / rate, to / rate, on), length);
+            }
         };
         d.post_loop(from, to, on);
         if on {
             self.go_to_the_loop(deck, from / rate, to / rate);
+        }
+        Ok(())
+    }
+
+    /// **Halve, double or move a loop** — #577, `loops.md` §3. Halving and doubling keep the in;
+    /// a playhead past a halved loop's new out comes round at once, by the new length, so it
+    /// keeps its phase. Moving takes the playhead with it, the same place in the next stretch.
+    fn change_loop(
+        &self,
+        deck: deck::DeckId,
+        op: crate::instruction::LoopOp,
+        (from, to, on): (f64, f64, bool),
+        length: f64,
+    ) -> Result<(), DeckRefused> {
+        use crate::instruction::LoopOp;
+        let d = self.deck(deck);
+        let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+        let beat = self.deck_grid(deck).map_or(1.0, |g| g.period());
+        let end = if length > 0.0 { length } else { f64::INFINITY };
+        let len = to - from;
+        let at = d.place().unwrap_or(from) + d.jump_waiting();
+        let (from, to, at) = match op {
+            LoopOp::Half => {
+                let len = (len / 2.0).max(beat / 32.0);
+                let at = if on && at >= from + len && at < to {
+                    from + (at - from) % len
+                } else {
+                    at
+                };
+                (from, from + len, at)
+            }
+            LoopOp::Double => (
+                from,
+                (from + (len * 2.0).min(64.0 * 4.0 * beat)).min(end),
+                at,
+            ),
+            LoopOp::Move(laps) => {
+                let by = laps * len;
+                if from + by < 0.0 || from + by >= end {
+                    return Ok(());
+                }
+                let inside = (from..to).contains(&at);
+                (
+                    from + by,
+                    (to + by).min(end),
+                    if inside { at + by } else { at },
+                )
+            }
+            _ => (from, to, at),
+        };
+        d.post_loop(from * rate, to * rate, on);
+        if (at - (d.place().unwrap_or(at) + d.jump_waiting())).abs() > 1e-9 {
+            d.seek(at * rate);
         }
         Ok(())
     }
@@ -2836,6 +2934,22 @@ impl Jumps {
 
 /// **Whether an operation is a jump** (#520), as vim counts them: a phrase or more, a bar
 /// address that is not the bar's own ends, a hot cue — not a beat or a bar, and not `0` or `$`.
+/// **Whether `op` moves a deck's playhead** — #577: what can take it out of a loop.
+fn is_motion(op: &crate::instruction::DeckOp) -> bool {
+    use crate::instruction::DeckOp;
+    matches!(
+        op,
+        DeckOp::Move(..)
+            | DeckOp::Go(_)
+            | DeckOp::Back
+            | DeckOp::Older
+            | DeckOp::Recall(_)
+            | DeckOp::Jump(_)
+            | DeckOp::Jog(_)
+            | DeckOp::Seek(_)
+    )
+}
+
 fn is_jump(op: &crate::instruction::DeckOp) -> bool {
     use crate::instruction::{Address, DeckOp, Unit};
     match op {
@@ -3399,6 +3513,99 @@ pub(crate) mod tests {
             "past the end"
         );
         assert_eq!(window_peaks(&peaks, 10, 0.0, 3.0, 700).len(), 700);
+    }
+
+    /// **A loop is halved, doubled and moved, and a motion stays in it or leaves it** — #577,
+    /// `loops.md` §3. At 120 a bar is two seconds; a paused deck at 7.3 s looping 4 s to 8 s:
+    /// halved, 4 to 6, and the deck past the new out comes round to 5.3 s; doubled, 4 to 8 again;
+    /// moved on, 8 to 12, the deck at 9.3 s. Two bars on from 9.3 s lands on 12 s, the out, and
+    /// wraps to the in at 8 s, the loop still on; a phrase on leaves it, off and kept.
+    #[test]
+    fn a_loop_is_halved_doubled_and_moved_and_a_motion_stays_in_it_or_leaves_it() {
+        use crate::instruction::{DeckOp, LoopOp, Unit};
+        use deck::{DeckId, DeckNews, Grid, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-change-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 40);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let a = DeckId::A;
+        player
+            .load_deck(
+                a,
+                track.clone(),
+                Known {
+                    grid: Some(Grid {
+                        bpm_milli: 120_000,
+                        first_beat_us: 0,
+                        bar_phase: 0,
+                        analyser: 1,
+                    }),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        let said = || {
+            player.mixing().decks[0]
+                .looped
+                .map(|l| (l.from, l.to, l.on))
+        };
+        let place = || player.deck(a).place().unwrap();
+        let close = |got: f64, want: f64, what: &str| {
+            assert!((got - want).abs() < 1e-6, "{what}: {got}, not {want}")
+        };
+        let lp = |op| player.deck_do(a, DeckOp::Loop(op)).unwrap();
+        lp(LoopOp::Range(4.0, 8.0));
+        player
+            .deck_do(
+                a,
+                DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(7.3))),
+            )
+            .unwrap();
+        close(place(), 7.3, "the fixture's seek");
+
+        lp(LoopOp::Half);
+        assert_eq!(said(), Some((4.0, 6.0, true)), "halved, not keeping its in");
+        close(place(), 5.3, "past a halved loop's out, not come round");
+        lp(LoopOp::Double);
+        assert_eq!(said(), Some((4.0, 8.0, true)), "doubled");
+        close(place(), 5.3, "doubling moved the deck");
+        lp(LoopOp::Move(1.0));
+        assert_eq!(said(), Some((8.0, 12.0, true)), "moved on its length");
+        close(place(), 9.3, "the deck did not go with its loop");
+
+        player.deck_do(a, DeckOp::Move(Unit::Bar, 2.0)).unwrap();
+        close(
+            place(),
+            8.0,
+            "two bars on from 9.3 s is 12 s, the out — wrapped to the in",
+        );
+        assert_eq!(
+            said(),
+            Some((8.0, 12.0, true)),
+            "a motion inside turned the loop off"
+        );
+        player.deck_do(a, DeckOp::Move(Unit::Phrase, 1.0)).unwrap();
+        assert!(place() >= 12.0, "the phrase on did not leave: {}", place());
+        assert_eq!(
+            said(),
+            Some((8.0, 12.0, false)),
+            "a motion out did not turn the loop off"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **A loop of bars is from the bar the deck is in, and a loop turned on away is gone to** —

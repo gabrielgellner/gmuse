@@ -181,6 +181,18 @@ pub fn describe(cmd: &Command) -> String {
                 DeckVerb::Loop(gmuse_engine::instruction::LoopOp::Bars(n)) => {
                     format!("deck {d} round {n} bars from the bar it is in")
                 }
+                DeckVerb::Loop(gmuse_engine::instruction::LoopOp::Half) => {
+                    format!("deck {d}'s loop half as long")
+                }
+                DeckVerb::Loop(gmuse_engine::instruction::LoopOp::Double) => {
+                    format!("deck {d}'s loop twice as long")
+                }
+                DeckVerb::Loop(gmuse_engine::instruction::LoopOp::Move(by)) if *by < 0.0 => {
+                    format!("deck {d}'s loop back its length")
+                }
+                DeckVerb::Loop(gmuse_engine::instruction::LoopOp::Move(_)) => {
+                    format!("deck {d}'s loop on its length")
+                }
                 DeckVerb::Loop(_) => format!("deck {d}'s loop off, or on again"),
                 DeckVerb::Go(gmuse_engine::instruction::Address::BarStart) => {
                     format!("deck {d} to its bar's downbeat")

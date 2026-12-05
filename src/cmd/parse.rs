@@ -1192,12 +1192,20 @@ fn speed_spec(rest: &str) -> Result<f64, ParseError> {
 /// `loop from 1:04 to 1:12`, `loop on`, `loop off`, `loop toggle` — #574.
 fn loop_spec(rest: &str) -> Result<gmuse_engine::instruction::LoopOp, ParseError> {
     use gmuse_engine::instruction::LoopOp;
-    const SAY: &str = "loop and a number of bars, from a time to a time, or on, off or toggle";
+    const SAY: &str =
+        "loop and bars, from a time to a time, on, off, toggle, half, double, or move and laps";
     let words: Vec<&str> = rest.split_whitespace().collect();
     Ok(match words.as_slice() {
         ["on"] => LoopOp::On,
         ["off"] => LoopOp::Off,
         ["toggle"] | [] => LoopOp::Toggle,
+        // **Changing one** (#577): halved, doubled, moved by its own length.
+        ["half"] => LoopOp::Half,
+        ["double"] => LoopOp::Double,
+        ["move", n] => match n.trim_start_matches('+').parse::<f64>() {
+            Ok(by) if by.is_finite() && by != 0.0 => LoopOp::Move(by),
+            _ => return Err(ParseError::Bad((*n).into(), SAY)),
+        },
         // **A number is bars from the bar the deck is in** (#575, L-5): `loop 4`.
         [n] if n.parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0) => {
             LoopOp::Bars(n.parse().unwrap_or(1.0))
@@ -1646,6 +1654,12 @@ pub fn format(cmd: &Command) -> String {
                         format!("loop from {from} to {to}")
                     }
                     gmuse_engine::instruction::LoopOp::Bars(n) => format!("loop {n}"),
+                    gmuse_engine::instruction::LoopOp::Half => "loop half".into(),
+                    gmuse_engine::instruction::LoopOp::Double => "loop double".into(),
+                    gmuse_engine::instruction::LoopOp::Move(by) if *by > 0.0 => {
+                        format!("loop move +{by}")
+                    }
+                    gmuse_engine::instruction::LoopOp::Move(by) => format!("loop move {by}"),
                 },
             };
             format!("deck {} {said}", deck.label())
@@ -2351,7 +2365,21 @@ mod tests {
                 "{line}"
             );
         }
-        for line in ["deck a loop on", "deck b loop from 64 to 72.5"] {
+        assert_eq!(
+            command("deck a loop move -2").unwrap(),
+            Command::Deck(DeckId::A, DeckVerb::Loop(LoopOp::Move(-2.0)))
+        );
+        assert!(
+            command("deck a loop move 0").is_err(),
+            "a move of nothing was taken"
+        );
+        for line in [
+            "deck a loop on",
+            "deck b loop from 64 to 72.5",
+            "deck a loop half",
+            "deck a loop double",
+            "deck a loop move +1",
+        ] {
             assert_eq!(
                 format(&command(line).unwrap()),
                 line,
