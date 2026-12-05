@@ -1,6 +1,6 @@
 # Loops: a stretch of a track, played again
 
-**Status: proposal, not built.** Milestone _Loops_ holds the steps, #574–#578; §8 lists them.
+**Status: built** (#574–#578, milestone _Loops_); §7 is what is left for later.
 
 A loop is the DJ's most used tool after the fader: hold four bars of an intro while the other deck finds its way in,
 stretch a breakdown, keep a groove going while you look for the next record. `decks.md` §1 reserves it as a deck feature
@@ -90,7 +90,7 @@ crosses into the callback** — two more frame positions to read, and one more p
   — past the out is from the in — and its feed comes round with the playhead: a click in a looped stretch is heard once
   a lap, a lap apart, within the 3 ms the key-lock tests allow.
 - **Cost**: 0.60% of a core for the engine with one deck playing, 0.65% looping a second — within what a run varies by.
-- **The ghost's loop is refused** while the ghost is focused, rather than given to the deck (#578).
+- **The ghost's loop is refused** while the ghost is focused, rather than given to the deck (#578, since built).
 
 ### What step 2 built (#575)
 
@@ -100,8 +100,8 @@ crosses into the callback** — two more frame positions to read, and one more p
   sends the selection's ends** and leaves visual mode. `:loop 4`, `:loop`, `:loop off` on the line.
 - **Turned on away from its stretch** (L-8): a playing deck past the out goes back whole laps on its next beat, so it
   lands in the loop at the phase it had; before the in it plays into it; a paused deck is put at the in.
-- On a playing deck `v` and the motions are the ghost's (E-1), and the ghost's loop is #578, so until then a loop on a
-  playing deck is made from where it is — `L`, `4L` — or with the deck focused (`tab`).
+- On a playing deck `v` and the motions are the ghost's (E-1), so a loop made from a selection there is the ghost's —
+  which #578 built.
 
 ### What step 3 built (#576)
 
@@ -125,6 +125,17 @@ crosses into the callback** — two more frame positions to read, and one more p
   motion, an address, a hot cue, a jump back, a jog, a beatjump, a seek), by where the deck was before and where it is
   going after, so a new way to move a deck gets the rule without being told. **A beat or a bar wraps inside instead**,
   by whole laps.
+
+### What step 5 built (#578)
+
+- **A ghost has a loop of its own**: a second seqlock on the deck, read by the ghost's render as the deck's is by its
+  own, through one shared wrap-and-seam (`looped`), so a ghost's seam is crossfaded as a deck's is.
+  `mixing.decks[]. ghost_loop` says it.
+- **Every loop operation has a target**, the deck or its ghost — making, turning on and off, halving, doubling, moving,
+  going to it — so the ghost's is the same code against its own playhead, transport and loop; a ghost goes into its loop
+  at once rather than on a beat, since it is in the headphones.
+- **Its motions stay in it or leave it** as a deck's do. Taken away, the ghost takes its loop; a load clears both.
+- **The editor, its rows, the map and the badge show the focused target's loop** — the ghost's while it is focused.
 
 ## 5. On the wire
 

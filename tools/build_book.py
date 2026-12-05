@@ -287,7 +287,7 @@ INTERACTION = [
             Doc(
                 file="loops.md",
                 title="Loops",
-                standing="**Proposal, not built.** A stretch of a track played again: made by bars from "
+                standing="**Built** (#574–#578). A stretch of a track played again: made by bars from "
                 "the bar you are in, or from a selection; a deck's or its ghost's.",
                 split=True,
             ),

@@ -1018,10 +1018,6 @@ pub enum DeckRefused {
     NoJump(deck::DeckId),
     #[error("deck {} has no loop to turn on", .0.label())]
     NoLoop(deck::DeckId),
-    /// **A ghost's loop is its own** (`loops.md` L-2), and not built until #578: refused rather
-    /// than looping the deck the ghost belongs to.
-    #[error("deck {}'s ghost has no loop of its own yet (#578)", .0.label())]
-    GhostLoop(deck::DeckId),
 }
 
 impl PlayerHandle {
@@ -1251,6 +1247,7 @@ impl PlayerHandle {
         // **A loop is the deck's until the next load** (#574, `loops.md` L-4): cleared here,
         // by the seqlock's one writer, and read again by the render step as the track lands.
         self.deck(deck).post_loop(0.0, 0.0, false);
+        self.deck(deck).ghost_loop.post(0.0, 0.0, false);
         if let Some(tx) = &self.deck_loads {
             let _ = tx.try_send(deck::LoadCmd::Load {
                 deck,
@@ -1275,27 +1272,32 @@ impl PlayerHandle {
         // **A motion that leaves an active loop leaves it** (#577, `loops.md` §3): the loop the
         // deck was inside before, and where the motion has it going after — off if that is
         // outside, kept for a reloop. Beats and bars wrap inside it instead (`deck_moved`).
-        let inside = is_motion(&op).then(|| self.inside_loop(deck)).flatten();
+        let target = mixing::Focus::of(deck, false);
+        let inside = is_motion(&op).then(|| self.inside_loop(target)).flatten();
         let done = self.deck_did(deck, op);
-        if let Some((from, to, kept)) = inside {
-            let d = self.deck(deck);
-            let at = d.place().unwrap_or(from) + d.jump_waiting();
-            if !(from..to).contains(&at) {
-                d.post_loop(kept.0, kept.1, false);
-            }
-        }
+        self.left_the_loop(target, inside);
         done
     }
 
-    /// **The loop deck `deck` is inside while it is on**, in seconds, with its ends as kept —
-    /// or `None` out of it, off, or with none.
-    fn inside_loop(&self, deck: deck::DeckId) -> Option<(f64, f64, (f64, f64))> {
-        let d = self.deck(deck);
-        let (from, to, on) = d.looped()?;
+    /// **The loop a target is inside while it is on**, in seconds, with its ends as kept — or
+    /// `None` out of it, off, or with none. The deck's (#577), or its ghost's (#578).
+    fn inside_loop(&self, target: mixing::Focus) -> Option<(f64, f64, (f64, f64))> {
+        let d = self.deck(target.deck());
+        let (from, to, on) = self.target_loop(target).read()?;
         let rate = f64::from(d.source_rate.load(Ordering::Relaxed)).max(1.0);
-        let at = d.place()? + d.jump_waiting();
+        let at = self.target_at(target)?;
         let (a, b) = (from / rate, to / rate);
         (on && (a..b).contains(&at)).then_some((a, b, (from, to)))
+    }
+
+    /// **Off, if a motion took the target out of the loop it was in** (#577), kept for a reloop.
+    fn left_the_loop(&self, target: mixing::Focus, inside: Option<(f64, f64, (f64, f64))>) {
+        if let Some((from, to, kept)) = inside {
+            let at = self.target_at(target).unwrap_or(from);
+            if !(from..to).contains(&at) {
+                self.target_loop(target).post(kept.0, kept.1, false);
+            }
+        }
     }
 
     fn deck_did(
@@ -1372,7 +1374,7 @@ impl PlayerHandle {
                 let to = self.moved(deck, from, playing, unit, by);
                 // **A beat or a bar inside an active loop stays inside it** (#577): wrapped by
                 // whole laps, which are whole beats, so the phase is what the motion gave it.
-                let to = match self.inside_loop(deck) {
+                let to = match self.inside_loop(mixing::Focus::of(deck, false)) {
                     Some((a, b, _)) if unit != crate::instruction::Unit::Phrase => {
                         a + (to - a).rem_euclid(b - a)
                     }
@@ -1428,30 +1430,36 @@ impl PlayerHandle {
                 .deck(deck)
                 .phrase_bars
                 .store(bars.max(1), Ordering::Relaxed),
-            DeckOp::Loop(op) => return self.deck_loop(deck, op),
+            DeckOp::Loop(op) => return self.loop_do(mixing::Focus::of(deck, false), op),
         }
         Ok(())
     }
 
-    /// **A deck's loop** — #574, `loops.md` L-1 and L-3. A range is snapped to the deck's grid,
-    /// each end to its nearest beat, and is at least a beat long; with no grid a beat is a
-    /// second. Turned off it is kept, for `on` or `toggle` to bring back.
-    fn deck_loop(
+    /// **A target's loop** — #574, `loops.md` L-1 and L-3, and a ghost's of its own (#578, L-2).
+    /// A range is snapped to the deck's grid, each end to its nearest beat, and is at least a
+    /// beat long; with no grid a beat is a second. Turned off it is kept, for `on` or `toggle`
+    /// to bring back.
+    fn loop_do(
         &self,
-        deck: deck::DeckId,
+        target: mixing::Focus,
         op: crate::instruction::LoopOp,
     ) -> Result<(), DeckRefused> {
         use crate::instruction::LoopOp;
+        let deck = target.deck();
         let d = self.deck(deck);
         if d.place().is_none() {
             return Err(DeckRefused::Empty(deck));
         }
+        if target.ghost() && d.ghost_place().is_none() {
+            return Err(DeckRefused::NoGhost(deck));
+        }
         let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
         let length = self.deck_duration(deck).map_or(0.0, |l| l.as_secs_f64());
-        let kept = d.looped();
+        let held = self.target_loop(target);
+        let kept = held.read();
         let grid = self.deck_grid(deck);
         let bars = |n: f64| {
-            let at = d.place().unwrap_or_default();
+            let at = self.target_at(target).unwrap_or_default();
             let (from, to) = loop_of_bars(grid.as_ref(), at, n, length);
             (from * rate, to * rate)
         };
@@ -1483,14 +1491,57 @@ impl PlayerHandle {
                 let Some((from, to, on)) = kept else {
                     return Err(DeckRefused::NoLoop(deck));
                 };
-                return self.change_loop(deck, op, (from / rate, to / rate, on), length);
+                return self.change_loop(target, op, (from / rate, to / rate, on), length);
             }
         };
-        d.post_loop(from, to, on);
+        held.post(from, to, on);
         if on {
-            self.go_to_the_loop(deck, from / rate, to / rate);
+            self.go_to_the_loop(target, from / rate, to / rate);
         }
         Ok(())
+    }
+
+    /// **The loop a target holds** — the deck's, or its ghost's (#578).
+    fn target_loop(&self, target: mixing::Focus) -> &deck::Looped {
+        let d = self.deck(target.deck());
+        if target.ghost() {
+            &d.ghost_loop
+        } else {
+            &d.deck_loop
+        }
+    }
+
+    /// **Where a target is going**, in seconds: the deck's place with a jump still waiting for
+    /// its beat counted in (#522), or its ghost's.
+    fn target_at(&self, target: mixing::Focus) -> Option<f64> {
+        let d = self.deck(target.deck());
+        if target.ghost() {
+            d.ghost_place()
+        } else {
+            d.place().map(|at| at + d.jump_waiting())
+        }
+    }
+
+    /// **Whether a target plays** — the deck's transport, or its ghost's own.
+    fn target_playing(&self, target: mixing::Focus) -> bool {
+        if target.ghost() {
+            self.deck(target.deck())
+                .ghost_playing
+                .load(Ordering::Relaxed)
+        } else {
+            self.deck_playing(target.deck())
+        }
+    }
+
+    /// **Put a target at `at` seconds** — a seek, or the ghost moved there.
+    fn target_put(&self, target: mixing::Focus, at: f64) {
+        let deck = target.deck();
+        if target.ghost() {
+            let _ = self.deck_ghost(deck, crate::instruction::Ghost::At(at));
+        } else {
+            let d = self.deck(deck);
+            d.seek(at * f64::from(d.source_rate.load(Ordering::Relaxed)));
+        }
     }
 
     /// **Halve, double or move a loop** — #577, `loops.md` §3. Halving and doubling keep the in;
@@ -1498,71 +1549,74 @@ impl PlayerHandle {
     /// keeps its phase. Moving takes the playhead with it, the same place in the next stretch.
     fn change_loop(
         &self,
-        deck: deck::DeckId,
+        target: mixing::Focus,
         op: crate::instruction::LoopOp,
         (from, to, on): (f64, f64, bool),
         length: f64,
     ) -> Result<(), DeckRefused> {
         use crate::instruction::LoopOp;
-        let d = self.deck(deck);
-        let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+        let deck = target.deck();
+        let rate = f64::from(self.deck(deck).source_rate.load(Ordering::Relaxed));
         let beat = self.deck_grid(deck).map_or(1.0, |g| g.period());
         let end = if length > 0.0 { length } else { f64::INFINITY };
         let len = to - from;
-        let at = d.place().unwrap_or(from) + d.jump_waiting();
+        let was = self.target_at(target).unwrap_or(from);
         let (from, to, at) = match op {
             LoopOp::Half => {
                 let len = (len / 2.0).max(beat / 32.0);
-                let at = if on && at >= from + len && at < to {
-                    from + (at - from) % len
+                let at = if on && was >= from + len && was < to {
+                    from + (was - from) % len
                 } else {
-                    at
+                    was
                 };
                 (from, from + len, at)
             }
             LoopOp::Double => (
                 from,
                 (from + (len * 2.0).min(64.0 * 4.0 * beat)).min(end),
-                at,
+                was,
             ),
             LoopOp::Move(laps) => {
                 let by = laps * len;
                 if from + by < 0.0 || from + by >= end {
                     return Ok(());
                 }
-                let inside = (from..to).contains(&at);
+                let inside = (from..to).contains(&was);
                 (
                     from + by,
                     (to + by).min(end),
-                    if inside { at + by } else { at },
+                    if inside { was + by } else { was },
                 )
             }
-            _ => (from, to, at),
+            _ => (from, to, was),
         };
-        d.post_loop(from * rate, to * rate, on);
-        if (at - (d.place().unwrap_or(at) + d.jump_waiting())).abs() > 1e-9 {
-            d.seek(at * rate);
+        self.target_loop(target).post(from * rate, to * rate, on);
+        if (at - was).abs() > 1e-9 {
+            self.target_put(target, at);
         }
         Ok(())
     }
 
     /// **A loop turned on away from its stretch** — #575, `loops.md` L-8. Playing, from before
-    /// the in the deck plays into it, and from past the out it goes back whole laps on the next
-    /// beat, so it lands in the loop at the phase it had; paused, it is put at the in.
-    fn go_to_the_loop(&self, deck: deck::DeckId, from: f64, to: f64) {
-        let d = self.deck(deck);
-        let Some(at) = d.place() else {
+    /// the in it plays into it, and from past the out it goes back whole laps — a deck on its
+    /// next beat, a ghost at once — so it lands in the loop at the phase it had; paused, it is
+    /// put at the in.
+    fn go_to_the_loop(&self, target: mixing::Focus, from: f64, to: f64) {
+        let Some(at) = self.target_at(target) else {
             return;
         };
-        let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
-        if self.deck_playing(deck) {
-            let at = at + d.jump_waiting();
+        if self.target_playing(target) {
             if at >= to {
-                let laps = ((at - from) / (to - from)).floor();
-                d.jump_on_the_beat(-laps * (to - from) * rate, 1);
+                let back = ((at - from) / (to - from)).floor() * (to - from);
+                if target.ghost() {
+                    self.target_put(target, at - back);
+                } else {
+                    let d = self.deck(target.deck());
+                    d.jump_on_the_beat(-back * f64::from(d.source_rate.load(Ordering::Relaxed)), 1);
+                }
             }
         } else if !(from..to).contains(&at) {
-            d.seek(from * rate);
+            self.target_put(target, from);
         }
     }
 
@@ -1729,6 +1783,8 @@ impl PlayerHandle {
         if !focus.ghost() {
             return (deck, self.deck_do(deck, op));
         }
+        // **Whether the ghost was inside its loop** (#578), for a motion to stay in it or leave.
+        let inside = is_motion(&op).then(|| self.inside_loop(focus)).flatten();
         // **The ghost's jumps are its own** (#520), remembered before it moves.
         if is_jump(&op)
             && let Some(here) = self.target_place(focus)
@@ -1750,7 +1806,14 @@ impl PlayerHandle {
                     ghost_home(self.deck_grid(deck).as_ref(), length)
                 });
                 let playing = d.ghost_playing.load(Ordering::Relaxed);
-                Ghost::At(self.moved(deck, from, playing, unit, by))
+                let to = self.moved(deck, from, playing, unit, by);
+                // **A beat or a bar inside its loop stays inside it** (#578), as the deck's do.
+                Ghost::At(match inside {
+                    Some((a, b, _)) if unit != crate::instruction::Unit::Phrase => {
+                        a + (to - a).rem_euclid(b - a)
+                    }
+                    _ => to,
+                })
             }
             DeckOp::Back | DeckOp::Older => match self.jumped_back(focus, op == DeckOp::Older) {
                 Some(to) => Ghost::At(to),
@@ -1766,10 +1829,13 @@ impl PlayerHandle {
             DeckOp::Seek(SeekTo::Relative(by)) => {
                 Ghost::At(self.deck(deck).ghost_place().unwrap_or_default() + by)
             }
-            DeckOp::Loop(_) => return (deck, Err(DeckRefused::GhostLoop(deck))),
+            // **The ghost's loop is its own** (#578, `loops.md` L-2).
+            DeckOp::Loop(op) => return (deck, self.loop_do(focus, op)),
             other => return (deck, self.deck_do(deck, other)),
         };
-        (deck, self.deck_ghost(deck, ghost))
+        let done = self.deck_ghost(deck, ghost);
+        self.left_the_loop(focus, inside);
+        (deck, done)
     }
 
     /// **A deck's ghost** — #514, `decks.md` §10. Refused on an empty deck, which has no
@@ -1809,6 +1875,8 @@ impl PlayerHandle {
         let off = || {
             d.ghost.store(false, Ordering::Relaxed);
             d.ghost_playing.store(false, Ordering::Relaxed);
+            // **Its loop goes with it** (#578): the next ghost brought in starts with none.
+            d.ghost_loop.post(0.0, 0.0, false);
             self.unfocus_ghost(deck);
         };
         match ghost {
@@ -2027,6 +2095,7 @@ impl PlayerHandle {
         // **A loop is the deck's until the next load** (#574, `loops.md` L-4): cleared here,
         // by the seqlock's one writer, and read again by the render step as the track lands.
         self.deck(deck).post_loop(0.0, 0.0, false);
+        self.deck(deck).ghost_loop.post(0.0, 0.0, false);
         if let Some(tx) = &self.deck_loads {
             let _ = tx.try_send(deck::LoadCmd::Load {
                 deck,
@@ -2709,6 +2778,19 @@ impl PlayerHandle {
                         on,
                     }
                 }),
+                ghost_loop: self
+                    .deck(d)
+                    .ghost_place()
+                    .and_then(|_| self.deck(d).ghost_loop.read())
+                    .map(|(from, to, on)| {
+                        let rate =
+                            f64::from(self.deck(d).source_rate.load(Ordering::Relaxed).max(1));
+                        mixing::Loop {
+                            from: from / rate,
+                            to: to / rate,
+                            on,
+                        }
+                    }),
                 cue: {
                     let deck = self.deck(d);
                     let rate = f64::from(deck.source_rate.load(Ordering::Relaxed).max(1));
@@ -3608,6 +3690,100 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **A ghost's loop is its own, and its motions stay in it or leave it** — #578, `loops.md`
+    /// L-2 and §3. At 120 a bar is two seconds. The deck paused, its ghost focused at 5.0 s and
+    /// looping 4 to 8: two bars on lands on 8 s, the out, and wraps to the in at 4 s; a phrase on
+    /// leaves it, and the ghost's loop turns off and is kept. The deck has no loop all along.
+    #[test]
+    fn a_ghosts_loop_is_its_own_and_its_motions_stay_in_it_or_leave_it() {
+        use crate::instruction::{DeckOp, Ghost, LoopOp, Switch, Unit};
+        use deck::{DeckId, DeckNews, Grid, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-ghost-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 40);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let a = DeckId::A;
+        player
+            .load_deck(
+                a,
+                track.clone(),
+                Known {
+                    grid: Some(Grid {
+                        bpm_milli: 120_000,
+                        first_beat_us: 0,
+                        bar_phase: 0,
+                        analyser: 1,
+                    }),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        player
+            .focused_do(DeckOp::Ghost(Ghost::Switch(Switch::On)))
+            .1
+            .unwrap();
+        player.deck_ghost(a, Ghost::At(5.0)).unwrap();
+        assert!(
+            player.focus().ghost(),
+            "the fixture did not focus the ghost"
+        );
+        let ghost = || player.deck(a).ghost_place().unwrap();
+        let said = || {
+            player.mixing().decks[0]
+                .ghost_loop
+                .map(|l| (l.from, l.to, l.on))
+        };
+        player
+            .focused_do(DeckOp::Loop(LoopOp::Range(4.0, 8.0)))
+            .1
+            .unwrap();
+        assert_eq!(said(), Some((4.0, 8.0, true)), "the ghost has no loop");
+        assert!(
+            player.mixing().decks[0].looped.is_none(),
+            "the ghost's loop is the deck's"
+        );
+        player.focused_do(DeckOp::Move(Unit::Bar, 2.0)).1.unwrap();
+        assert!(
+            (ghost() - 4.0).abs() < 1e-6,
+            "not wrapped to the in: {}",
+            ghost()
+        );
+        assert_eq!(
+            said(),
+            Some((4.0, 8.0, true)),
+            "a motion inside turned it off"
+        );
+        player
+            .focused_do(DeckOp::Move(Unit::Phrase, 1.0))
+            .1
+            .unwrap();
+        assert!(ghost() >= 8.0, "the phrase did not leave: {}", ghost());
+        assert_eq!(
+            said(),
+            Some((4.0, 8.0, false)),
+            "a motion out did not turn it off"
+        );
+        assert!(
+            player.mixing().decks[0].looped.is_none(),
+            "the deck took a loop"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// **A loop of bars is from the bar the deck is in, and a loop turned on away is gone to** —
     /// #575, `loops.md` L-5 to L-8. At 120 a bar is two seconds: paused at 5.3 s, in bar 3
     /// (4 s to 6 s), two bars is 4 s to 8 s and the playhead stays where it was. With no loop a
@@ -3713,7 +3889,7 @@ pub(crate) mod tests {
     /// L-1, L-3, L-4. At 120 a beat is half a second: 2.3 s to 4.1 s is 2.5 to 4.0; a stretch
     /// shorter than a beat, 3.1 to 3.2, is the beat at 3.0; off keeps its ends, `toggle` turns it
     /// on again, and the snapshot says each. With no loop `on` is refused; the deck's ghost
-    /// focused, a loop is refused rather than given to the deck (#578); a load clears it.
+    /// focused, a loop is the ghost's and not the deck's (#578); a load clears it.
     #[test]
     fn a_loop_is_set_on_the_grid_kept_while_off_and_gone_with_the_track() {
         use crate::instruction::{DeckOp, Ghost, LoopOp, Switch};
@@ -3796,10 +3972,12 @@ pub(crate) mod tests {
             player.focus().ghost(),
             "the fixture did not focus the ghost"
         );
-        assert_eq!(
-            player.focused_do(DeckOp::Loop(LoopOp::Toggle)).1,
-            Err(DeckRefused::GhostLoop(a)),
-            "a loop asked of the ghost was not refused"
+        // **The ghost's loop is its own** (#578, L-2): asked of the focused ghost it is the
+        // ghost's, a bar from where the ghost is, and the deck's is as it was.
+        player.focused_do(DeckOp::Loop(LoopOp::Toggle)).1.unwrap();
+        assert!(
+            player.mixing().decks[0].ghost_loop.is_some_and(|l| l.on),
+            "the ghost has no loop of its own"
         );
         assert_eq!(
             said(),

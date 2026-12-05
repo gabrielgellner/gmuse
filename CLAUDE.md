@@ -70,7 +70,7 @@ library costs **0.22s warm, 0.46s cold** (measured 2026-09-13). So the rule hold
 matters, and "folds only on a miss" is still not "never folds". **The other read paths have not been measured**, which
 is what is actually left of this proposal.
 
-[`docs/design/loops.md`](docs/design/loops.md) is a **proposal, not built**: a stretch of a track played again. Read it
+[`docs/design/loops.md`](docs/design/loops.md) is **built** (#574–#578): a stretch of a track played again. Read it
 before touching a deck's playhead in the render step — the rule it turns on is that **making a loop on a playing deck
 never moves the playhead**: `4L` is four bars from the bar it is in, so the music goes on to the out and comes round. A
 loop belongs to a target, so a ghost loops on its own.

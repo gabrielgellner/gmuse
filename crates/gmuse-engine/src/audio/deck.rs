@@ -231,13 +231,68 @@ pub struct DeckShared {
     /// **The last of `ghost_seq` the render step has done** (#517), so the handle can tell a
     /// move still on its way from one that has landed, and move on from where it is going.
     pub ghost_done: AtomicU64,
-    /// **Its loop** (#574, `loops.md` L-1): in and out in source frames, and whether it is on.
-    /// A seqlock with the handle its one writer — `loop_seq` odd while it writes — so the
-    /// render step never reads one loop's in with another's out.
-    pub loop_seq: AtomicU64,
-    pub loop_from: AtomicU64,
-    pub loop_to: AtomicU64,
-    pub loop_on: AtomicBool,
+    /// **Its loop** (#574, `loops.md` L-1), and **its ghost's** (#578, L-2): each a target's own.
+    pub deck_loop: Looped,
+    pub ghost_loop: Looped,
+}
+
+/// **A target's loop** — #574, #578: in and out in source frames, and whether it is on. A
+/// seqlock with the handle its one writer — `seq` odd while it writes — so the render step never
+/// reads one loop's in with another's out.
+#[derive(Debug)]
+pub struct Looped {
+    seq: AtomicU64,
+    from: AtomicU64,
+    to: AtomicU64,
+    on: AtomicBool,
+}
+
+impl Looped {
+    fn new() -> Self {
+        Looped {
+            seq: AtomicU64::new(0),
+            from: AtomicU64::new(0.0f64.to_bits()),
+            to: AtomicU64::new(0.0f64.to_bits()),
+            on: AtomicBool::new(false),
+        }
+    }
+
+    /// **Set it**: `from` to `to` in source frames, on or off; an empty stretch is no loop.
+    pub fn post(&self, from: f64, to: f64, on: bool) {
+        self.seq.fetch_add(1, Ordering::AcqRel);
+        self.from.store(from.to_bits(), Ordering::Relaxed);
+        self.to.store(to.to_bits(), Ordering::Relaxed);
+        self.on.store(on && to > from, Ordering::Relaxed);
+        self.seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// **As last set**: from, to and on, or `None` with none — or while the handle is part way
+    /// through setting one, when the render step reads it again next time.
+    pub fn read(&self) -> Option<(f64, f64, bool)> {
+        let seq = self.seq.load(Ordering::Acquire);
+        if !seq.is_multiple_of(2) {
+            return None;
+        }
+        let from = f64::from_bits(self.from.load(Ordering::Relaxed));
+        let to = f64::from_bits(self.to.load(Ordering::Relaxed));
+        let on = self.on.load(Ordering::Relaxed);
+        (self.seq.load(Ordering::Acquire) == seq && to > from).then_some((from, to, on))
+    }
+
+    /// **What the render step plays**, read into `looping` when the sequence has moved past
+    /// `seen` — and left for next time if the handle is part way through a write.
+    fn refresh(&self, seen: &mut u64, looping: &mut Option<(f64, f64)>, frames: f64) {
+        let seq = self.seq.load(Ordering::Acquire);
+        if seq == *seen || !seq.is_multiple_of(2) {
+            return;
+        }
+        match self.read() {
+            Some((from, to, on)) => *looping = on.then_some((from, to.min(frames))),
+            None if self.seq.load(Ordering::Acquire) == seq => *looping = None,
+            None => return,
+        }
+        *seen = seq;
+    }
 }
 
 impl DeckShared {
@@ -273,10 +328,8 @@ impl DeckShared {
             ghost_to: AtomicU64::new(0.0f64.to_bits()),
             ghost_at: AtomicU64::new(0.0f64.to_bits()),
             ghost_done: AtomicU64::new(0),
-            loop_seq: AtomicU64::new(0),
-            loop_from: AtomicU64::new(0.0f64.to_bits()),
-            loop_to: AtomicU64::new(0.0f64.to_bits()),
-            loop_on: AtomicBool::new(false),
+            deck_loop: Looped::new(),
+            ghost_loop: Looped::new(),
             seek_done: AtomicU64::new(0),
             jump_seq: AtomicU64::new(0),
             jump_by: AtomicU64::new(0.0f64.to_bits()),
@@ -365,24 +418,13 @@ impl DeckShared {
     /// **Set the loop** (#574): `from` to `to` in source frames, on or off. The handle's alone —
     /// the seqlock has one writer — and an empty stretch (`to <= from`) is no loop.
     pub fn post_loop(&self, from: f64, to: f64, on: bool) {
-        self.loop_seq.fetch_add(1, Ordering::AcqRel);
-        self.loop_from.store(from.to_bits(), Ordering::Relaxed);
-        self.loop_to.store(to.to_bits(), Ordering::Relaxed);
-        self.loop_on.store(on && to > from, Ordering::Relaxed);
-        self.loop_seq.fetch_add(1, Ordering::Release);
+        self.deck_loop.post(from, to, on);
     }
 
     /// **The loop as last set** (#574): from, to and on, or `None` with none set — or, from the
     /// render step, while the handle is part way through setting one; it reads again next time.
     pub fn looped(&self) -> Option<(f64, f64, bool)> {
-        let seq = self.loop_seq.load(Ordering::Acquire);
-        if !seq.is_multiple_of(2) {
-            return None;
-        }
-        let from = f64::from_bits(self.loop_from.load(Ordering::Relaxed));
-        let to = f64::from_bits(self.loop_to.load(Ordering::Relaxed));
-        let on = self.loop_on.load(Ordering::Relaxed);
-        (self.loop_seq.load(Ordering::Acquire) == seq && to > from).then_some((from, to, on))
+        self.deck_loop.read()
     }
 
     /// **Ask the render step to put the ghost here** (#514), in source frames — as far back as
@@ -757,6 +799,10 @@ struct Ghost {
     fade: Option<Fade>,
     /// The last of its seeks serviced.
     serviced: u64,
+    /// **Its own loop** (#578, `loops.md` L-2), read and played as the deck's is.
+    looping: Option<(f64, f64)>,
+    loop_seen: u64,
+    seam: Option<(f64, u32)>,
 }
 
 impl Deck {
@@ -925,6 +971,9 @@ impl Decks {
             slot.loop_seen = u64::MAX;
             slot.looping = None;
             slot.seam = None;
+            slot.ghost.loop_seen = u64::MAX;
+            slot.ghost.looping = None;
+            slot.ghost.seam = None;
             // **This track's phrase** (#538), as the library keeps it — or the default again
             // (#518): the last track's was a fact about it.
             to.phrase_bars.store(buffer.phrase, Ordering::Relaxed);
@@ -1422,16 +1471,9 @@ fn render(
     }
     // **The loop, read when the handle has moved it** (#574): a seqlock caught part way through
     // a write is read again next stretch.
-    let seq = shared.loop_seq.load(Ordering::Acquire);
-    if seq != deck.loop_seen && seq.is_multiple_of(2) {
-        if let Some((from, to, on)) = shared.looped() {
-            deck.looping = on.then_some((from, to.min(frames)));
-            deck.loop_seen = seq;
-        } else if shared.loop_seq.load(Ordering::Acquire) == seq {
-            deck.looping = None;
-            deck.loop_seen = seq;
-        }
-    }
+    shared
+        .deck_loop
+        .refresh(&mut deck.loop_seen, &mut deck.looping, frames);
     let looping = deck.looping.filter(|(from, to)| to > from);
     // **Key lock on or off** (#482): the stretcher's sound and the plain one are a delay
     // apart, so a change is a cut, and on is a start from the playhead.
@@ -1490,33 +1532,7 @@ fn render(
         // out it goes on from the in, sample-accurate, while what would have followed the out
         // fades under it for [`SEAM_SECONDS`] — a cut every lap would soften the downbeat the
         // in is usually on. A loop shorter than a stretch comes round as often as it must.
-        let seam_frames = (SEAM_SECONDS * f64::from(device_rate)).max(1.0) as u32;
-        let mut seam = deck.seam;
-        for frame in out.as_chunks_mut::<BUS>().0 {
-            let mut sound = hermite(&buffer.samples, at);
-            if let Some((past, left)) = seam.as_mut() {
-                let gone = hermite(&buffer.samples, *past);
-                let fading = super::device::raised_cosine(*left as f32 / seam_frames as f32);
-                for (s, g) in sound.iter_mut().zip(gone) {
-                    *s = *s * (1.0 - fading) + g * fading;
-                }
-                *past += step;
-                *left -= 1;
-                if *left == 0 {
-                    seam = None;
-                }
-            }
-            *frame = sound;
-            let next = (at + step).min(frames);
-            at = match looping {
-                Some((from, to)) if at < to && next >= to => {
-                    seam = Some((next, seam_frames));
-                    from + (next - to) % (to - from)
-                }
-                _ => next,
-            };
-        }
-        deck.seam = seam;
+        at = looped(buffer, device_rate, at, step, looping, &mut deck.seam, out);
     }
     if at >= frames {
         // The end: stop where it is, and let the fade take the last of it out.
@@ -1549,6 +1565,9 @@ fn ghost(
         playhead,
         fade,
         serviced,
+        looping,
+        loop_seen,
+        seam,
     } = &mut deck.ghost;
     let (Some(buffer), Some(fade)) = (deck.buffer.as_ref(), fade.as_mut()) else {
         return false;
@@ -1580,12 +1599,10 @@ fn ghost(
         shared.ghost_at.store(playhead.to_bits(), Ordering::Relaxed);
         return false;
     }
+    // **Round its own loop** (#578), as the deck goes round its.
+    shared.ghost_loop.refresh(loop_seen, looping, frames);
     let step = rate.max(0.0) * f64::from(buffer.rate) / f64::from(device_rate.max(1));
-    let mut at = *playhead;
-    for frame in out.as_chunks_mut::<BUS>().0 {
-        *frame = hermite(&buffer.samples, at);
-        at = (at + step).min(frames);
-    }
+    let at = looped(buffer, device_rate, *playhead, step, *looping, seam, out);
     *playhead = at;
     fade.apply(out, BUS, target, 1.0);
     shared.ghost_at.store(at.to_bits(), Ordering::Relaxed);
@@ -1669,6 +1686,49 @@ fn stretch(
     _out: &mut [f32],
 ) -> bool {
     false
+}
+
+/// **Read `buffer` into `out` from `at`, round `looping`** — #574's wrap and seam, for a deck
+/// and its ghost alike (#578). Where the playhead reaches the out it goes on from the in,
+/// sample-accurate, while what would have followed the out fades under it for
+/// [`SEAM_SECONDS`]; a loop shorter than a stretch comes round as often as it must. Returns
+/// where the playhead is after.
+fn looped(
+    buffer: &Buffer,
+    device_rate: u32,
+    mut at: f64,
+    step: f64,
+    looping: Option<(f64, f64)>,
+    seam: &mut Option<(f64, u32)>,
+    out: &mut [f32],
+) -> f64 {
+    let frames = buffer.frames() as f64;
+    let seam_frames = (SEAM_SECONDS * f64::from(device_rate)).max(1.0) as u32;
+    for frame in out.as_chunks_mut::<BUS>().0 {
+        let mut sound = hermite(&buffer.samples, at);
+        if let Some((past, left)) = seam.as_mut() {
+            let gone = hermite(&buffer.samples, *past);
+            let fading = super::device::raised_cosine(*left as f32 / seam_frames as f32);
+            for (s, g) in sound.iter_mut().zip(gone) {
+                *s = *s * (1.0 - fading) + g * fading;
+            }
+            *past += step;
+            *left -= 1;
+            if *left == 0 {
+                *seam = None;
+            }
+        }
+        *frame = sound;
+        let next = (at + step).min(frames);
+        at = match looping {
+            Some((from, to)) if at < to && next >= to => {
+                *seam = Some((next, seam_frames));
+                from + (next - to) % (to - from)
+            }
+            _ => next,
+        };
+    }
+    at
 }
 
 /// **How long a loop's seam is crossfaded**, in seconds (#574): long enough that the two
@@ -3057,6 +3117,46 @@ mod tests {
             before + (4 * PERIOD) as f64,
             "a loop turned off still came round"
         );
+    }
+
+    /// **A ghost goes round its own loop** — #578, `loops.md` L-2. The deck paused at its top, its
+    /// ghost playing from the top round 1,000 to 1,700: at a frame a frame the ghost is at the
+    /// formula's place each period, as a deck would be, lap after lap — and the deck, with no loop
+    /// of its own, has not moved. The laps are counted off the ghost going back.
+    #[test]
+    fn a_ghost_goes_round_its_own_loop() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, tone(441.0, DEVICE, 48_000, 1));
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        a.ghost.store(true, Ordering::Relaxed);
+        a.ghost_seek(0.0);
+        a.ghost_loop.post(1_000.0, 1_700.0, true);
+        a.ghost_playing.store(true, Ordering::Relaxed);
+        run(&mut rt, 2, 1);
+        let start = f64::from_bits(a.ghost_at.load(Ordering::Relaxed));
+        let (mut laps, mut was) = (0, start);
+        for period in 1..=30 {
+            run(&mut rt, 2, 1);
+            let n = start + (period * PERIOD) as f64;
+            let want = if n < 1_700.0 {
+                n
+            } else {
+                1_000.0 + (n - 1_700.0) % 700.0
+            };
+            let at = f64::from_bits(a.ghost_at.load(Ordering::Relaxed));
+            assert_eq!(
+                at, want,
+                "period {period}: the ghost is at {at}, not {want}"
+            );
+            if at < was {
+                laps += 1;
+            }
+            was = at;
+        }
+        assert!(laps >= 15, "only {laps} laps");
+        assert_eq!(a.playhead(), 0.0, "the deck moved with its ghost's loop");
+        assert!(a.looped().is_none(), "the ghost's loop is the deck's");
     }
 
     /// **A loop's seam does not click** — #574. A 441 Hz sine looped 1,000 to 1,733 joins two

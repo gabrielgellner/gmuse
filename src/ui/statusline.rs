@@ -110,10 +110,18 @@ pub fn status<'a>(ui: &'a Ui, ctx: &Context<'_>) -> Paragraph<'a> {
         // that says mixing, so it is in the same glance.
         let mixing = ctx.player.and_then(|p| p.mixing());
         let badge = match &mixing {
-            // **And `⟳` while the focused deck loops** (#576, `loops.md` §6).
+            // **And `⟳` while the focused target loops** (#576, `loops.md` §6) — the deck, or
+            // its ghost round its own loop (#578).
             Some(m)
-                if !m.focus.ghost()
-                    && m.decks[m.focus.deck().index()].looped.is_some_and(|l| l.on) =>
+                if {
+                    let d = &m.decks[m.focus.deck().index()];
+                    let looped = if m.focus.ghost() {
+                        d.ghost_loop
+                    } else {
+                        d.looped
+                    };
+                    looped.is_some_and(|l| l.on)
+                } =>
             {
                 format!(" DJ {} ⟳ ", m.focus.label())
             }

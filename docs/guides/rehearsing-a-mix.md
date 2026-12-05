@@ -61,6 +61,14 @@ use the `<leader>a g` keys, which work from any view.
 **`c` on a paused ghost marks where it is**, which is the other way to move the cue point: play the ghost to the place
 you want, pause it with `x`, press `c`. From then on `c` comes back there.
 
+## Going round one passage
+
+**The ghost loops on its own.** With it focused, `L` loops the bar it is in and `4L` four; in visual mode, `v` and a few
+bars then `L` loop what you selected. It goes round in your headphones, its loop teal in the editor with `⟳` on the
+badge, while deck a plays on in the room — so a transition can be tried again and again until it is right. `<` and `>`
+halve and double the loop, `(` and `)` move it on through the track, and `L` again lets the ghost play on. A ghost taken
+away takes its loop with it.
+
 ## What it does and does not do
 
 - **It plays at deck a's speed**, whether deck a is playing or paused — the room and your headphones are separate. It
