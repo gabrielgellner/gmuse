@@ -247,26 +247,48 @@ impl Client {
             body["params"] = params;
         }
 
+        // **The bound covers the asking, not only the answer** — #602. A bounded call waited
+        // on a timer for the reply, but wrote the request with a blocking write first; an
+        // engine that accepts and then stops reading — the wedged one #263 bounded this for —
+        // never drains the socket, so a request bigger than its buffer blocked in `write` for
+        // ever, before the timer had started. Linux's buffer is the smaller, which is where it
+        // was found: `cargo test` sat fifty minutes on a 9-fact import against a quiet engine.
+        let started = std::time::Instant::now();
         {
             let mut write = self.write.lock().expect("write");
-            if let Err(e) = writeln!(write, "{body}").and_then(|()| write.flush()) {
+            let _ = write.set_write_timeout(within);
+            let wrote = writeln!(write, "{body}").and_then(|()| write.flush());
+            let _ = write.set_write_timeout(None);
+            if let Err(e) = wrote {
                 self.pending.lock().expect("pending").remove(&id);
-                return Err(e.into());
+                return Err(match (within, e.kind()) {
+                    (
+                        Some(limit),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut,
+                    ) => ClientError::TimedOut(limit),
+                    _ => e.into(),
+                });
             }
         }
 
         let heard = match within {
-            Some(limit) => rx.recv_timeout(limit).map_err(|e| {
-                // **Forget the correlation on the way out.** A timed-out call
-                // that left its sender in `pending` would leak an entry per
-                // give-up, and the reply — if it ever came — would be delivered
-                // to nobody while still looking outstanding.
-                self.pending.lock().expect("pending").remove(&id);
-                match e {
-                    crossbeam_channel::RecvTimeoutError::Timeout => ClientError::TimedOut(limit),
-                    crossbeam_channel::RecvTimeoutError::Disconnected => ClientError::Closed,
-                }
-            }),
+            // What is left of the bound once the request is written, so a slow write and a
+            // slow answer together still come in under it.
+            Some(limit) => rx
+                .recv_timeout(limit.saturating_sub(started.elapsed()))
+                .map_err(|e| {
+                    // **Forget the correlation on the way out.** A timed-out call
+                    // that left its sender in `pending` would leak an entry per
+                    // give-up, and the reply — if it ever came — would be delivered
+                    // to nobody while still looking outstanding.
+                    self.pending.lock().expect("pending").remove(&id);
+                    match e {
+                        crossbeam_channel::RecvTimeoutError::Timeout => {
+                            ClientError::TimedOut(limit)
+                        }
+                        crossbeam_channel::RecvTimeoutError::Disconnected => ClientError::Closed,
+                    }
+                }),
             None => rx.recv().map_err(|_| ClientError::Closed),
         };
         match heard {
