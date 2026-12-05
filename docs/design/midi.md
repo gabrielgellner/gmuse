@@ -105,6 +105,34 @@ The step sizes are first guesses, to be tuned with the knob in hand. A position 
 for the reason the editor gives: moving what the room hears is more often a slip than not. To move a playing deck
 itself, focus it, as for a key.
 
+### Deck mode (#608)
+
+**A side button each**: the left side's top button is the mixer above, its middle button deck mode — loops, ghosts,
+phrases and hot cues, for setting up the next mix. A press redraws every knob, its ring style and colour; the other four
+buttons are free. Mirrored as the mixer is:
+
+|       | col 1      | col 2    | col 3    | col 4      |
+| ----- | ---------- | -------- | -------- | ---------- |
+| row 1 | a loop     | a loop ↔ | b loop ↔ | b loop     |
+| row 2 | a ghost    | a phrase | b phrase | b ghost    |
+| row 3 | a hot cues | a bar    | b bar    | b hot cues |
+| row 4 | a position | a tempo  | b tempo  | b position |
+
+| Knob     | Turned                                                                    | Pushed                              |
+| -------- | ------------------------------------------------------------------------- | ----------------------------------- |
+| loop     | halves or doubles it, a click each                                        | the loop on or off, a bar's if none |
+| loop ↔   | moves it by its own length                                                |                                     |
+| ghost    | the ghost, playing or not: a beat a click, held 10 ms                     | the ghost played or paused          |
+| phrase   | a phrase a click: the ghost of a playing deck, a paused deck itself       | rehearse on or off                  |
+| bar      | a bar a click, likewise                                                   |                                     |
+| hot cues | chooses among the deck's cues, earliest first; the ring shows where it is | goes there: by the ghost if playing |
+
+A step knob takes three steps a message at most, so a spin is a few halvings rather than the shortest loop at once. **A
+hot cue's push on a playing deck moves the ghost**, as a phrase or a bar does, so nothing the room hears jumps; on a
+paused deck it moves the deck. In deck mode every knob is its deck's colour dimmed, so the mode is seen at a glance, and
+lights up for what is going on: the loop's colour on the loop knobs while the deck loops, the ghost's on the ghost,
+phrase and bar knobs while it has one.
+
 ## 4. What the knobs show
 
 | Knob     | Ring                          | Colour segment                                                             |
@@ -134,9 +162,9 @@ as `params`, is written to the rings and colours when it changes, at most at the
 3. **Fine and position**: held-for-fine (M-3), the tempo and position knobs, the ghost rule.
 4. **The layout in config**: knobs rebindable as command strings; `:midi` saying what is connected and what each knob
    does.
-5. **Later**: controller modes — a deck/transport mode for loops and ghosts, chosen by a side button or by the app
-   (#608); MIDI clock out at the playing deck's tempo, so a pulse or strobe is in time; the render step's schedule
-   (§9.3, `performance-log.md` P-6) for controls that want sample accuracy; MIDI learn (§9.2).
+5. **Later**: the app choosing the controller's mode as a view enters deck mode (#608 built the buttons); MIDI clock out
+   at the playing deck's tempo, so a pulse or strobe is in time; the render step's schedule (§9.3, `performance-log.md`
+   P-6) for controls that want sample accuracy; MIDI learn (§9.2).
 
 ## 7. Open
 
