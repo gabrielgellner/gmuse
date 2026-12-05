@@ -92,6 +92,17 @@ crosses into the callback** — two more frame positions to read, and one more p
 - **Cost**: 0.60% of a core for the engine with one deck playing, 0.65% looping a second — within what a run varies by.
 - **The ghost's loop is refused** while the ghost is focused, rather than given to the deck (#578).
 
+### What step 2 built (#575)
+
+- **`L` is `deck focused loop`**, which is `toggle`: off and on again, and **a bar from here when there is no loop** —
+  so a bare `L` always does something, and the engine, which knows whether there is one, decides which. **A count makes
+  bars** (`4L` is `loop 4`), resolved in the engine from the downbeat of the bar the deck is in. **In visual mode `L`
+  sends the selection's ends** and leaves visual mode. `:loop 4`, `:loop`, `:loop off` on the line.
+- **Turned on away from its stretch** (L-8): a playing deck past the out goes back whole laps on its next beat, so it
+  lands in the loop at the phase it had; before the in it plays into it; a paused deck is put at the in.
+- On a playing deck `v` and the motions are the ghost's (E-1), and the ghost's loop is #578, so until then a loop on a
+  playing deck is made from where it is — `L`, `4L` — or with the deck focused (`tab`).
+
 ## 5. On the wire
 
 `deck.loop` was sketched as `DeckLoop { deck, start: When, beats: u16 }`. Resolved against what has been built since:

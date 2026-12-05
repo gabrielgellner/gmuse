@@ -178,6 +178,9 @@ pub fn describe(cmd: &Command) -> String {
                 DeckVerb::Loop(gmuse_engine::instruction::LoopOp::Range(..)) => {
                     format!("deck {d} round a stretch of the track")
                 }
+                DeckVerb::Loop(gmuse_engine::instruction::LoopOp::Bars(n)) => {
+                    format!("deck {d} round {n} bars from the bar it is in")
+                }
                 DeckVerb::Loop(_) => format!("deck {d}'s loop off, or on again"),
                 DeckVerb::Go(gmuse_engine::instruction::Address::BarStart) => {
                     format!("deck {d} to its bar's downbeat")

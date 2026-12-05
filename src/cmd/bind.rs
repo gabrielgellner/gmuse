@@ -350,6 +350,9 @@ pub const DEFAULTS: &[&str] = &[
     // **`K` picks the focused deck's phrase** (#538): 4, 8, 16 or 32 bars — what `{` and `}`
     // move by. `K` is "choose" on a field; deck mode's one field to choose is this.
     "bind deck K phrase-pick",
+    // **`L` loops** (#575, `loops.md` L-5 to L-7): a bar from the bar it is in, `4L` four; on a
+    // loop already there, off and on again; in visual mode, the selection.
+    "bind deck L deck focused loop",
     // **Hot cues as motions, and the jumplist** (#520): `]'` and `['` the next and previous hot
     // cue, `''` (the mark `'`, below) back to before the last jump, `C-o` older ones. `C-i` is
     // `Tab` to a terminal, which is the focus.
