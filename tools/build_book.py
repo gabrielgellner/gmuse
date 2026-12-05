@@ -285,6 +285,13 @@ INTERACTION = [
                 split=True,
             ),
             Doc(
+                file="loops.md",
+                title="Loops",
+                standing="**Proposal, not built.** A stretch of a track played again: made by bars from "
+                "the bar you are in, or from a selection; a deck's or its ghost's.",
+                split=True,
+            ),
+            Doc(
                 file="decks.md",
                 title="What a deck is",
                 standing="**Proposal, not built** (#399). Decks, the mixer, routing on one stereo out "
