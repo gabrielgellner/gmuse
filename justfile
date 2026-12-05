@@ -129,8 +129,20 @@ wheel-dev:
     cd tools && uv sync --reinstall-package gmuse-core
 
 # Run the test suite
+#
+# **With a cache of its own** (#268). The cache directory honours
+# `XDG_CACHE_HOME` and the tests never set it, so every engine, import and fold
+# a test made wrote into the user's real `~/.cache/gmuse`: 911 files of which one
+# was the user's, 568 of them temporary files from engines killed mid-save, and
+# every import deleted the real scan cache on its way out. Set here rather than
+# in each test because the library's unit tests fold too, and a variable set in
+# the test process would need `unsafe` (edition 2024).
 [group('test')]
 test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export XDG_CACHE_HOME="$PWD/target/test-cache"
+    rm -rf "$XDG_CACHE_HOME"
     cargo test --release --workspace
 
 # Run one bench test and insist that it ran.

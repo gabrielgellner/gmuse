@@ -286,7 +286,15 @@ pub fn save_projection(path: &Path, print: &LogPrint, projected: &crate::project
     // **Beside, then rename**, like `durable::rewrite`: a crash mid-write
     // leaves the old snapshot or the new one, never half of one that would
     // then be read as a library.
-    let beside = path.with_extension("postcard.writing");
+    //
+    // **Beside under a name of its own** — #268. It was one fixed
+    // `.postcard.writing`, and two writers of one snapshot are ordinary: an
+    // engine committing while a view or a `shelf` command refolds the same log.
+    // Both truncated and wrote the one file, and the first to rename could
+    // publish the other's half-written bytes — the very thing the rename is for.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let beside = path.with_extension(format!("postcard.{}-{nth}.writing", std::process::id()));
     if std::fs::write(&beside, bytes).is_ok() {
         let _ = std::fs::rename(&beside, path);
         sweep_abandoned(path);
@@ -299,6 +307,10 @@ pub fn save_projection(path: &Path, print: &LogPrint, projected: &crate::project
 /// and a sweep reads a header from every sibling. A working machine has one or two
 /// libraries; thirty-two means something has been leaving them behind.
 const CROWDED: usize = 32;
+
+/// How old a snapshot's temporary file must be before the sweep takes it for one a
+/// dead process left — #268. A save takes milliseconds; this is generous on purpose.
+const UNFINISHED: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Delete snapshots whose log no longer exists — #258.
 ///
@@ -331,15 +343,29 @@ fn sweep_abandoned(just_wrote: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let ours: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("projection-") && n.ends_with(".postcard"))
-        })
-        .collect();
+    let named = |p: &Path, end: &str| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("projection-") && n.ends_with(end))
+    };
+    let all: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+
+    // **A save that never renamed is a process that died writing** — #268. A save
+    // takes milliseconds, so one older than this is not in progress; it is an engine
+    // a test killed mid-save, and 568 of them had piled up in one cache. One `stat`
+    // each, and every save, because unlike a snapshot it never answers anything.
+    for path in all.iter().filter(|p| named(p, ".writing")) {
+        let dead = std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > UNFINISHED);
+        if dead {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    let ours: Vec<PathBuf> = all.into_iter().filter(|p| named(p, ".postcard")).collect();
     if ours.len() <= CROWDED {
         return;
     }
@@ -537,6 +563,127 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// **A save that died writing is swept, and one in progress is not** — #268.
+    ///
+    /// Engines killed mid-save by tests left 568 temporary files in one cache, which
+    /// nothing ever removed. The second assertion is the one that matters: a sweep
+    /// that took every temporary file would also take a save another process is
+    /// writing at that moment.
+    #[test]
+    fn a_save_that_died_writing_is_swept_and_one_in_progress_is_not() {
+        let dir = std::env::temp_dir().join(format!("gmuse-dead-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+
+        let dead = dir.join("projection-a.postcard.999-0.writing");
+        let live = dir.join("projection-b.postcard.999-1.writing");
+        for path in [&dead, &live] {
+            std::fs::write(path, b"half a snapshot").expect("write");
+        }
+        let long_ago = std::time::SystemTime::now() - UNFINISHED * 2;
+        std::fs::File::options()
+            .write(true)
+            .open(&dead)
+            .and_then(|f| f.set_modified(long_ago))
+            .expect("age it");
+        // The instrument: the fixture really is one old file and one new.
+        let age = |p: &Path| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .expect("mtime")
+        };
+        assert!(
+            age(&dead) < age(&live),
+            "the fixture did not age the dead save"
+        );
+
+        save_projection(
+            &dir.join("projection-c.postcard"),
+            &LogPrint::default(),
+            &crate::projection::Projected::default(),
+        );
+
+        assert!(!dead.exists(), "a save that died writing was left behind");
+        assert!(live.exists(), "a save still being written was swept");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Two writers of one snapshot never publish half of either** — #268.
+    ///
+    /// An engine commits while a view refolds the same log, so two saves of one
+    /// snapshot at once is ordinary. They shared one temporary name, and the first
+    /// rename could publish the bytes the other was still writing. Every read here
+    /// must be one writer's whole snapshot.
+    ///
+    /// The prints are large so a write takes long enough to overlap; the instrument
+    /// is that both writers' snapshots were each read at least once, which means the
+    /// two really were interleaved rather than one finishing before the other began.
+    #[test]
+    fn two_writers_of_one_snapshot_never_publish_half_of_either() {
+        let dir = std::env::temp_dir().join(format!("gmuse-two-writers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let at = dir.join("projection-shared.postcard");
+
+        let print = |who: u64| {
+            LogPrint(
+                (0..20_000)
+                    .map(|n| (dir.join(format!("log-{n}.jsonl")), who, n))
+                    .collect(),
+            )
+        };
+        let projected = crate::projection::Projected::default();
+        let (a, b) = (print(1), print(2));
+
+        let torn = std::sync::atomic::AtomicUsize::new(0);
+        let seen = [
+            std::sync::atomic::AtomicUsize::new(0),
+            std::sync::atomic::AtomicUsize::new(0),
+        ];
+        std::thread::scope(|scope| {
+            for mine in [&a, &b] {
+                let (at, projected, torn, seen, a) = (&at, &projected, &torn, &seen, &a);
+                scope.spawn(move || {
+                    for _ in 0..150 {
+                        save_projection(at, mine, projected);
+                        match load_projection(at) {
+                            Some((read, _)) => {
+                                let who = usize::from(read != *a);
+                                seen[who].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            None => {
+                                torn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let order = std::sync::atomic::Ordering::Relaxed;
+        assert!(
+            seen[0].load(order) > 0 && seen[1].load(order) > 0,
+            "one writer's snapshot was never read back, so the two did not overlap: {seen:?}"
+        );
+        assert_eq!(
+            torn.load(order),
+            0,
+            "a read found a snapshot that was neither writer's whole file"
+        );
+        let leftover = std::fs::read_dir(&dir)
+            .expect("scratch")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".writing"))
+            .count();
+        assert_eq!(
+            leftover, 0,
+            "a finished save left its temporary file behind"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use crate::operations::scan::Held;
 
     /// **A cache the writer knows is wrong is thrown away, not corrected.**
