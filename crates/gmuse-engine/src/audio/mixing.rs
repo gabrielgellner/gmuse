@@ -145,6 +145,17 @@ pub struct Deck {
     /// **Its ghost's loop** — #578, `loops.md` L-2: the ghost's own, as the deck's is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghost_loop: Option<Loop>,
+    /// **Held out of the program** (#532): the other deck is being rehearsed against.
+    #[serde(default)]
+    pub held: bool,
+    /// **Its ghost is being rehearsed against** (#532).
+    #[serde(default)]
+    pub rehearsing: bool,
+    /// **Its ghost's strip** (#532): the bands, linear, and the filter knob.
+    #[serde(default = "Eq::flat")]
+    pub ghost_eq: Eq,
+    #[serde(default)]
+    pub ghost_filter: f32,
 }
 
 /// **A deck's loop, as a view reads it** — #574.
@@ -329,6 +340,10 @@ mod tests {
             phrase: 8,
             looped: None,
             ghost_loop: None,
+            held: false,
+            rehearsing: false,
+            ghost_eq: Eq::flat(),
+            ghost_filter: 0.0,
             cue: 0.0,
         };
         Mixing {

@@ -353,6 +353,9 @@ pub const DEFAULTS: &[&str] = &[
     // **`L` loops** (#575, `loops.md` L-5 to L-7): a bar from the bar it is in, `4L` four; on a
     // loop already there, off and on again; in visual mode, the selection.
     "bind deck L deck focused loop",
+    // **`gr` rehearses against the focused deck's ghost** (#532), beside `gh` for the ghost: the
+    // other deck out of the room until `gr` again puts it back on its cue.
+    "bind deck \"g r\" deck focused rehearse",
     // **Changing it** (#577, `loops.md` §3): `<` `>` halve and double, keeping the in; `(` `)`
     // move it back and on by its own length, the playhead with it — vim's sentences.
     "bind deck < deck focused loop half",

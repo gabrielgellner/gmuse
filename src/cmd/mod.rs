@@ -233,6 +233,8 @@ pub enum DeckVerb {
     /// **The deck's loop** — #574: `loop from 1:04 to 1:12`, snapped to the grid in the engine;
     /// `loop on`, `loop off`, `loop toggle`.
     Loop(gmuse_engine::instruction::LoopOp),
+    /// **Rehearse against this deck's ghost** — #532: `rehearse`, `rehearse on`, `rehearse off`.
+    Rehearse(Option<bool>),
     /// **The ghost** — #514: `ghost` on or off, `ghost on`, `ghost off`, `ghost 5:20` there,
     /// `ghost +8` moved as a jog moves; and its own transport, `ghost play`, `pause`,
     /// `toggle` and `cue`.

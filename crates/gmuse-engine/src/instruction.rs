@@ -167,6 +167,10 @@ pub enum DeckOp {
     Older,
     /// **The deck's loop** — #574, `loops.md`: set, or turned off and on again.
     Loop(LoopOp),
+    /// **Rehearse against this deck's ghost** — #532, `decks.md` §10 step 3: the other deck
+    /// held out of the room, the ghost with a strip of its own; off puts the other deck back on
+    /// its cue, paused.
+    Rehearse(Switch),
 }
 
 /// **What to do to a deck's loop** — #574.

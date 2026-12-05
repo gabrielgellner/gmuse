@@ -15594,6 +15594,10 @@ mod tests {
             phrase: 8,
             looped: None,
             ghost_loop: None,
+            held: false,
+            rehearsing: false,
+            ghost_eq: crate::audio::mixing::Eq::flat(),
+            ghost_filter: 0.0,
             cue: 0.0,
         };
         let noted = Noted::default();
@@ -15866,6 +15870,10 @@ mod tests {
             phrase: 8,
             looped: None,
             ghost_loop: None,
+            held: false,
+            rehearsing: false,
+            ghost_eq: crate::audio::mixing::Eq::flat(),
+            ghost_filter: 0.0,
             cue: 0.0,
         };
         Mixing {
@@ -17379,6 +17387,41 @@ mod tests {
         assert!(
             !out.contains("⟳"),
             "the badge says a loop that is off:\n{out}"
+        );
+    }
+
+    /// **`gr` rehearses, and the badge says which deck is out of the room** — #532. The key
+    /// sends the deck verb; with deck b held the badge reads `REHEARSE · b out`, and without it
+    /// says nothing of a rehearsal.
+    #[test]
+    fn gr_rehearses_and_the_badge_says_which_deck_is_out() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        *noted.3.lock().unwrap() = Some(mixing);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        follow_the_meters(&mut ui, &ctx);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(out.contains(" DJ a"), "the DJ badge is not drawn:\n{out}");
+        assert!(
+            !out.contains("REHEARSE"),
+            "a rehearsal is said with none:\n{out}"
+        );
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "g r");
+        assert_eq!(noted.asked()[before..], ["deck focused rehearse"]);
+        noted.3.lock().unwrap().as_mut().unwrap().decks[1].held = true;
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains("REHEARSE · b out"),
+            "the rehearsal is not said:\n{out}"
         );
     }
 
