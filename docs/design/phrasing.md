@@ -123,7 +123,15 @@ by itself (PH-5): a wrong one presented as fact is worse than none. Its own desi
    posted as a motion (#522) to wait for the deck's next phrase boundary rather than its bar — so `+1` is the phrase it
    is in heard once more, which is the loop for one pass the proposal named, without a loop to let go of. The Twister's
    runway knob in deck mode's bottom row, where tempo was.
-5. **Seeing it** (§6): phrase bands, both grids on the in-time panel, the runway tinted.
+5. **Seeing it** (§6; built, #625): every other phrase shaded behind the strip's waveform, the editor's map, and the
+   editor's page once it is zoomed past a phrase — a page of one phrase would be all band or none, flipping at every
+   turn. The runway washed in the marks' colour from the playhead's cell to `o`, on the strip and the map; from the cell
+   rather than the pixel, so the picture is sent once a column, not every frame. **Both grids on the in-time panel was
+   already true**: since #571 the two decks' tiles put a beat heard together in one column, and each deck's phrase tick
+   runs the height of its tick row where the two rows meet, so phrases together read as one line and a bar apart as two.
+   Drawing the other's lines into a deck's tiles would tie each deck's cached tiles to the other's drift, for nothing
+   new. The ghost's room is the `ghost_line`'s text (#621), not a wash: two washes on one strip would not say which is
+   which. Text terminals have none of it.
 6. **Later** (§7): sections found as hints.
 
 ## 9. Open
