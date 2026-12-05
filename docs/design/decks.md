@@ -407,7 +407,9 @@ the real position heard while you hear another in the cue.
    (`mixing.decks[].ghost`) and a second line on the waveform. Listening to this decides whether the rest is worth it —
    b can already be started by ear with pfl.
 2. **Sync to the ghost** (#531): while a deck has one, the other deck's sync and synced start follow the ghost rather
-   than the deck, so b lands 1 on 1 against what the headphones hear.
+   than the deck, so b lands 1 on 1 against what the headphones hear. **Built**: the render step keeps time with the
+   other deck's ghost **while the ghost plays** — a paused ghost is a place being lined up, not a beat to follow — and
+   with the deck otherwise; a synced deck nudges onto the ghost's beat and an armed one starts on its 1.
 3. **Rehearsal as a mixer state** (#532): b held out of the program so a fader pushed up in practice is silent in the
    room; the ghost a strip of its own, with a's EQ keys addressing it; leaving puts b back on its cue.
 4. **Keeping it** (#533): the ghost's place as a hot cue in one key, and a's beat line counting down to it.
