@@ -999,28 +999,33 @@ fn readouts(
         text,
     )];
     if let Some(grid) = d.grid {
-        let (beat, bar) = super::mixer::in_bar(&grid, at);
+        let (beat, _) = super::mixer::in_bar(&grid, at);
         first.push(Span::styled(
             format!(
-                "   bar {bar}.{}   {:.1} bpm   phrase {}",
+                "   bar {}.{}/{}   {:.1} bpm   phrase {}",
+                super::mixer::in_bar(&grid, at).1,
                 beat + 1,
+                super::mixer::in_bar(&grid, length).1,
                 grid.bpm() * d.rate,
-                d.phrase
+                super::mixer::phrase_at(&grid, at, d.phrase)
             ),
             dim,
         ));
     } else {
         first.push(Span::styled("   no beat grid", dim));
     }
-    // **The bars to the mix out** (#533), as the mixer's beat line says them.
-    if let Some(out) = super::mixer::out_in(d) {
+    // **The distance to the mix out or the end** (#621), as the mixer's beat line says it.
+    if let Some(out) = super::mixer::to_out(d) {
         first.push(Span::styled(format!("   {out}"), text));
     }
     let ghost = match d.ghost {
         Some(g) => format!(
-            "  ghost {} {}",
+            "  ghost {} {}{}",
             if d.ghost_playing { "▶" } else { "⏸" },
-            clock(g)
+            clock(g),
+            super::mixer::ghost_reach(d)
+                .map(|reach| format!("  {reach}"))
+                .unwrap_or_default()
         ),
         None => "  no ghost".into(),
     };

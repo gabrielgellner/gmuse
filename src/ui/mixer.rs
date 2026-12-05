@@ -266,14 +266,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
             }
             Strip::Deck(d) => {
                 let deck = mixing.decks[d.index()];
-                let (glyph, mut said, loaded) =
+                let (glyph, said, loaded) =
                     head_line(deck.playing, deck.armed, deck.at.zip(deck.length));
                 // **And where its ghost is** (#514), beside where the room is, with its own
                 // play state: it has its own transport.
-                if let Some(at) = deck.ghost {
-                    let glyph = if deck.ghost_playing { "▶" } else { "⏸" };
-                    said.push_str(&format!("  ghost {glyph} {}", signed_clock(at)));
-                }
+                // Its ghost has a line of its own, under the beat line (#621).
                 Some((glyph, said, loaded))
             }
         };
@@ -342,6 +339,8 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                     );
                 }
                 lines.push(beat_line(theme, &mixing.decks[d.index()]));
+                lines.push(phrase_line(theme, &mixing.decks[d.index()]));
+                lines.push(ghost_line(theme, &mixing.decks[d.index()]));
                 let jogging = all
                     .get(selected)
                     .is_some_and(|(s, k)| *s == strip && *k == Knob::Deck(d, DeckKnob::Position))
@@ -775,23 +774,182 @@ pub(super) fn in_bar(grid: &crate::audio::deck::Grid, at: f64) -> (usize, i64) {
     (beat.rem_euclid(4) as usize, beat.div_euclid(4) + 1)
 }
 
-/// **How far to the mix out** — #533: while the deck's hot cue `o` is ahead of its playhead, the
-/// bars and beats to it — `out in 12.3`, twelve bars and three beats — or the time with no
-/// grid; nothing once it is passed or with none. One rule for every beat line that says it.
-pub(super) fn out_in(deck: &crate::audio::mixing::Deck) -> Option<String> {
-    let slot = usize::from(gmuse_engine::audio::MIX_OUT as u8 - b'a');
-    let out = f64::from((*deck.marks.get(slot)?)?);
-    let at = deck.at?;
-    if out <= at {
-        return None;
+/// **A distance in phrases, bars and beats** — `phrasing.md` PH-1: `1 ph 2 bars`, `2 bars`,
+/// `3 beats`. Phrases and bars once there is a bar to count, beats only under one, so the
+/// figure is the size the mix is made in. `beats` is whole beats, its sign not said here.
+pub(super) fn span(beats: i64, phrase: u8) -> String {
+    let beats = beats.unsigned_abs();
+    let (bars, beat) = (beats / 4, beats % 4);
+    let per = u64::from(phrase.max(1));
+    let (phrases, bar) = (bars / per, bars % per);
+    let plural = |n: u64, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    match (phrases, bar) {
+        (0, 0) => plural(beat, "beat"),
+        (0, b) => plural(b, "bar"),
+        (p, 0) => format!("{p} ph"),
+        (p, b) => format!("{p} ph {}", plural(b, "bar")),
     }
+}
+
+/// Whole beats from `from` on to `to`, on the grid; negative when `to` is behind. A hair over
+/// before cutting, so sixteen beats that come out of the subtraction as 15.999… are sixteen.
+fn beats_between(grid: &crate::audio::deck::Grid, from: f64, to: f64) -> i64 {
+    let beats = grid.beats_at(to) - grid.beats_at(from);
+    ((beats.abs() + 1e-6).floor() * beats.signum()) as i64
+}
+
+/// **The phrase a deck is in, and how far through it** — `phrasing.md` §3: its number, counted
+/// from the grid's first downbeat at the deck's phrase length (N-10), and a pip a bar —
+/// `11 ▮▮▮▯▯▯▯▯` — or, past eight bars, a count, `11/16`: sixteen pips did not fit a strip's
+/// beat line at an ordinary width, and were cut at eight (2026-12-05).
+pub(super) fn phrase_at(grid: &crate::audio::deck::Grid, at: f64, phrase: u8) -> String {
+    let (number, through) = phrase_parts(grid, at, phrase);
+    format!("{number} {through}")
+}
+
+/// The phrase's number, and how far through it — pips, or a count past eight bars.
+fn phrase_parts(grid: &crate::audio::deck::Grid, at: f64, phrase: u8) -> (i64, String) {
+    let (_, bar) = in_bar(grid, at);
+    let per = i64::from(phrase.max(1));
+    let number = (bar - 1).div_euclid(per) + 1;
+    let into = (bar - 1).rem_euclid(per) + 1;
+    let through = if per <= 8 {
+        let done = usize::try_from(into).unwrap_or(0);
+        let left = usize::try_from(per - into).unwrap_or(0);
+        format!("{}{}", "▮".repeat(done), "▯".repeat(left))
+    } else {
+        format!("{into}/{per}")
+    };
+    (number, through)
+}
+
+/// **The bar a deck is in, over the track's last** — `bar 88/96`, so the bars left need no sum.
+pub(super) fn bar_of_last(grid: &crate::audio::deck::Grid, at: f64, length: Option<f64>) -> String {
+    let (_, bar) = in_bar(grid, at);
+    match length {
+        Some(length) => format!("{bar}/{}", in_bar(grid, length).1),
+        None => bar.to_string(),
+    }
+}
+
+/// **How far to the mix out, or the end** — `phrasing.md` §3: `→ out 1 ph 2 bars` while the
+/// deck's hot cue `o` (#533) is ahead of its playhead, `→ end 4 ph` while it is not, in the
+/// time on a deck with no grid. Nothing once the end is passed, or with nothing loaded.
+pub(super) fn to_out(deck: &crate::audio::mixing::Deck) -> Option<String> {
+    let at = deck.at?;
+    let slot = usize::from(gmuse_engine::audio::MIX_OUT as u8 - b'a');
+    let out = deck
+        .marks
+        .get(slot)
+        .copied()
+        .flatten()
+        .map(f64::from)
+        .filter(|o| *o > at);
+    let (name, to) = match out {
+        Some(out) => ("out", out),
+        None => ("end", deck.length.filter(|l| *l > at)?),
+    };
     Some(match deck.grid {
-        Some(grid) => {
-            let beats = (grid.beats_at(out) - grid.beats_at(at)).floor().max(0.0) as i64;
-            format!("out in {}.{}", beats / 4, beats % 4)
-        }
-        None => format!("out in {}", signed_clock(out - at)),
+        Some(grid) => format!(
+            "→ {name} {}",
+            span(beats_between(&grid, at, to), deck.phrase)
+        ),
+        None => format!("→ {name} {}", signed_clock(to - at)),
     })
+}
+
+/// **Where a deck's ghost is against its playhead, and the room it has** — `phrasing.md` §4:
+/// `+2 ph · → c 1 ph`, its room said as the out is, to the next hot cue past it or to the end.
+/// In the time on a deck with no grid. Nothing without a ghost.
+pub(super) fn ghost_reach(deck: &crate::audio::mixing::Deck) -> Option<String> {
+    let ghost = deck.ghost?;
+    let at = deck.at.unwrap_or(0.0);
+    let next = deck
+        .marks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| m.map(|m| (char::from(b'a' + i as u8), f64::from(m))))
+        .filter(|(_, m)| *m > ghost)
+        .min_by(|x, y| x.1.total_cmp(&y.1));
+    let (name, to) = match next {
+        Some((letter, m)) => (letter.to_string(), Some(m)),
+        None => ("end".to_string(), deck.length.filter(|l| *l > ghost)),
+    };
+    let ahead = |from: f64, to: f64| match deck.grid {
+        Some(grid) => {
+            let beats = beats_between(&grid, from, to);
+            let sign = if beats < 0 { "−" } else { "+" };
+            (sign, span(beats, deck.phrase))
+        }
+        None => (
+            if to < from { "−" } else { "+" },
+            signed_clock((to - from).abs()),
+        ),
+    };
+    let (sign, by) = ahead(at, ghost);
+    let mut said = format!("{sign}{by}");
+    if let Some(to) = to {
+        said.push_str(&format!(" · → {name} {}", ahead(ghost, to).1));
+    }
+    Some(said)
+}
+
+/// **Where a deck is in its phrase, and how far to go, as a line** — #621, `phrasing.md` §3:
+///
+/// ```text
+///   120.0 bpm  ○ ○ ○ ●  bar 51/121  sync
+///              ▮▮▮▯▯▯▯▯  phrase 7  → out 3 ph
+/// ```
+///
+/// **Under the beat line, the phrase's pips under the beat's** (the author's, 2026-12-05):
+/// the two are one meter at two scales and wanted at once, and eight pips a column each are as
+/// wide as four a beat with a space between. Past eight bars a count, `11/16`, in their place.
+/// The distance to the out or the end beside it, since it is a distance in phrases. With no grid
+/// only the distance, in time.
+fn phrase_line(theme: &theme::Theme, deck: &crate::audio::mixing::Deck) -> Line<'static> {
+    let dim = theme.get(theme::Role::StatusDim);
+    let text = theme.get(theme::Role::StatusText);
+    let lit = theme.get(theme::Role::StatusPlaying);
+    let mut spans = Vec::new();
+    if let Some(grid) = deck.grid {
+        let at = deck.at.unwrap_or(0.0);
+        // Under the beat line's pips: as far in as its tempo says.
+        let tempo = format!("  {:.1} bpm  ", grid.bpm() * deck.rate);
+        let (number, through) = phrase_parts(&grid, at, deck.phrase);
+        spans.push(Span::raw(" ".repeat(tempo.chars().count())));
+        spans.push(Span::styled(through, lit));
+        spans.push(Span::styled(format!("  phrase {number}"), dim));
+    }
+    if let Some(out) = to_out(deck) {
+        spans.push(Span::styled(format!("  {out}"), text));
+    }
+    Line::from(spans)
+}
+
+/// **Where a deck's ghost is, and its room, as a line** — #514, #621 (`phrasing.md` §4):
+/// `ghost ⏸ 3:12  +5 ph 4 bars · → end 3 ph`. Its own line, there whether or not the deck has
+/// a ghost so nothing under it moves when one comes: on the time line, with a deck's distance
+/// to its out, it did not fit a strip at an ordinary width, and the room was what was cut.
+fn ghost_line(theme: &theme::Theme, deck: &crate::audio::mixing::Deck) -> Line<'static> {
+    let Some(at) = deck.ghost else {
+        return Line::default();
+    };
+    let glyph = if deck.ghost_playing { "▶" } else { "⏸" };
+    let mut spans = vec![Span::styled(
+        format!("  ghost {glyph} {}", signed_clock(at)),
+        // The ghost's colour, and not the edge it has behind it on a waveform.
+        ratatui::style::Style {
+            fg: theme.get(theme::Role::Ghost).fg,
+            ..Default::default()
+        },
+    )];
+    if let Some(reach) = ghost_reach(deck) {
+        spans.push(Span::styled(
+            format!("  {reach}"),
+            theme.get(theme::Role::StatusText),
+        ));
+    }
+    Line::from(spans)
 }
 
 /// **A deck's beat, as a line** — #450: the tempo heard, which beat of the bar it is on, the
@@ -810,7 +968,7 @@ fn beat_line(theme: &theme::Theme, deck: &crate::audio::mixing::Deck) -> Line<'s
         };
         return Line::from(Span::styled(said, dim));
     };
-    let (beat, bar) = in_bar(&grid, deck.at.unwrap_or(0.0));
+    let (beat, _) = in_bar(&grid, deck.at.unwrap_or(0.0));
     let mut spans = vec![Span::styled(
         format!("  {:.1} bpm  ", grid.bpm() * deck.rate),
         text,
@@ -822,18 +980,14 @@ fn beat_line(theme: &theme::Theme, deck: &crate::audio::mixing::Deck) -> Line<'s
             Span::styled("○ ", dim)
         });
     }
-    spans.push(Span::styled(format!(" bar {bar}"), dim));
-    // **A phrase not the default's is said** (#518, N-10): `:phrase 16` was heard, and the
-    // braces move by it.
-    if deck.phrase != crate::audio::deck::PHRASE_BARS {
-        spans.push(Span::styled(format!("  phrase {}", deck.phrase), text));
-    }
+    let at = deck.at.unwrap_or(0.0);
+    // **The bar over the last** (#621, `phrasing.md` §3). The phrase is the next line down.
+    spans.push(Span::styled(
+        format!(" bar {}", bar_of_last(&grid, at, deck.length)),
+        dim,
+    ));
     if deck.sync {
         spans.push(Span::styled("  sync", lit));
-    }
-    // **And the bars to the mix out** (#533), the rehearsal kept as hot cue `o`.
-    if let Some(out) = out_in(deck) {
-        spans.push(Span::styled(format!("  {out}"), text));
     }
     Line::from(spans)
 }
@@ -842,12 +996,9 @@ fn beat_line(theme: &theme::Theme, deck: &crate::audio::mixing::Deck) -> Line<'s
 mod tests {
     use super::*;
 
-    /// **The bars to the mix out, counted down** — #533. At 120 with the 1 on 0 s, a beat is half
-    /// a second: from 10.2 s, `o` at 35.5 s is 50.6 beats on — whole beats counted, so twelve bars
-    /// and two beats, `out in 12.2`, not the next; passed, or with no `o`, nothing; with no grid,
-    /// the time.
-    #[test]
-    fn the_bars_to_the_mix_out_are_counted_down() {
+    /// A deck at 120 with its 1 on 0 s — a beat half a second, a bar two, an eight-bar phrase
+    /// sixteen — ten seconds in, five minutes long, no marks.
+    fn at_120() -> crate::audio::mixing::Deck {
         let mut deck = crate::ui::tests::a_mixing().decks[0];
         deck.grid = Some(crate::audio::deck::Grid {
             bpm_milli: 120_000,
@@ -856,15 +1007,97 @@ mod tests {
             analyser: 1,
         });
         deck.at = Some(10.2);
+        deck.length = Some(300.0);
+        deck.phrase = 8;
         deck.marks = Default::default();
-        assert_eq!(out_in(&deck), None, "a countdown with no mix out");
+        deck
+    }
+
+    /// **A distance in the unit the mix is made in** — PH-1: beats only under a bar, phrases and
+    /// bars over one, a phrase the deck's own length.
+    #[test]
+    fn a_distance_is_phrases_and_bars() {
+        assert_eq!(span(3, 8), "3 beats");
+        assert_eq!(span(1, 8), "1 beat");
+        assert_eq!(span(4, 8), "1 bar");
+        assert_eq!(
+            span(30, 8),
+            "7 bars",
+            "beats under a bar are not said past one"
+        );
+        assert_eq!(span(32, 8), "1 ph");
+        assert_eq!(span(40, 8), "1 ph 2 bars");
+        assert_eq!(
+            span(40, 16),
+            "10 bars",
+            "a sixteen-bar phrase is not reached by ten"
+        );
+        assert_eq!(span(-40, 8), "1 ph 2 bars", "the sign is not span's to say");
+    }
+
+    /// **Where a deck is in its phrases** — #621. Ten seconds in at 120 is beat 20, bar 6 of
+    /// phrase 1: six pips of eight lit; at a phrase of 32, `6/32`. Five minutes is bar 151.
+    #[test]
+    fn where_a_deck_is_in_its_phrases() {
+        let deck = at_120();
+        let grid = deck.grid.unwrap();
+        assert_eq!(phrase_at(&grid, 10.2, 8), "1 ▮▮▮▮▮▮▯▯");
+        assert_eq!(phrase_at(&grid, 10.2, 32), "1 6/32");
+        assert_eq!(
+            phrase_at(&grid, 10.2, 16),
+            "1 6/16",
+            "past eight bars, a count"
+        );
+        assert_eq!(
+            phrase_at(&grid, 16.1, 8),
+            "2 ▮▯▯▯▯▯▯▯",
+            "bar 9 is the second phrase's first"
+        );
+        assert_eq!(bar_of_last(&grid, 10.2, Some(300.0)), "6/151");
+        assert_eq!(bar_of_last(&grid, 10.2, None), "6");
+    }
+
+    /// **The distance to the out, or the end** — #621, replacing #533's `out in 12.2`. From
+    /// 10.2 s, `o` at 35.5 s is fifty whole beats, twelve bars and two: one phrase and four bars.
+    /// With no `o`, or one passed, the end; with no grid, the time.
+    #[test]
+    fn the_distance_to_the_out_or_the_end() {
+        let mut deck = at_120();
+        assert_eq!(
+            to_out(&deck).as_deref(),
+            Some("→ end 18 ph"),
+            "no out: the end"
+        );
         deck.marks[usize::from(b'o' - b'a')] = Some(35.5);
-        assert_eq!(out_in(&deck).as_deref(), Some("out in 12.2"));
+        assert_eq!(to_out(&deck).as_deref(), Some("→ out 1 ph 4 bars"));
         deck.at = Some(36.0);
-        assert_eq!(out_in(&deck), None, "a countdown to a mix out passed");
+        assert!(
+            to_out(&deck).is_some_and(|s| s.starts_with("→ end")),
+            "an out passed"
+        );
         deck.at = Some(10.0);
         deck.grid = None;
-        assert_eq!(out_in(&deck).as_deref(), Some("out in 0:25"));
+        assert_eq!(to_out(&deck).as_deref(), Some("→ out 0:25"));
+        deck.at = Some(300.0);
+        assert_eq!(to_out(&deck), None, "at the end, nothing to go");
+    }
+
+    /// **Where the ghost is, and its room** — #621, `phrasing.md` §4. A ghost at 42.2 s is
+    /// sixty-four beats past the playhead at 10.2, two phrases; cue c at 60 s is thirty-five
+    /// beats past it, one phrase. Behind the playhead it says so; with no cue past it, the end.
+    #[test]
+    fn the_ghost_says_how_far_it_is_and_its_room() {
+        let mut deck = at_120();
+        assert_eq!(ghost_reach(&deck), None, "no ghost, nothing to say");
+        deck.ghost = Some(42.2);
+        deck.marks[2] = Some(60.0);
+        assert_eq!(ghost_reach(&deck).as_deref(), Some("+2 ph · → c 1 ph"));
+        deck.ghost = Some(2.2);
+        deck.marks = Default::default();
+        assert_eq!(
+            ghost_reach(&deck).as_deref(),
+            Some("−4 bars · → end 18 ph 4 bars")
+        );
     }
 
     /// **A phrase line at every phrase's 1** — #530. At 120 a phrase of eight bars is 16 s; with
