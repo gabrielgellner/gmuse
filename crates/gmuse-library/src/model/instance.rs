@@ -1505,6 +1505,18 @@ impl Instance {
         self.append(now, Fact::RecordingRated { recording, stars });
     }
 
+    /// **A person says this recording phrases in `bars`** — #538, `:phrase keep`.
+    pub fn keep_phrase(&mut self, now: i64, recording: Id<Recording>, bars: u8) {
+        self.append(
+            now,
+            Fact::RecordingPhraseAsserted {
+                recording,
+                bars,
+                basis: crate::model::reference::Source::Manual,
+            },
+        );
+    }
+
     #[allow(
         dead_code,
         reason = "RecordingAcquired is folded and the migration writes it; no command asserts one yet"
@@ -1902,6 +1914,7 @@ mod tests {
             let crate_id = Id::<crate::model::entity::Collection>::of_name("late night");
             let view = Id::<crate::model::entity::View>::of_name("loud");
             log.rate(1_000, song, Some(4));
+            log.keep_phrase(1_000, song, 16);
             log.play_maybe(1_000, song, None);
             log.name_collection(1_000, crate_id, "late night", true);
             log.add_to_collection(1_000, crate_id, song, OrdKey::first());
@@ -1947,13 +1960,13 @@ mod tests {
         let mut empty = Instance::new(device(1));
         everything(&mut empty);
         let from_nothing = facts(&empty);
-        // **Twelve from eleven calls**, because `assert_concept` emits the term and
+        // **Thirteen from twelve calls**, because `assert_concept` emits the term and
         // the assertion. Counted rather than assumed: it is how `ConceptCatalogued`
         // turned out to be a fact a view emits, which the first cut of
-        // `Fact::is_an_edit` refused.
+        // `Fact::is_an_edit` refused. (#538 added `keep_phrase`.)
         assert_eq!(
             from_nothing.len(),
-            12,
+            13,
             "nothing was conditional even on an empty log"
         );
 

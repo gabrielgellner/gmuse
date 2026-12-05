@@ -1029,6 +1029,10 @@ pub enum Command {
     OtherDeck(DeckVerb),
     /// **`other`** — #523, deck mode's `o`: the next deck verb goes to the other deck.
     OtherOnce,
+    /// **`phrase keep`, `phrase 16 keep`** — #538: the focused deck's phrase kept as its track's,
+    /// so the next load starts there. With a number, set first. The deck's phrase alone is the
+    /// deck's until the next load; this is the one that writes.
+    PhraseKeep(Option<u8>),
     /// **`phrase-pick`** — #538, deck mode's `K`: the focused deck's phrase length, picked from
     /// the common ones.
     PhrasePick,

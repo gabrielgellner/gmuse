@@ -2263,6 +2263,44 @@ fn rate(ui: &mut Ui, ctx: &Context<'_>, spec: crate::cmd::RateSpec, what: crate:
     }
 }
 
+/// **`:phrase keep`** — #538: the focused deck's phrase written as its recording's, at
+/// `Source::Manual`, so a load starts there. With a number, the deck is set to it as well, and
+/// that is what is kept — not what the deck said a moment before the set reached it.
+fn keep_phrase(ui: &mut Ui, ctx: &Context<'_>, bars: Option<u8>) {
+    let Some(mixing) = ctx.player.and_then(|p| p.mixing()) else {
+        ui.notify("no decks here");
+        return;
+    };
+    let deck = mixing.focus.deck();
+    let d = mixing.decks[deck.index()];
+    let Some(recording) = d.recording else {
+        ui.notify(format!(
+            "nothing on deck {} to keep a phrase for",
+            deck.label()
+        ));
+        return;
+    };
+    if let Some(bars) = bars {
+        execute(
+            ui,
+            ctx,
+            Command::FocusedDeck(crate::cmd::DeckVerb::Phrase(bars)),
+        );
+    }
+    let bars = bars.unwrap_or(d.phrase);
+    let now = crate::history::now_ms();
+    let recorded = record(ui, now, move |log| log.keep_phrase(now, recording, bars));
+    if recorded == Recorded::Not {
+        ui.notify("no library to keep it in");
+        return;
+    }
+    let name = ui.deck_names[deck.index()]
+        .as_ref()
+        .map(|(_, name)| name.clone())
+        .unwrap_or_else(|| format!("deck {}'s track", deck.label()));
+    ui.notify(format!("{name}: kept at {bars} bars a phrase"));
+}
+
 /// Write the history if anything changed. Failures are logged, never shown:
 /// the atomic write means the previous file survives, and a full disk should
 /// not interrupt listening.
@@ -4502,6 +4540,9 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         {
             ui.visual = None;
         }
+        // **The focused deck's phrase, kept as its track's** — #538: written to the library at a
+        // person's rank, so the next load of the track starts at it. A number sets it first.
+        Command::PhraseKeep(bars) => keep_phrase(ui, ctx, bars),
         // **The focused deck's phrase, picked** — #538, from the lengths a track phrases in.
         Command::PhrasePick => {
             let Some(deck) = ctx.player.and_then(|p| p.mixing()).map(|m| m.focus.deck()) else {
@@ -19010,6 +19051,7 @@ mod tests {
         /// read of what is already there.
         const PURE: &[&str] = &[
             "rate",
+            "keep_phrase",
             "play_maybe",
             "name_collection",
             "add_to_collection",
@@ -19736,6 +19778,92 @@ mod tests {
             "the affordance named a fact and wrote nothing: {}",
             ui.status
         );
+    }
+
+    /// **`:phrase 16 keep` sets the deck and writes the track's phrase** — #538, at a person's
+    /// rank. `:phrase keep` alone keeps what the deck says, and `:phrase 16` alone writes
+    /// nothing, because a length tried is not a fact about the track. With nothing on the deck
+    /// there is nothing to keep it for, and it says so. Read off the desk's records, the log
+    /// itself — not the notice that says it was kept.
+    #[test]
+    fn phrase_keep_writes_the_tracks_phrase_and_phrase_alone_does_not() {
+        use crate::model::reference::Source;
+        let store = fixture();
+        let mut ui = ui_with_history(&store, "keep-phrase");
+        let noted = Noted::default();
+        let recording: crate::model::id::Id<crate::model::entity::Recording> =
+            crate::model::id::Id::derived(b"phrased");
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        mixing.decks[0].recording = Some(recording);
+        mixing.decks[0].phrase = 32;
+        *noted.3.lock().unwrap() = Some(mixing);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let kept = |ui: &Ui| -> Vec<(u8, Source)> {
+            ui.desk
+                .records()
+                .expect("a live desk answers")
+                .iter()
+                .filter_map(|r| match r.fact {
+                    crate::facts::Fact::RecordingPhraseAsserted {
+                        recording: on,
+                        bars,
+                        basis,
+                    } if on == recording => Some((bars, basis)),
+                    _ => None,
+                })
+                .collect()
+        };
+        execute(
+            &mut ui,
+            &ctx,
+            crate::cmd::parse::command("phrase 16").unwrap(),
+        );
+        ui.desk.settled();
+        assert!(
+            kept(&ui).is_empty(),
+            "a phrase tried was written: {:?}",
+            kept(&ui)
+        );
+
+        execute(
+            &mut ui,
+            &ctx,
+            crate::cmd::parse::command("phrase 16 keep").unwrap(),
+        );
+        ui.desk.settled();
+        assert!(
+            noted.asked().iter().any(|a| a == "deck focused phrase 16"),
+            "the deck was not set: {:?}",
+            noted.asked()
+        );
+        assert_eq!(kept(&ui), [(16, Source::Manual)], "{}", ui.status);
+
+        execute(
+            &mut ui,
+            &ctx,
+            crate::cmd::parse::command("phrase keep").unwrap(),
+        );
+        ui.desk.settled();
+        assert_eq!(
+            kept(&ui),
+            [(16, Source::Manual), (32, Source::Manual)],
+            "the deck's own phrase was not the one kept"
+        );
+
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].recording = None;
+        execute(
+            &mut ui,
+            &ctx,
+            crate::cmd::parse::command("phrase keep").unwrap(),
+        );
+        ui.desk.settled();
+        assert_eq!(kept(&ui).len(), 2, "kept with nothing on the deck");
+        assert!(ui.status.contains("nothing on deck a"), "{}", ui.status);
     }
 
     /// **The way into a view is the register** — `yy` there, `p` here.

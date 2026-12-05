@@ -1304,6 +1304,9 @@ pub struct Cued {
     /// **Where this copy's beats fall** (#442), so the track can be handed to a deck with its
     /// grid (#453) without asking the library again.
     pub grid: Option<gmuse_ids::encoding::Grid>,
+    /// **What it phrases in, in bars**, as the library keeps it (#538), for a handover to a
+    /// deck: a kept phrase comes with the track whichever way it reaches one.
+    pub phrase: Option<u8>,
 }
 
 /// One entry, for a surface that draws the programme rather than plays it.

@@ -7012,6 +7012,16 @@ Read these for the audio plumbing. None of them implement cmus's library model �
   the clock is a real syscall would make it one. The figure travels on the `engine` topic twice a second, and the
   media-keys client, which re-asked what is playing on every event, passes it over.
 
+- **2026-12-04** **A view may write a track's phrase, and only when told to keep it (#538).**
+  `Fact::RecordingPhraseAsserted` is the fourteenth fact `is_an_edit` lets a view send: `:phrase keep` says what a track
+  phrases in at `Source::Manual`, and a load starts the deck there. **Explicit, decided with the author**: a length
+  picked on a deck (`K`, `:phrase 16`) stays the deck's until the next load, because a length set to try something is
+  not a fact about the track, and writing every pick would make an experiment the library's answer. Costed before
+  deciding: a pick is a hundred-byte append, so the cost of writing every one was never the log — it was the answer.
+  - **Folded as the tempo is** (#138): every basis kept, the highest answering, the latest within a basis — so an
+    analyser that proposes a phrase later sits below a person's and is still there to read.
+  - **`PROJECTION_VERSION` 5**, because the catalogue holds the phrases; the first engine after it folds the log once.
+
 - **2026-12-04** **`miniz_oxide`, to compress the pictures sent to the terminal (#554).** The deck editor's playhead is
   a one-cell picture the height of its waveform, re-sent nearly every frame as the line moves (#511's way of moving a
   line without re-sending a page). Measured at a real cell (17×33 px) over 64 s of playback at 30 frames a second, the

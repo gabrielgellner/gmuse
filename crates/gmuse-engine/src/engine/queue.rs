@@ -619,6 +619,7 @@ fn cue_of(cued: Cued) -> Cue {
         album_peak: cued.album_peak,
         tempo: cued.tempo,
         grid: cued.grid,
+        phrase: cued.phrase,
     }
 }
 
@@ -863,6 +864,7 @@ mod tests {
             album_peak: None,
             tempo: None,
             grid: None,
+            phrase: None,
         }
     }
 
@@ -879,6 +881,7 @@ mod tests {
             album_peak: None,
             tempo: None,
             grid: None,
+            phrase: None,
         }
     }
 }

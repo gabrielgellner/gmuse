@@ -120,6 +120,7 @@ pub fn describe(cmd: &Command) -> String {
         Command::OtherOnce => "the next key to the other deck, once".into(),
         Command::Visual(None) => "select from here by motions, or stop".into(),
         Command::PhrasePick => "the deck's phrase, picked: 4, 8, 16 or 32 bars".into(),
+        Command::PhraseKeep(_) => "keep the deck's phrase as its track's, for the next load".into(),
         Command::Visual(Some(true)) => "select from here by motions".into(),
         Command::Visual(Some(false)) => "drop the selection".into(),
         Command::FocusedDeck(verb) => {

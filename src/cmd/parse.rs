@@ -281,7 +281,10 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "zoom" => Command::Zoom(zoom_spec(rest)?),
         "follow" => Command::Follow(follow_spec(rest)?),
         // **The focused deck's phrase** (#518): `:phrase 16`, as heard.
-        "phrase" => Command::FocusedDeck(crate::cmd::DeckVerb::Phrase(phrase_spec(rest)?)),
+        "phrase" => match keep_spec(rest)? {
+            Some(bars) => Command::PhraseKeep(bars),
+            None => Command::FocusedDeck(crate::cmd::DeckVerb::Phrase(phrase_spec(rest)?)),
+        },
         // **The focus** (#516): a target, or the next one.
         "focus" => Command::Focus(match rest.trim() {
             "" | "next" => gmuse_engine::instruction::FocusTo::Next,
@@ -1107,6 +1110,19 @@ fn zoom_spec(rest: &str) -> Result<crate::cmd::ZoomTo, ParseError> {
 
 /// **A phrase length in bars** — #518: a whole number from 1 to 64, or nothing for the
 /// default back.
+/// `phrase keep`, `phrase 16 keep` — #538: `Some` when the line ends in `keep`, with the
+/// number before it if there is one.
+fn keep_spec(rest: &str) -> Result<Option<Option<u8>>, ParseError> {
+    let Some(before) = rest.trim().strip_suffix("keep") else {
+        return Ok(None);
+    };
+    let before = before.trim();
+    if before.is_empty() {
+        return Ok(Some(None));
+    }
+    phrase_spec(before).map(|bars| Some(Some(bars)))
+}
+
 fn phrase_spec(rest: &str) -> Result<u8, ParseError> {
     if rest.trim().is_empty() {
         return Ok(crate::audio::deck::PHRASE_BARS);
@@ -1606,6 +1622,8 @@ pub fn format(cmd: &Command) -> String {
             .replacen("deck a ", "deck other ", 1),
         Command::OtherOnce => "other".into(),
         Command::PhrasePick => "phrase-pick".into(),
+        Command::PhraseKeep(None) => "phrase keep".into(),
+        Command::PhraseKeep(Some(bars)) => format!("phrase {bars} keep"),
         Command::Visual(None) => "visual".into(),
         Command::Visual(Some(true)) => "visual on".into(),
         Command::Visual(Some(false)) => "visual off".into(),
@@ -2274,6 +2292,31 @@ mod tests {
     }
 
     use super::*;
+
+    /// **`phrase keep` writes; `phrase 16` does not** — #538. A trailing `keep` is the one
+    /// that writes, with the number before it set first; without it the line is the deck's
+    /// verb, as it was. A bad number before `keep` is refused as one after `phrase` is.
+    #[test]
+    fn phrase_keep_is_the_one_that_writes() {
+        assert_eq!(command("phrase keep").unwrap(), Command::PhraseKeep(None));
+        assert_eq!(
+            command("phrase 16 keep").unwrap(),
+            Command::PhraseKeep(Some(16))
+        );
+        assert_eq!(
+            command("phrase 16").unwrap(),
+            Command::FocusedDeck(crate::cmd::DeckVerb::Phrase(16))
+        );
+        assert!(
+            command("phrase 0 keep").is_err(),
+            "a phrase of nothing was kept"
+        );
+        assert!(command("phrase lots keep").is_err());
+        for line in ["phrase keep", "phrase 16 keep"] {
+            let parsed = command(line).unwrap();
+            assert_eq!(format(&parsed), line, "{line} does not read back as itself");
+        }
+    }
     use ratatui::crossterm::event::KeyCode;
 
     /// **`dj` and `listen` are the mode, and write themselves back** — #453.

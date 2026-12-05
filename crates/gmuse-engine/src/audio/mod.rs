@@ -1250,6 +1250,7 @@ impl PlayerHandle {
                 trim_db: known.trim_db,
                 handover: false,
                 recording: known.recording,
+                phrase: known.phrase.unwrap_or(0),
             });
         }
         Ok(())
@@ -1848,6 +1849,7 @@ impl PlayerHandle {
                 trim_db: known.trim_db + above,
                 handover: true,
                 recording: known.recording,
+                phrase: known.phrase.unwrap_or(0),
             });
         }
         self.set_mode(Mode::Dj);

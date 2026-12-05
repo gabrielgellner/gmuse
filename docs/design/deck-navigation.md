@@ -145,14 +145,16 @@ Focus
 with the others, choosing from 4, 8, 16 and 32 bars, and `K` in deck mode opens its picker on the focused deck — `K`
 being "choose" on a field. A length the picker does not offer (`:phrase 12`) still reads as the deck's, a number.
 
-**A track's phrase kept in the library** (#538, the second half) — **proposed, not built**. Today `:phrase 16` lasts
-until the next load. The proposal is a fact beside the tempo's:
-`Fact::RecordingPhraseAsserted { recording, bars, basis }`, named as `RecordingTempoAsserted` is (#138) and read the
-same way — the highest source wins, a person over an analyser over a tag. Setting a deck's phrase would assert it for
-the recording at the person's rung, through the librarian like any write (the engine appends nothing of its own); a load
-would carry it in `Known` beside the grid and the trim, so the deck starts at the track's length rather than eight; and
-an analyser that measures structure could propose one later at `inferred`. Open: whether the picker writes the fact
-every time, or only when told to keep it — a length set to try something is not always a fact about the track.
+**A track's phrase kept in the library** (#538, the second half) — **built, kept only when asked**. `:phrase 16` and the
+picker set the deck until the next load, as before; **`:phrase keep` writes the focused deck's phrase as its
+recording's**, and `:phrase 16 keep` sets and keeps in one. The fact is
+`Fact::RecordingPhraseAsserted { recording, bars, basis }`, named and folded as `RecordingTempoAsserted` is (#138):
+every basis kept, the highest answering, the latest within a basis. `:phrase keep` says it at `Source::Manual`, through
+the librarian like any write. A load carries it in `Known` beside the grid and the trim — from the engine's `deck.load`
+and from the player's handover alike — so the deck starts at the track's phrase rather than eight; an analyser that
+measures structure could propose one later at `inferred`. **Decided with the author, 2026-12-04: explicit, not every
+pick**, because a length set to try something is not a fact about the track, and a pick that wrote would turn every
+experiment into one. No key is bound to it; `:bind` gives it one.
 
 **Visual mode** (#537, N-11): `v` anchors a selection at the focused target's place, and the motions — moving the target
 as they always do, so on a playing deck its ghost — extend it; it is shaded behind the editor's waveform, said in its

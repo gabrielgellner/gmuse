@@ -1186,10 +1186,28 @@ pub enum Fact {
     /// Of the recording, not the encoding: two copies of one performance are at one
     /// tempo, where they are not at one cutoff.
     ///
-    /// **Last in the enum, and it must stay there.** Postcard writes a variant by index.
+    /// Postcard writes a variant by index, so a new one goes after this.
     RecordingTempoAsserted {
         recording: Id<Recording>,
         bpm: crate::model::spine::Bpm,
+        basis: Source,
+    },
+
+    /// **Somebody says this recording phrases in so many bars** — #538.
+    ///
+    /// What `{` and `}` move a deck by, and what its editor's page is: four bars, eight,
+    /// sixteen, thirty-two. A sourced number like the tempo, and folded the same way — every
+    /// basis kept, the highest answering, the latest within a basis — so an analyser that
+    /// finds a track's structure can say its own later without overwriting a person's.
+    ///
+    /// **Written only when asked** (`:phrase keep`, decided with the author 2026-12-04): a
+    /// length picked on a deck is the deck's until the next load, because a length set to
+    /// try something is not a fact about the track. Of the recording, as the tempo is.
+    ///
+    /// **Last in the enum, and it must stay there.** Postcard writes a variant by index.
+    RecordingPhraseAsserted {
+        recording: Id<Recording>,
+        bars: u8,
         basis: Source,
     },
 }
@@ -1327,7 +1345,8 @@ impl Fact {
             | Fact::RecordingRated { recording, .. }
             | Fact::RecordingPlayed { recording, .. }
             | Fact::RecordingAcquired { recording, .. }
-            | Fact::RecordingTempoAsserted { recording, .. } => {
+            | Fact::RecordingTempoAsserted { recording, .. }
+            | Fact::RecordingPhraseAsserted { recording, .. } => {
                 vec![Touched::Recording(*recording)]
             }
             Fact::RecordingMerged { loser, winner } => {
@@ -1570,6 +1589,12 @@ impl Fact {
             // then accept from any client. Through `shelf apply` until one does.
             Fact::RecordingTempoAsserted { .. } => false,
 
+            // **A phrase, from a view** — #538: `:phrase keep` is the gesture, a person saying
+            // what a track phrases in, which is `Source::Manual`. A view may send it; whether
+            // the basis it claims is one a view may claim is the same question `:assert`'s
+            // concepts answer, and answered the same way.
+            Fact::RecordingPhraseAsserted { .. } => true,
+
             // **Who keeps a collection** — #349. Adopting a playlist is a named
             // act through `shelf apply`, never a gesture: a view that could send
             // this could take a playlist from the device that keeps it, which is
@@ -1628,6 +1653,7 @@ impl Fact {
             | Fact::RecordingPlayed { .. }
             | Fact::RecordingAcquired { .. }
             | Fact::RecordingTempoAsserted { .. }
+            | Fact::RecordingPhraseAsserted { .. }
             | Fact::EncodingClaimed { .. }
             | Fact::EncodingDescribed { .. }
             | Fact::EncodingProcessed { .. }
@@ -2148,9 +2174,10 @@ mod reachability {
             .collect();
         // 13 — #323 added saving and dropping a rule, the in-player
         // `[playlists]` table, beside saving and dropping a view.
+        // 14 — #538: `:phrase keep`, a person saying what a track phrases in.
         assert_eq!(
             named.len(),
-            13,
+            14,
             "the set a view may propose changed: {named:?}"
         );
     }
