@@ -16465,7 +16465,10 @@ pub(crate) mod tests {
         };
         let (a, b) = (column("deck a"), column("deck b"));
         for (want, under) in [
-            ("130.6 bpm  ○ ○ ● ○  bar 17  sync", a),
+            // Bar 17 of 161 (#621), and under the beat's pips the phrase's: the first bar of
+            // phrase 3, with the distance to the end.
+            ("130.6 bpm  ○ ○ ● ○  bar 17/161  sync", a),
+            ("▮▯▯▯▯▯▯▯  phrase 3  → end 17 ph 7 bars", a + 11),
             ("◌ 0:00 / 3:20  waiting for the beat", b),
             ("no beat grid", b),
         ] {
@@ -18020,18 +18023,19 @@ pub(crate) mod tests {
         press(&mut ui, &ctx, "<leader> 4");
         let out = render(&ui, &ctx, 130, 34);
         assert!(out.contains("bar "), "no beat line to read:\n{out}");
-        // The beat line — the one with the tempo — says nothing of a phrase of eight; the
-        // strip's own `phrase` field (#538) is a different row.
+        // The phrase line, under the beat line, shows the phrase as a pip a bar (#621): eight at
+        // the default length, which is the length it is said in.
         let beat_line = |out: &str| {
             out.lines()
-                .find(|l| l.contains(" bpm "))
+                .find(|l| l.contains("phrase") && !l.contains("phrase   "))
                 .unwrap_or_default()
                 .to_string()
         };
-        assert!(
-            !beat_line(&out).contains("phrase"),
-            "the default phrase is said:\n{out}"
-        );
+        let pips = beat_line(&out)
+            .chars()
+            .filter(|c| *c == '▮' || *c == '▯')
+            .count();
+        assert_eq!(pips, 8, "the default phrase is not eight pips:\n{out}");
         ui.mode = crate::cmd::Mode::Normal;
         execute(
             &mut ui,
@@ -18045,8 +18049,9 @@ pub(crate) mod tests {
         );
         noted.3.lock().unwrap().as_mut().unwrap().decks[0].phrase = 16;
         let out = render(&ui, &ctx, 130, 34);
+        // Past eight bars a phrase is a count (#621): bar 16 is the sixteenth of sixteen.
         assert!(
-            beat_line(&out).contains("phrase 16"),
+            beat_line(&out).contains("16/16  phrase 1"),
             "a phrase of sixteen is not said:\n{out}"
         );
     }

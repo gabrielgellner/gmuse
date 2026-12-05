@@ -49,13 +49,21 @@ and is kept as an analysis fact with its analyser, as a grid is — shown as a s
 
 ## 3. Where a deck is
 
-On the deck strip's beat line and the editor's rows, for each deck and for its ghost:
+On each deck — the beat line saying where it is, the time line beside it saying how far — and in the editor's rows,
+which have the width for both on one line:
 
-    bar 88/96   phrase 11 · ▮▮▮▯▯▯▯▯ 3/8   → out 1 ph 2 bars
+    120.0 bpm  ○ ○ ○ ●  bar 88/96  sync
+               ▮▮▮▯▯▯▯▯  phrase 11  → out 1 ph 2 bars
+    ghost ⏸ 3:12  +2 ph · → end 3 ph
+
+**The phrase under the beat**, its eight pips under the beat's four (the author's, 2026-12-05): one meter at two scales,
+wanted at once. A strip has more height than width, so each says its piece on a row of its own rather than one line cut
+at its end.
 
 - **`bar 88/96`** — the bar the beat line already counts, over the track's last: bars left without subtracting.
 - **The phrase as pips** — its number, and a pip a bar filling as it goes, so _two bars left in this phrase_ is a
-  glance. The length is the deck's (N-10): a sixteen-bar phrase has sixteen pips.
+  glance. The length is the deck's (N-10); past eight bars it is a count, `11/16`, because sixteen pips do not fit a
+  strip's beat line at an ordinary width.
 - **`→ out`** — the distance (PH-1) to the deck's mix-out mark `o` (`gm`, #535), or to the track's end while it has
   none, as `→ end`. It replaces `out in 12.2`, saying the same in the unit the mix is made in.
 
@@ -63,7 +71,7 @@ On the deck strip's beat line and the editor's rows, for each deck and for its g
 
 **While a ghost is moved, it says where it is against the playhead, and how much room it has:**
 
-    ghost +2 ph 0 bars   room 3 ph → end
+    ghost ⏸ +2 ph · → end 3 ph
 
 And on the other deck — the incoming one, being cued against the outgoing — **where its ghost would land** if the deck
 were started now with sync (PH-2):
