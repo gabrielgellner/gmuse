@@ -307,6 +307,8 @@ pub struct Ink {
     pub phrase: [u8; 3],
     /// A bar's line behind the waveform, quieter than its tick.
     pub behind: [u8; 3],
+    /// **A loop's band** (#576), along the tick row.
+    pub looping: [u8; 3],
 }
 
 /// **One deck's tile**: three rows — the waveform two, the ticks one — `tile` columns across.
@@ -319,6 +321,8 @@ pub struct Tile {
     /// Deck a's waveform stands on its ticks, deck b's hangs from them, so the two tick rows
     /// meet in the middle as the text's do.
     pub upward: bool,
+    /// **The deck's loop while it is on** (#576), from and to in seconds of the track.
+    pub looped: Option<(f64, f64)>,
     pub columns: usize,
     pub cell: Cell,
     pub ink: Ink,
@@ -334,6 +338,9 @@ impl Tile {
         peaks.hash(&mut hasher);
         (self.from.to_bits(), self.to.to_bits()).hash(&mut hasher);
         (self.grid, self.phrase, self.upward).hash(&mut hasher);
+        self.looped
+            .map(|(a, b)| (a.to_bits(), b.to_bits()))
+            .hash(&mut hasher);
         (self.columns, self.cell, self.ink).hash(&mut hasher);
         hasher.finish()
     }
@@ -412,6 +419,21 @@ impl Tile {
             };
             paint(x, self.ink.wave, ys);
         }
+        // **A loop going round** (#576): a band along the tick row's meeting edge across its
+        // stretch, under the ticks, so a looping deck reads as one at a glance.
+        if let Some((from, to)) = self.looped {
+            let band = (down / 6).max(2).min(down);
+            let rows = if self.upward {
+                ticks.end - band..ticks.end
+            } else {
+                ticks.start..ticks.start + band
+            };
+            let start = ((from - self.from) / seconds * width as f64).clamp(0.0, width as f64);
+            let end = ((to - self.from) / seconds * width as f64).clamp(0.0, width as f64);
+            for x in start as usize..end.ceil() as usize {
+                paint(x, self.ink.looping, rows.clone());
+            }
+        }
         // The ticks, in their row, from the edge that meets the other deck's.
         for &(x, tick, phrase) in &lines {
             let (long, ink) = match (tick, phrase) {
@@ -481,6 +503,7 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
         bar: rgb(theme::Role::StatusText),
         phrase: rgb(theme::Role::StatusPlaying),
         behind: quiet(theme::Role::StatusDim, 0.6),
+        looping: rgb(theme::Role::Loop),
     };
     let head = super::waveform::Line {
         pixel: 0,
@@ -560,6 +583,7 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
                 grid: d.grid,
                 phrase: d.phrase,
                 upward: i == 0,
+                looped: d.looped.filter(|l| l.on).map(|l| (l.from, l.to)),
                 columns: tile_columns,
                 cell: ui.cell,
                 ink,
@@ -872,6 +896,7 @@ mod tests {
             bar: [3, 3, 3],
             phrase: [4, 4, 4],
             behind: [5, 5, 5],
+            looping: [6, 6, 6],
         };
         let grid = Grid {
             bpm_milli: 120_000,
@@ -886,6 +911,7 @@ mod tests {
                 grid: Some(grid),
                 phrase: 8,
                 upward,
+                looped: None,
                 columns: 8,
                 cell,
                 ink,
@@ -932,6 +958,24 @@ mod tests {
                 at(5, away),
                 [0, 0, 0],
                 "the waveform is not against its ticks"
+            );
+            // **A loop on is a band along the meeting edge** (#576): 3.0 s to 4.0 s is pixels
+            // 40 to 60; between its beats the band, past its out nothing.
+            let looping = Tile {
+                looped: Some((3.0, 4.0)),
+                ..tile
+            };
+            let p = looping.picture(&peaks);
+            let at = |x: usize, y: usize| {
+                let i = (y * p.width + x) * 4;
+                [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2]]
+            };
+            assert_eq!(at(45, ticks_y), [6, 6, 6], "no band across the loop");
+            assert_eq!(at(65, ticks_y), [0, 0, 0], "the band ran past the out");
+            assert_ne!(
+                looping.key(&peaks),
+                tile.key(&peaks),
+                "a loop is a new tile"
             );
         }
     }

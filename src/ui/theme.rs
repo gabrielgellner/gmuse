@@ -78,6 +78,9 @@ pub enum Role {
     /// **A deck's ghost across its waveform** — #514: the place the headphones hear, as the
     /// playhead is the place the room does. Foreground the line, background its edge.
     Ghost,
+    /// **A deck's loop** — #576, `loops.md` §6: its stretch's ground and its in and out, apart
+    /// from the waveform's blue, the ghost's pink and visual mode's selection.
+    Loop,
     /// **A channel's fader beside its meter** — #465: the filled part, and the track it
     /// runs in, whose background is what is read.
     Fader,
@@ -129,6 +132,7 @@ impl Role {
             Role::Waveform => "waveform",
             Role::Playhead => "playhead",
             Role::Ghost => "ghost",
+            Role::Loop => "loop",
             Role::Fader => "fader",
             Role::FaderTrack => "fader_track",
         }
@@ -175,6 +179,7 @@ impl Role {
         Role::Waveform,
         Role::Playhead,
         Role::Ghost,
+        Role::Loop,
         Role::Fader,
         Role::FaderTrack,
     ];
@@ -388,6 +393,8 @@ impl Default for Theme {
                 Role::Playhead => Style::default().fg(Color::White).bg(Color::Black),
                 // Frappé's pink: the headphones' line, set apart from the room's.
                 Role::Ghost => Style::default().fg(Color::Magenta).bg(Color::Black),
+                // Frappé's teal: a stretch going round, apart from every other line.
+                Role::Loop => Style::default().fg(Color::Cyan),
                 Role::Fader => Style::default().fg(Color::Gray),
                 Role::FaderTrack => Style::default().bg(Color::Black),
             };

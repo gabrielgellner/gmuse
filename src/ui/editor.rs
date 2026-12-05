@@ -164,6 +164,10 @@ pub struct Ink {
     pub mark: [u8; 3],
     /// **A selection's ground** (#537), behind everything.
     pub select: [u8; 3],
+    /// **A loop's ground while it is on, and its in and out** (#576): bright on, dim off.
+    pub loop_ground: [u8; 3],
+    pub loop_on: [u8; 3],
+    pub loop_off: [u8; 3],
 }
 
 /// What a page is drawn from, apart from the detail: enough to say when it must be drawn again.
@@ -176,6 +180,8 @@ pub struct Page {
     pub marks: crate::audio::Marks,
     /// **Visual mode's selection** (#537), from and to in seconds, or `None`.
     pub selection: Option<(f64, f64)>,
+    /// **The deck's loop** (#576): from and to in seconds, and whether it is on.
+    pub looped: Option<(f64, f64, bool)>,
     pub columns: usize,
     pub rows: usize,
     pub cell: Cell,
@@ -194,6 +200,9 @@ impl Page {
         self.cue.to_bits().hash(&mut hasher);
         self.selection
             .map(|(a, b)| (a.to_bits(), b.to_bits()))
+            .hash(&mut hasher);
+        self.looped
+            .map(|(a, b, on)| (a.to_bits(), b.to_bits(), on))
             .hash(&mut hasher);
         for at in self.marks.iter() {
             at.map(f32::to_bits).hash(&mut hasher);
@@ -218,6 +227,21 @@ impl Page {
             }
         };
         let tick = (height / 6).max(1);
+        let span = |from: f64, to: f64| {
+            let start = ((from - self.window.start) / self.window.length * width as f64)
+                .clamp(0.0, width as f64) as usize;
+            let end = ((to - self.window.start) / self.window.length * width as f64)
+                .clamp(0.0, width as f64)
+                .ceil() as usize;
+            start..end.max(start)
+        };
+        // **A loop that is on, behind everything** (#576): its stretch's ground, so the music
+        // that goes round reads as one block. Off, it has only its lines.
+        if let Some((from, to, true)) = self.looped {
+            for x in span(from, to) {
+                column(x, self.ink.loop_ground, &mut (0..height));
+            }
+        }
         // **The selection, behind everything** (#537): its stretch's whole height, so the
         // waveform and the grid read over it.
         if let Some((from, to)) = self.selection {
@@ -279,6 +303,20 @@ impl Page {
         }
         if let Some(x) = self.window.pixel(self.cue, width) {
             column(x, self.ink.cue, &mut (0..height));
+        }
+        // **The loop's in and out** (#576), over the waveform: bright on, dim kept for a reloop.
+        if let Some((from, to, on)) = self.looped {
+            let ink = if on {
+                self.ink.loop_on
+            } else {
+                self.ink.loop_off
+            };
+            for at in [from, to] {
+                if let Some(x) = self.window.pixel(at, width) {
+                    let x = if at == to { x.saturating_sub(1) } else { x };
+                    column(x, ink, &mut (0..height));
+                }
+            }
         }
         for at in self.marks.iter().flatten() {
             if let Some(x) = self.window.pixel(f64::from(*at), width) {
@@ -417,6 +455,17 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
             .get(theme::Role::SelectionFocused)
             .bg
             .map_or(super::theme::BASE, |bg| super::theme::rgb_of(Some(bg))),
+        loop_ground: super::theme::rgb_of(Some(super::theme::mix(
+            super::theme::BASE,
+            rgb(theme::Role::Loop),
+            0.22,
+        ))),
+        loop_on: rgb(theme::Role::Loop),
+        loop_off: super::theme::rgb_of(Some(super::theme::mix(
+            super::theme::BASE,
+            rgb(theme::Role::Loop),
+            0.5,
+        ))),
     };
     // **Visual mode's stretch**, on the target it was begun on (#537): from where `v` was
     // pressed to where the target is now, whichever way round.
@@ -431,6 +480,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         cue: d.cue,
         marks: d.marks,
         selection,
+        looped: d.looped.map(|l| (l.from, l.to, l.on)),
         columns,
         rows,
         cell: ui.cell,
@@ -634,6 +684,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
                 0.35,
             ))),
             lit: rgb(theme::Role::Waveform),
+            looped: d
+                .looped
+                .filter(|l| l.on)
+                .map(|l| (l.from / length, l.to / length)),
+            loop_ink: rgb(theme::Role::Loop),
         };
         let head = (at / length).clamp(0.0, 1.0);
         frame.render_widget(
@@ -674,6 +729,9 @@ pub struct Map {
     pub cell: Cell,
     pub dim: [u8; 3],
     pub lit: [u8; 3],
+    /// **The loop's stretch, as fractions of the track, while it is on** (#576), and its colour.
+    pub looped: Option<(f64, f64)>,
+    pub loop_ink: [u8; 3],
 }
 
 impl Map {
@@ -681,6 +739,11 @@ impl Map {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (overview, self.from.to_bits(), self.to.to_bits()).hash(&mut hasher);
         (self.columns, self.cell, self.dim, self.lit).hash(&mut hasher);
+        (
+            self.looped.map(|(a, b)| (a.to_bits(), b.to_bits())),
+            self.loop_ink,
+        )
+            .hash(&mut hasher);
         hasher.finish()
     }
 
@@ -696,6 +759,22 @@ impl Map {
                 let at = (y * width + x) * 4;
                 if picture.rgba[at + 3] > 0 {
                     picture.rgba[at..at + 3].copy_from_slice(&self.lit);
+                }
+            }
+        }
+        // **The loop in its own colour** (#576), over the lit page: where in the track it goes
+        // round, at a glance — at least a pixel, so a short loop on a long track still shows.
+        if let Some((from, to)) = self.looped {
+            let start = (from * width as f64).floor().max(0.0) as usize;
+            let end = ((to * width as f64).ceil() as usize)
+                .max(start + 1)
+                .min(width);
+            for y in 0..picture.height {
+                for x in start..end {
+                    let at = (y * width + x) * 4;
+                    if picture.rgba[at + 3] > 0 {
+                        picture.rgba[at..at + 3].copy_from_slice(&self.loop_ink);
+                    }
                 }
             }
         }
@@ -933,13 +1012,32 @@ fn readouts(
             .map(|grid| format!(", {:.2} bars", (to - from) / (4.0 * grid.period())))
             .unwrap_or_default();
         format!(
-            "  visual {} – {}{bars} — loops come later   ",
+            "  visual {} – {}{bars} — L loops it   ",
             clock(from),
             clock(to)
         )
     });
+    // **And the loop** (#576): its stretch and its length in bars, or that it is kept, off.
+    let looped = d.looped.filter(|_| selection.is_none()).map(|l| {
+        let bars = d
+            .grid
+            .map(|grid| format!(" · {:.2} bars", (l.to - l.from) / (4.0 * grid.period())))
+            .unwrap_or_default();
+        format!(
+            "  loop{} {} – {}{bars}   ",
+            if l.on { "" } else { " off" },
+            clock(l.from),
+            clock(l.to)
+        )
+    });
+    let loop_style = if d.looped.is_some_and(|l| l.on) {
+        theme.get(theme::Role::Loop)
+    } else {
+        dim
+    };
     let second = Line::from(vec![
         Span::styled(selected.unwrap_or_default(), text),
+        Span::styled(looped.unwrap_or_default(), loop_style),
         Span::styled(ghost, text),
         Span::styled(format!("   cue {}", clock(d.cue)), dim),
         Span::styled(
@@ -1039,6 +1137,9 @@ mod tests {
             cue: [5, 5, 5],
             mark: [6, 6, 6],
             select: [8, 8, 8],
+            loop_ground: [10, 10, 10],
+            loop_on: [11, 11, 11],
+            loop_off: [12, 12, 12],
         };
         let mut marks = crate::audio::Marks::default();
         marks[0] = Some(5.0);
@@ -1049,6 +1150,7 @@ mod tests {
             cue: 3.0,
             marks,
             selection: None,
+            looped: None,
             columns: 16,
             rows: 2,
             cell: Cell::default(),
@@ -1099,6 +1201,35 @@ mod tests {
             selected.key(&silent),
             page.key(&silent),
             "a selection is a new page"
+        );
+        // **A loop on is the ground behind its stretch, its in and out over the waveform**
+        // (#576): 4.5 s to 6.5 s, columns 32 to 47 — the ground inside, the in at 32 and the out
+        // at 47 bright, nothing past it. Off, only the lines, dim.
+        let looping = Page {
+            looped: Some((4.5, 6.5, true)),
+            ..page
+        };
+        let p = looping.picture(&silent);
+        assert_eq!(at(&p, 40, 10), [10, 10, 10], "inside the loop");
+        assert_eq!(at(&p, 50, 10), [0, 0, 0], "after it");
+        let p = looping.picture(&loud);
+        assert_eq!(at(&p, 32, 16), [11, 11, 11], "the in, over the waveform");
+        assert_eq!(at(&p, 47, 16), [11, 11, 11], "the out, over the waveform");
+        let kept = Page {
+            looped: Some((4.5, 6.5, false)),
+            ..page
+        };
+        let p = kept.picture(&silent);
+        assert_eq!(
+            at(&p, 32, 10),
+            [12, 12, 12],
+            "a loop kept off has its lines, dim"
+        );
+        assert_eq!(at(&p, 40, 10), [0, 0, 0], "and no ground");
+        assert_ne!(
+            looping.key(&silent),
+            kept.key(&silent),
+            "on and off are two pages"
         );
         // **A cell is the page's own pixels with the line through it.**
         let p = page.picture(&loud);
@@ -1187,6 +1318,8 @@ mod tests {
             cell: Cell::default(),
             dim: [1, 1, 1],
             lit: [9, 9, 9],
+            looped: None,
+            loop_ink: [3, 3, 3],
         };
         let p = map.picture(&[255; 512]);
         let at = |x: usize| p.rgba[(8 * p.width + x) * 4..][..3].to_vec();
@@ -1200,6 +1333,25 @@ mod tests {
         assert_eq!(at(16), [1, 1, 1], "after the page, dim");
         let p = map.picture(&[0; 512]);
         assert!(p.rgba.chunks(4).all(|px| px[3] == 0), "silence lit");
+        // **A loop on is marked in its colour** (#576), over the page's lit: 0.375 to 0.5 of
+        // the track is pixels 12 to 15, and the lit page before it stays lit.
+        let looping = Map {
+            looped: Some((0.375, 0.5)),
+            ..map
+        };
+        let p = looping.picture(&[255; 512]);
+        let at = |x: usize| p.rgba[(8 * p.width + x) * 4..][..3].to_vec();
+        assert_eq!(
+            (at(12), at(15)),
+            (vec![3, 3, 3], vec![3, 3, 3]),
+            "the loop, marked"
+        );
+        assert_eq!(at(11), [9, 9, 9], "the page before it, lit");
+        assert_ne!(
+            looping.key(&[255; 512]),
+            map.key(&[255; 512]),
+            "a loop is a new map"
+        );
     }
 
     /// **Where a time falls across a page**, and nothing off it.
