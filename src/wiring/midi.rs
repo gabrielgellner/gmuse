@@ -9,17 +9,18 @@
 //! and colour, and writes every ring. A device whose firmware predates native mode is told
 //! about and left alone, because without it the knobs cannot be read as steps.
 //!
-//! Tempo and position are on the layout but do not move yet (#606): turned, their ring is
-//! put back where the engine is, so a knob that is not bound says so by not moving.
+//! **Held is fine** (#606, M-3): a tempo or position knob turned while pushed moves in small
+//! steps. A position knob on a playing deck moves its ghost, as a motion does (E-1).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gmuse_engine::audio::Band;
+use gmuse_engine::audio::SeekTo;
 use gmuse_engine::audio::deck::DeckId;
 use gmuse_engine::audio::mixing::Mixing;
 use gmuse_engine::engine::control::{Ask, Control};
-use gmuse_engine::instruction::{DeckOp, Fader, Instruction, Switch};
+use gmuse_engine::instruction::{DeckOp, Fader, Ghost, Instruction, Switch, Unit};
 use gmuse_midi::twister::{self, Input, Ring};
 
 /// What a knob is for.
@@ -29,9 +30,8 @@ pub enum Does {
     Trim,
     Band(Band),
     Filter,
-    /// #606.
     Tempo,
-    /// #606.
+    /// Read apart from the others: a playing deck's ghost, or a paused deck itself (#606).
     Position,
 }
 
@@ -116,7 +116,7 @@ impl Does {
         })
     }
 
-    /// The verb that sets this to `value`, or `None` for what a turn does not move yet.
+    /// The verb that sets this to `value`, or `None` for a position, which is not a value set.
     fn set(self, value: f64) -> Option<DeckOp> {
         let v = value as f32;
         match self {
@@ -124,7 +124,21 @@ impl Does {
             Does::Trim => Some(DeckOp::Trim(v)),
             Does::Band(band) => Some(DeckOp::Eq(Some(band), v)),
             Does::Filter => Some(DeckOp::Filter(v)),
-            Does::Tempo | Does::Position => None,
+            Does::Tempo => Some(DeckOp::Speed(value)),
+            Does::Position => None,
+        }
+    }
+
+    /// **What one click is worth** — the ring's 1/127 of the range, except a tempo's: 0.5% a
+    /// click, and held, 0.02% (M-3; first guesses, `midi.md` §3, to tune by hand).
+    fn click(self, held: bool) -> f64 {
+        match self {
+            Does::Tempo if held => TEMPO_FINE,
+            Does::Tempo => TEMPO_COARSE,
+            _ => {
+                let (lo, hi) = self.range();
+                (hi - lo) / f64::from(twister::TOP)
+            }
         }
     }
 }
@@ -170,6 +184,14 @@ fn brighter([r, g, b]: [u8; 3], share: f32) -> [u8; 3] {
 /// may have moved it, and the ring follows.
 const REST: Duration = Duration::from_millis(300);
 
+/// A tempo knob's click, and held (`midi.md` §3): half a percent, and two hundredths of one.
+const TEMPO_COARSE: f64 = 0.005;
+const TEMPO_FINE: f64 = 0.0002;
+
+/// A position knob's click held, in seconds (§3): ten milliseconds, far finer than the ring
+/// could show; turned, a click is a beat — a second on a deck with no grid.
+const POSITION_FINE: f64 = 0.010;
+
 #[derive(Debug, Default, Clone, Copy)]
 struct State {
     /// What was last written to the ring.
@@ -181,6 +203,8 @@ struct State {
     turned: Option<Instant>,
     /// A band's level before a push killed it, to bring back.
     killed_from: Option<f64>,
+    /// Whether the knob is pushed in now: turned so, a tempo or a position is fine (M-3).
+    held: bool,
 }
 
 /// What an input asks of the engine and of the device.
@@ -307,12 +331,19 @@ impl Twister {
                 ..Out::default()
             },
             _ if !self.native => Out::default(),
+            Input::Turn { knob: k, by } if LAYOUT[usize::from(k)].does == Does::Position => {
+                self.position(k, by, mixing, now)
+            }
             Input::Turn { knob: k, by } => self.turn(k, by, mixing, now),
-            Input::Push {
-                knob: k,
-                down: true,
-            } => self.push(k, mixing),
-            Input::Push { down: false, .. } | Input::Side { .. } => Out::default(),
+            Input::Push { knob: k, down } => {
+                self.knobs[usize::from(k)].held = down;
+                if down {
+                    self.push(k, mixing)
+                } else {
+                    Out::default()
+                }
+            }
+            Input::Side { .. } => Out::default(),
         }
     }
 
@@ -337,8 +368,7 @@ impl Twister {
             (true, Some(engine)) => engine,
             _ => state.value,
         };
-        let unit = (hi - lo) / f64::from(twister::TOP);
-        let next = (from + f64::from(by) * unit).clamp(lo, hi);
+        let next = (from + f64::from(by) * knob.does.click(state.held)).clamp(lo, hi);
 
         let at = Self::ring_at(k, Some(next));
         let slot = &mut self.knobs[usize::from(k)];
@@ -354,6 +384,56 @@ impl Twister {
                 .collect(),
             send: vec![twister::ring(k, at).to_vec()],
             note: None,
+        }
+    }
+
+    /// **A position knob** (#606): on a playing deck it moves the ghost, as a motion does (E-1),
+    /// so the room hears nothing move; on a paused deck it moves the deck. A click is a beat —
+    /// on a paused deck landing on the grid, as `l` does — and held, ten milliseconds.
+    ///
+    /// The fine steps are set outright from the knob's own running place while it turns, as a
+    /// level is (M-2), since a fast turn outruns what the engine has published.
+    fn position(&mut self, k: u8, by: i8, mixing: Option<&Mixing>, now: Instant) -> Out {
+        let knob = LAYOUT[usize::from(k)];
+        let Some(d) = mixing.map(|m| &m.decks[deck_index(knob.deck)]) else {
+            return Out::default();
+        };
+        if d.length.is_none() {
+            // Nothing loaded, nothing to move.
+            return Out::default();
+        }
+        let state = self.knobs[usize::from(k)];
+        let clicks = f64::from(by);
+        let op = if state.held {
+            let resting = state.turned.is_none_or(|t| now.duration_since(t) >= REST);
+            let here = if d.playing { d.ghost.or(d.at) } else { d.at };
+            let from = if resting {
+                here.unwrap_or_default()
+            } else {
+                state.value
+            };
+            let to = (from + clicks * POSITION_FINE).max(0.0);
+            let slot = &mut self.knobs[usize::from(k)];
+            slot.value = to;
+            slot.turned = Some(now);
+            if d.playing {
+                DeckOp::Ghost(Ghost::At(to))
+            } else {
+                DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(to)))
+            }
+        } else {
+            // Relative, so nothing of the knob's own to keep: the next fine turn starts from
+            // wherever the engine says this one landed.
+            self.knobs[usize::from(k)].turned = None;
+            if d.playing {
+                DeckOp::Ghost(Ghost::By(clicks))
+            } else {
+                DeckOp::Move(Unit::Beat, clicks)
+            }
+        };
+        Out {
+            ops: vec![(knob.deck, op)],
+            ..Out::default()
         }
     }
 
@@ -739,25 +819,166 @@ mod tests {
         assert_eq!(released, Out::default(), "a release does nothing");
     }
 
-    /// A knob not bound yet (#606) moves nothing, and its ring goes back to the engine's value.
+    const B_POSITION: u8 = 15;
+
+    fn only(out: &Out) -> &DeckOp {
+        assert_eq!(out.ops.len(), 1, "{out:?}");
+        &out.ops[0].1
+    }
+
+    fn push(t: &mut Twister, k: u8, down: bool, m: &Mixing) {
+        t.input(Input::Push { knob: k, down }, Some(m), Instant::now());
+    }
+
+    /// **A tempo knob: half a percent a click, and held, two hundredths** — #606, M-3.
+    ///
+    /// The instrument is the held release: let go, the same click is coarse again, so "fine"
+    /// is the holding and not something that stayed switched on.
     #[test]
-    fn an_unbound_knob_moves_nothing_and_springs_back() {
+    fn a_tempo_knob_is_coarse_and_held_is_fine() {
         let m = mixing(1.0, 1.0);
         let (mut t, _) = native(&m);
-        let out = t.input(
+        let coarse = t.input(
             Input::Turn {
                 knob: A_TEMPO,
-                by: 5,
+                by: 2,
             },
             Some(&m),
             Instant::now(),
         );
-        assert!(out.ops.is_empty(), "{out:?}");
-        let (lo, hi) = Does::Tempo.range();
-        assert_eq!(
-            out.send,
-            vec![twister::ring(A_TEMPO, twister::ring_of(m.decks[0].rate, lo, hi)).to_vec()]
+        assert_eq!(only(&coarse), &DeckOp::Speed(1.0 + 2.0 * TEMPO_COARSE));
+
+        let (mut t, _) = native(&m);
+        push(&mut t, A_TEMPO, true, &m);
+        let fine = t.input(
+            Input::Turn {
+                knob: A_TEMPO,
+                by: 2,
+            },
+            Some(&m),
+            Instant::now(),
         );
+        assert_eq!(only(&fine), &DeckOp::Speed(1.0 + 2.0 * TEMPO_FINE));
+
+        push(&mut t, A_TEMPO, false, &m);
+        let later = Instant::now() + Duration::from_secs(1);
+        let again = t.input(
+            Input::Turn {
+                knob: A_TEMPO,
+                by: 2,
+            },
+            Some(&m),
+            later,
+        );
+        assert_eq!(
+            only(&again),
+            &DeckOp::Speed(1.0 + 2.0 * TEMPO_COARSE),
+            "let go, still fine"
+        );
+    }
+
+    /// **A position knob moves a playing deck's ghost, and a paused deck itself** — #606, E-1.
+    ///
+    /// Deck a in the fixture is playing thirty seconds into five minutes; paused, the same
+    /// clicks move the deck. Deck b has nothing loaded, and moves nothing.
+    #[test]
+    fn a_position_knob_moves_the_ghost_of_a_playing_deck_and_a_paused_deck_itself() {
+        let playing = mixing(1.0, 1.0);
+        assert!(
+            playing.decks[0].playing && playing.decks[0].at == Some(30.0),
+            "the fixture moved"
+        );
+        let (mut t, _) = native(&playing);
+        let now = Instant::now();
+        let coarse = t.input(
+            Input::Turn {
+                knob: A_POSITION,
+                by: 3,
+            },
+            Some(&playing),
+            now,
+        );
+        assert_eq!(only(&coarse), &DeckOp::Ghost(Ghost::By(3.0)));
+
+        push(&mut t, A_POSITION, true, &playing);
+        let fine = t.input(
+            Input::Turn {
+                knob: A_POSITION,
+                by: 3,
+            },
+            Some(&playing),
+            now,
+        );
+        match only(&fine) {
+            DeckOp::Ghost(Ghost::At(to)) => assert!((to - 30.03).abs() < 1e-9, "{to}"),
+            other => panic!("held on a playing deck moved {other:?}"),
+        }
+
+        let mut paused = playing.clone();
+        paused.decks[0].playing = false;
+        let (mut t, _) = native(&paused);
+        let coarse = t.input(
+            Input::Turn {
+                knob: A_POSITION,
+                by: -2,
+            },
+            Some(&paused),
+            now,
+        );
+        assert_eq!(only(&coarse), &DeckOp::Move(Unit::Beat, -2.0));
+        push(&mut t, A_POSITION, true, &paused);
+        let fine = t.input(
+            Input::Turn {
+                knob: A_POSITION,
+                by: 2,
+            },
+            Some(&paused),
+            now,
+        );
+        assert_eq!(
+            only(&fine),
+            &DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(30.02)))
+        );
+
+        let empty = t.input(
+            Input::Turn {
+                knob: B_POSITION,
+                by: 4,
+            },
+            Some(&paused),
+            now,
+        );
+        assert!(empty.ops.is_empty(), "an empty deck moved: {empty:?}");
+    }
+
+    /// **Fine clicks build on each other while the knob turns** — not each on the stale place
+    /// the engine last published (M-2).
+    #[test]
+    fn fine_position_clicks_build_on_each_other_while_turning() {
+        let m = mixing(1.0, 1.0);
+        let (mut t, _) = native(&m);
+        push(&mut t, A_POSITION, true, &m);
+        let now = Instant::now();
+        t.input(
+            Input::Turn {
+                knob: A_POSITION,
+                by: 1,
+            },
+            Some(&m),
+            now,
+        );
+        let second = t.input(
+            Input::Turn {
+                knob: A_POSITION,
+                by: 1,
+            },
+            Some(&m),
+            now + Duration::from_millis(10),
+        );
+        match only(&second) {
+            DeckOp::Ghost(Ghost::At(to)) => assert!((to - 30.02).abs() < 1e-9, "{to}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// The layout is the design's: deck a on the left half, b on the right, mirrored.
