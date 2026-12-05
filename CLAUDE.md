@@ -75,6 +75,11 @@ before touching a deck's playhead in the render step — the rule it turns on is
 never moves the playhead**: `4L` is four bars from the bar it is in, so the music goes on to the out and comes round. A
 loop belongs to a target, so a ghost loops on its own.
 
+[`docs/design/performance-log.md`](docs/design/performance-log.md) is a **proposal, not built**: a mix as data — every
+move, replayable to the same audio. Read it before logging or replaying anything — the rule it turns on is that **a log
+is the moves as the engine made them, not as they were asked**: concrete decks, absolute values, toggles as what they
+did, so a log replays the mix and not the keys.
+
 [`docs/design/info-panel.md`](docs/design/info-panel.md) is a **proposal**, not built: the surface that shows what the
 library says about one thing and who said it. Read it before adding anything that displays metadata — the rule it turns
 on is that a claim is never a value.
