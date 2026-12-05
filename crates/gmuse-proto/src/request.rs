@@ -426,6 +426,11 @@ pub enum Request {
     /// puts the **title last**, so a bar that truncated a pre-rendered line would
     /// throw away the field it was looking at (§13, 2026-09-01).
     PlaybackGet { format: Option<String> },
+    /// **What MIDI controller is connected, and what each of its knobs does** — #607.
+    ///
+    /// Asked by a view's `:midi` and by `gmuse ctl midi.get`: the device, its firmware, whether
+    /// it is in native mode, the mode its knobs are in, and every knob of both modes by name.
+    MidiGet,
     /// Start receiving events on these topics (§7.8).
     Subscribe { topics: Vec<crate::Topic> },
     /// Stop receiving them.
@@ -617,6 +622,7 @@ pub mod method {
     pub const PLAYER_TRANSPORT: &str = "player.transport";
     pub const PLAYER_SEEK: &str = "player.seek";
     pub const PLAYBACK_GET: &str = "playback.get";
+    pub const MIDI_GET: &str = "midi.get";
     pub const QUERY_PARSE: &str = "query.parse";
     pub const QUERY_RUN: &str = "query.run";
     pub const QUERY_TREE: &str = "query.tree";
@@ -667,6 +673,7 @@ pub mod method {
         DECK_LOAD,
         DECK_OVERVIEW,
         PLAYBACK_GET,
+        MIDI_GET,
         QUERY_PARSE,
         QUERY_RUN,
         QUERY_TREE,
@@ -747,6 +754,7 @@ impl Request {
             method::ENGINE_STATUS => Ok(Self::EngineStatus),
             method::ENGINE_SHUTDOWN => Ok(Self::EngineShutdown),
             method::TIME_NOW => Ok(Self::TimeNow),
+            method::MIDI_GET => Ok(Self::MidiGet),
             other if LibraryOp::of_method(other).is_some() => Ok(Self::Library {
                 operation: LibraryOp::of_method(other).expect("just matched"),
                 params: params.unwrap_or(serde_json::Value::Null),
@@ -1206,6 +1214,7 @@ impl Request {
             Self::EngineStatus => method::ENGINE_STATUS,
             Self::EngineShutdown => method::ENGINE_SHUTDOWN,
             Self::TimeNow => method::TIME_NOW,
+            Self::MidiGet => method::MIDI_GET,
             Self::PlayerLoad { .. } => method::PLAYER_LOAD,
             Self::DeckLoad { .. } => method::DECK_LOAD,
             Self::DeckOverview { .. } => method::DECK_OVERVIEW,
@@ -1278,7 +1287,7 @@ mod tests {
                 "{name} is advertised but not handled"
             );
         }
-        assert_eq!(method::ALL.len(), 42, "a new method needs adding to ALL");
+        assert_eq!(method::ALL.len(), 43, "a new method needs adding to ALL");
     }
 
     /// Asking for nothing asks for everything, so a client does not have to

@@ -72,6 +72,9 @@ pub struct Config {
     /// `[format] now_playing = "{artist} — {title}"`.
     #[serde(default)]
     pub format: FormatTable,
+    /// `[midi.mixer] 1 = "a fader"` — a MIDI controller's knobs rebound (#607).
+    #[serde(default)]
+    pub midi: MidiTable,
     /// Commands run once at startup, after everything else is applied.
     #[serde(default)]
     pub startup_commands: Vec<String>,
@@ -141,6 +144,18 @@ pub struct PlaylistTable {
     pub sort: Option<String>,
 }
 
+/// **A controller's knobs, rebound by a line each** (#607, `midi.md` M-5): `[midi.mixer]` and
+/// `[midi.deck]`, each knob 1–16 left to right and top to bottom as the Twister's manual
+/// numbers them, to its deck and job — `13 = "a position"`. A knob not named keeps its job.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MidiTable {
+    #[serde(default)]
+    pub mixer: HashMap<String, String>,
+    #[serde(default)]
+    pub deck: HashMap<String, String>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FormatTable {
@@ -196,6 +211,8 @@ pub struct Loaded {
     /// `Option` only so `Loaded` can derive `Default`; `parse_text` and `load`
     /// both fill it in, so nothing downstream sees `None`.
     pub leader: Option<crate::cmd::keys::Key>,
+    /// The MIDI controller's knobs: the design's, with `[midi.*]`'s rebindings over them.
+    pub midi: crate::wiring::midi::Layouts,
     // **`active_specified` lived here and is gone** (#119). It existed
     // because `["all"]` was an explicit choice indistinguishable from the
     // default once folded into an `Active`. A source line has no such
@@ -224,6 +241,33 @@ pub fn parse_text(text: &str) -> Loaded {
             return out;
         }
     };
+
+    // **Knobs rebound, parsed here and nowhere else** (§12): a knob that does not parse is
+    // a config error, said at startup, and keeps the job it had.
+    for (mode, table) in [
+        (crate::wiring::midi::Mode::Mixer, &config.midi.mixer),
+        (crate::wiring::midi::Mode::Deck, &config.midi.deck),
+    ] {
+        let name = match mode {
+            crate::wiring::midi::Mode::Mixer => "mixer",
+            crate::wiring::midi::Mode::Deck => "deck",
+        };
+        for (key, spec) in table {
+            let at = key.parse::<usize>().ok().filter(|n| (1..=16).contains(n));
+            let knob = crate::wiring::midi::Knob::parse(spec);
+            match (at, knob) {
+                (Some(n), Ok(knob)) => out.midi.of_mut(mode)[n - 1] = knob,
+                (None, _) => out.errors.push(ConfigError {
+                    where_: format!("midi.{name}.{key}"),
+                    message: "a knob is numbered 1 to 16".into(),
+                }),
+                (_, Err(message)) => out.errors.push(ConfigError {
+                    where_: format!("midi.{name}.{key}"),
+                    message,
+                }),
+            }
+        }
+    }
 
     // Settings become `set` commands, so they go through exactly the same
     // typed parsing and the same execute() a `:set` does.
@@ -520,6 +564,39 @@ pub fn load(path: &Path) -> Loaded {
 
 #[cfg(test)]
 mod tests {
+
+    /// **A knob rebound by a line of config** (#607): the named knob takes its job and the
+    /// rest keep theirs; a knob numbered past 16, or a job that is not one, is an error that
+    /// says where. The instrument is the empty config: nothing named is the design's layout.
+    #[test]
+    fn a_knob_is_rebound_by_a_line_and_a_bad_one_says_where() {
+        use crate::wiring::midi::{Knob, Layouts};
+        assert_eq!(parse_text("").midi, Layouts::default());
+
+        let loaded = parse_text("[midi.mixer]\n1 = \"b trim\"\n[midi.deck]\n16 = \"a ghost\"\n");
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert_eq!(loaded.midi.mixer[0], Knob::parse("b trim").unwrap());
+        assert_eq!(loaded.midi.deck[15], Knob::parse("a ghost").unwrap());
+        assert_eq!(
+            loaded.midi.mixer[1],
+            Layouts::default().mixer[1],
+            "an unnamed knob moved"
+        );
+
+        let bad = parse_text("[midi.mixer]\n17 = \"a fader\"\n2 = \"a volume\"\n");
+        let said: Vec<String> = bad.errors.iter().map(|e| e.to_string()).collect();
+        assert!(
+            said.iter().any(|e| e.starts_with("midi.mixer.17")),
+            "{said:?}"
+        );
+        assert!(
+            said.iter()
+                .any(|e| e.starts_with("midi.mixer.2") && e.contains("fader")),
+            "{said:?}"
+        );
+        assert_eq!(bad.midi, Layouts::default(), "a bad line changed a knob");
+    }
+
     use super::*;
     use crate::cmd::{SeekSpec, SettingKey, SettingValue};
     use ratatui::style::Color;

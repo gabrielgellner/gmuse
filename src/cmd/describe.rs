@@ -325,6 +325,7 @@ pub fn describe(cmd: &Command) -> String {
         Command::Choose => "pick a value".into(),
         Command::TypeValue => "type a value".into(),
         Command::Quit => "quit".into(),
+        Command::Midi => "the MIDI controller, and what each knob does".into(),
         Command::QuitAll { force: false } => "quit and stop the engine".into(),
         Command::QuitAll { force: true } => "quit and stop the engine, now".into(),
     }
