@@ -175,6 +175,10 @@ pub fn describe(cmd: &Command) -> String {
                 }
                 DeckVerb::Back => format!("deck {d} back to before its last jump"),
                 DeckVerb::Older => format!("deck {d} to an older jump"),
+                DeckVerb::Loop(gmuse_engine::instruction::LoopOp::Range(..)) => {
+                    format!("deck {d} round a stretch of the track")
+                }
+                DeckVerb::Loop(_) => format!("deck {d}'s loop off, or on again"),
                 DeckVerb::Go(gmuse_engine::instruction::Address::BarStart) => {
                     format!("deck {d} to its bar's downbeat")
                 }

@@ -230,6 +230,9 @@ pub enum DeckVerb {
     Back,
     /// **`older`**: an older jump — #520, vim's `C-o`.
     Older,
+    /// **The deck's loop** — #574: `loop from 1:04 to 1:12`, snapped to the grid in the engine;
+    /// `loop on`, `loop off`, `loop toggle`.
+    Loop(gmuse_engine::instruction::LoopOp),
     /// **The ghost** — #514: `ghost` on or off, `ghost on`, `ghost off`, `ghost 5:20` there,
     /// `ghost +8` moved as a jog moves; and its own transport, `ghost play`, `pause`,
     /// `toggle` and `cue`.

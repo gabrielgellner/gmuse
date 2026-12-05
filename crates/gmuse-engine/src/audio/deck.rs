@@ -231,6 +231,13 @@ pub struct DeckShared {
     /// **The last of `ghost_seq` the render step has done** (#517), so the handle can tell a
     /// move still on its way from one that has landed, and move on from where it is going.
     pub ghost_done: AtomicU64,
+    /// **Its loop** (#574, `loops.md` L-1): in and out in source frames, and whether it is on.
+    /// A seqlock with the handle its one writer — `loop_seq` odd while it writes — so the
+    /// render step never reads one loop's in with another's out.
+    pub loop_seq: AtomicU64,
+    pub loop_from: AtomicU64,
+    pub loop_to: AtomicU64,
+    pub loop_on: AtomicBool,
 }
 
 impl DeckShared {
@@ -266,6 +273,10 @@ impl DeckShared {
             ghost_to: AtomicU64::new(0.0f64.to_bits()),
             ghost_at: AtomicU64::new(0.0f64.to_bits()),
             ghost_done: AtomicU64::new(0),
+            loop_seq: AtomicU64::new(0),
+            loop_from: AtomicU64::new(0.0f64.to_bits()),
+            loop_to: AtomicU64::new(0.0f64.to_bits()),
+            loop_on: AtomicBool::new(false),
             seek_done: AtomicU64::new(0),
             jump_seq: AtomicU64::new(0),
             jump_by: AtomicU64::new(0.0f64.to_bits()),
@@ -349,6 +360,29 @@ impl DeckShared {
             0 => PHRASE_BARS,
             bars => bars,
         }
+    }
+
+    /// **Set the loop** (#574): `from` to `to` in source frames, on or off. The handle's alone —
+    /// the seqlock has one writer — and an empty stretch (`to <= from`) is no loop.
+    pub fn post_loop(&self, from: f64, to: f64, on: bool) {
+        self.loop_seq.fetch_add(1, Ordering::AcqRel);
+        self.loop_from.store(from.to_bits(), Ordering::Relaxed);
+        self.loop_to.store(to.to_bits(), Ordering::Relaxed);
+        self.loop_on.store(on && to > from, Ordering::Relaxed);
+        self.loop_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// **The loop as last set** (#574): from, to and on, or `None` with none set — or, from the
+    /// render step, while the handle is part way through setting one; it reads again next time.
+    pub fn looped(&self) -> Option<(f64, f64, bool)> {
+        let seq = self.loop_seq.load(Ordering::Acquire);
+        if !seq.is_multiple_of(2) {
+            return None;
+        }
+        let from = f64::from_bits(self.loop_from.load(Ordering::Relaxed));
+        let to = f64::from_bits(self.loop_to.load(Ordering::Relaxed));
+        let on = self.loop_on.load(Ordering::Relaxed);
+        (self.loop_seq.load(Ordering::Acquire) == seq && to > from).then_some((from, to, on))
     }
 
     /// **Ask the render step to put the ghost here** (#514), in source frames — as far back as
@@ -705,6 +739,13 @@ struct Deck {
     lock: Option<KeyLock>,
     /// **Its ghost** (#514): the second playhead, heard only on the cue.
     ghost: Ghost,
+    /// **The loop it plays**, in source frames, while it is on (#574) — read from the shared
+    /// seqlock when `loop_seq` moves past `loop_seen`.
+    looping: Option<(f64, f64)>,
+    loop_seen: u64,
+    /// **A seam being crossfaded** (#574): where the playhead would have been had it not come
+    /// round, and the device frames of crossfade left.
+    seam: Option<(f64, u32)>,
 }
 
 /// **A ghost's render-side state** (#514): its own playhead, declick and seeks on the deck's
@@ -729,6 +770,9 @@ impl Deck {
             was_playing: false,
             lock: None,
             ghost: Ghost::default(),
+            looping: None,
+            loop_seen: 0,
+            seam: None,
         }
     }
 
@@ -876,6 +920,11 @@ impl Decks {
             // **And no jump waiting for a beat** (#522): it was the last track's.
             to.jump_done
                 .store(to.jump_seq.load(Ordering::Acquire), Ordering::Release);
+            // **The loop read again, from what the handle has said since** (#574): it clears
+            // the loop as it posts a load, and may have set one for this track already.
+            slot.loop_seen = u64::MAX;
+            slot.looping = None;
+            slot.seam = None;
             // **This track's phrase** (#538), as the library keeps it — or the default again
             // (#518): the last track's was a fact about it.
             to.phrase_bars.store(buffer.phrase, Ordering::Relaxed);
@@ -1371,6 +1420,19 @@ fn render(
         fade.cut();
         restart = true;
     }
+    // **The loop, read when the handle has moved it** (#574): a seqlock caught part way through
+    // a write is read again next stretch.
+    let seq = shared.loop_seq.load(Ordering::Acquire);
+    if seq != deck.loop_seen && seq.is_multiple_of(2) {
+        if let Some((from, to, on)) = shared.looped() {
+            deck.looping = on.then_some((from, to.min(frames)));
+            deck.loop_seen = seq;
+        } else if shared.loop_seq.load(Ordering::Acquire) == seq {
+            deck.looping = None;
+            deck.loop_seen = seq;
+        }
+    }
+    let looping = deck.looping.filter(|(from, to)| to > from);
     // **Key lock on or off** (#482): the stretcher's sound and the plain one are a delay
     // apart, so a change is a cut, and on is a start from the playhead.
     let locked = shared.keylock.load(Ordering::Relaxed) && deck.lock.is_some();
@@ -1405,17 +1467,56 @@ fn render(
     let step = plan.rate.max(0.0) * f64::from(buffer.rate) / f64::from(device_rate.max(1));
     let mut at = deck.playhead;
     let stretched = match deck.lock.as_mut() {
-        Some(lock) if locked => stretch(lock, buffer, device_rate, plan.rate, at, out),
+        Some(lock) if locked => stretch(lock, buffer, device_rate, plan.rate, at, looping, out),
         _ => false,
     };
     if stretched {
+        // **Round the loop under key lock** (#574): the stretcher was fed through the loop
+        // already, so the playhead comes round with its feed, whole laps at once.
         let n = out.len() / BUS;
-        at = (at + step * n as f64).min(frames);
+        let next = (at + step * n as f64).min(frames);
+        at = match looping {
+            Some((from, to)) if at < to && next >= to => {
+                let laps = ((next - to) / (to - from)).floor() + 1.0;
+                if let Some(lock) = deck.lock.as_mut() {
+                    lock.feed -= laps * (to - from);
+                }
+                next - laps * (to - from)
+            }
+            _ => next,
+        };
     } else {
+        // **Round the loop, crossfaded** (#574, `loops.md` L-9): where the playhead reaches the
+        // out it goes on from the in, sample-accurate, while what would have followed the out
+        // fades under it for [`SEAM_SECONDS`] — a cut every lap would soften the downbeat the
+        // in is usually on. A loop shorter than a stretch comes round as often as it must.
+        let seam_frames = (SEAM_SECONDS * f64::from(device_rate)).max(1.0) as u32;
+        let mut seam = deck.seam;
         for frame in out.as_chunks_mut::<BUS>().0 {
-            *frame = hermite(&buffer.samples, at);
-            at = (at + step).min(frames);
+            let mut sound = hermite(&buffer.samples, at);
+            if let Some((past, left)) = seam.as_mut() {
+                let gone = hermite(&buffer.samples, *past);
+                let fading = super::device::raised_cosine(*left as f32 / seam_frames as f32);
+                for (s, g) in sound.iter_mut().zip(gone) {
+                    *s = *s * (1.0 - fading) + g * fading;
+                }
+                *past += step;
+                *left -= 1;
+                if *left == 0 {
+                    seam = None;
+                }
+            }
+            *frame = sound;
+            let next = (at + step).min(frames);
+            at = match looping {
+                Some((from, to)) if at < to && next >= to => {
+                    seam = Some((next, seam_frames));
+                    from + (next - to) % (to - from)
+                }
+                _ => next,
+            };
         }
+        deck.seam = seam;
     }
     if at >= frames {
         // The end: stop where it is, and let the fade take the last of it out.
@@ -1503,6 +1604,7 @@ fn stretch(
     device_rate: u32,
     rate: f64,
     playhead: f64,
+    looping: Option<(f64, f64)>,
     out: &mut [f32],
 ) -> bool {
     let rate = rate.clamp(1.0 / LOCK_MOST, LOCK_MOST);
@@ -1520,7 +1622,7 @@ fn stretch(
     } = lock;
     let fill = |left: &mut [f32], right: &mut [f32], from: f64, frames: usize| {
         for k in 0..frames {
-            let [l, r] = hermite(&buffer.samples, from + k as f64 * own);
+            let [l, r] = hermite(&buffer.samples, through(from + k as f64 * own, looping));
             left[k] = l;
             right[k] = r;
         }
@@ -1563,9 +1665,24 @@ fn stretch(
     _device_rate: u32,
     _rate: f64,
     _playhead: f64,
+    _looping: Option<(f64, f64)>,
     _out: &mut [f32],
 ) -> bool {
     false
+}
+
+/// **How long a loop's seam is crossfaded**, in seconds (#574): long enough that the two
+/// sides of the join do not click, short enough that the out's tail is not heard as an echo.
+pub const SEAM_SECONDS: f64 = 0.003;
+
+/// **Where source position `p` is heard, through a loop** (#574): itself before the out, and
+/// from the in onward past it — so a reader running ahead of the playhead, as key lock's
+/// stretcher does, reads round the loop before the playhead gets there.
+fn through(p: f64, looping: Option<(f64, f64)>) -> f64 {
+    match looping {
+        Some((from, to)) if p >= to && to > from => from + (p - to) % (to - from),
+        _ => p,
+    }
 }
 
 /// **A stereo frame between samples**: four-point cubic Hermite (Catmull–Rom) at a
@@ -2896,6 +3013,156 @@ mod tests {
             .windows(2)
             .filter(|p| p[0][0] <= 0.0 && p[1][0] > 0.0)
             .count()
+    }
+
+    /// **A loop comes round on its frame, lap after lap** — #574, `loops.md` L-9. A track at the
+    /// device's own rate plays at a frame a frame, so after `n` frames from the top a playhead
+    /// looping 1,000 to 1,700 is at `n` until 1,700 and `1,000 + (n − 1,700) mod 700` after —
+    /// exactly, each period, with the wraps falling anywhere in a period since 700 is not a
+    /// multiple of 512. The laps are counted off the playhead going back, not off the formula,
+    /// and a loop set before the track lands is read as it lands.
+    #[test]
+    fn a_loop_comes_round_on_its_frame_lap_after_lap() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        let a = &shared.decks[0];
+        a.post_loop(1_000.0, 1_700.0, true);
+        put(&mut handoff, DeckId::A, tone(441.0, DEVICE, 48_000, 1));
+        run(&mut rt, 2, 1);
+        a.playing.store(true, Ordering::Relaxed);
+        let (mut laps, mut was) = (0, 0.0);
+        for period in 1..=40 {
+            run(&mut rt, 2, 1);
+            let n = (period * PERIOD) as f64;
+            let want = if n < 1_700.0 {
+                n
+            } else {
+                1_000.0 + (n - 1_700.0) % 700.0
+            };
+            let at = a.playhead();
+            assert_eq!(
+                at, want,
+                "period {period}: the playhead is at {at}, not {want}"
+            );
+            if at < was {
+                laps += 1;
+            }
+            was = at;
+        }
+        assert!(laps >= 25, "only {laps} laps were seen");
+        a.post_loop(1_000.0, 1_700.0, false);
+        let before = a.playhead();
+        run(&mut rt, 2, 4);
+        assert_eq!(
+            a.playhead(),
+            before + (4 * PERIOD) as f64,
+            "a loop turned off still came round"
+        );
+    }
+
+    /// **A loop's seam does not click** — #574. A 441 Hz sine looped 1,000 to 1,733 joins two
+    /// places a third of a cycle out of phase, a step of most of its swing if spliced. With the
+    /// seam crossfaded, no frame moves further from the last than the sine itself does at its
+    /// steepest — twice that, for the crossfade's own curve. The wraps are counted off the
+    /// playhead, so the seam was there to hear.
+    #[test]
+    fn a_loops_seam_does_not_click() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, tone(441.0, DEVICE, 48_000, 1));
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        a.post_loop(1_000.0, 1_733.0, true);
+        a.playing.store(true, Ordering::Relaxed);
+        let (mut out, mut laps, mut was) = (Vec::new(), 0, 0.0);
+        for _ in 0..30 {
+            out.extend(run(&mut rt, 2, 1));
+            if a.playhead() < was {
+                laps += 1;
+            }
+            was = a.playhead();
+        }
+        assert!(laps >= 15, "only {laps} laps");
+        let left: Vec<f32> = out.as_chunks::<2>().0[FADED_IN..]
+            .iter()
+            .map(|[l, _]| *l)
+            .collect();
+        let steepest = 0.5 * std::f32::consts::TAU * 441.0 / DEVICE as f32;
+        let worst = left
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(
+            worst < 2.0 * steepest,
+            "a step of {worst} at the seam, where the sine's steepest is {steepest}"
+        );
+    }
+
+    /// **Under key lock a loop comes round too** — #574: the stretcher reads ahead of the
+    /// playhead, so it must read round the loop before the playhead gets there. Clicks every
+    /// half second; a loop of three quarters of a second around one, from 1.25 s: the click at
+    /// 1.5 s must be heard once a lap, the lap's length apart — four laps of 36,000 frames,
+    /// within three milliseconds. Counted first that the clicks were found at all.
+    #[test]
+    #[cfg(feature = "keylock")]
+    fn under_key_lock_a_loop_comes_round_too() {
+        let rate = DEVICE as usize;
+        let half = rate / 2;
+        let samples: Vec<f32> = (0..rate * 4)
+            .flat_map(|n| {
+                let s = if n % half < 40 { 0.9 } else { 0.0 };
+                [s, s]
+            })
+            .collect();
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(
+            &mut handoff,
+            DeckId::A,
+            Box::new(Buffer {
+                samples,
+                rate: DEVICE,
+                id: 1,
+                grid: None,
+                trim_db: 0.0,
+                phrase: 0,
+                handover: false,
+            }),
+        );
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        a.keylock.store(true, Ordering::Relaxed);
+        a.seek(1.25 * f64::from(DEVICE));
+        a.post_loop(1.25 * f64::from(DEVICE), 2.0 * f64::from(DEVICE), true);
+        a.playing.store(true, Ordering::Relaxed);
+        let out = run(&mut rt, 2, 4 * DEVICE as usize / PERIOD);
+        let frames = out.as_chunks::<2>().0;
+        let peak = frames.iter().fold(0.0f32, |m, [l, _]| m.max(l.abs()));
+        let mut found: Vec<usize> = Vec::new();
+        let mut last: Option<usize> = None;
+        for (k, [l, _]) in frames.iter().enumerate() {
+            if l.abs() > peak * 0.5 {
+                if last.is_none_or(|was| k - was > DEVICE as usize / 10) {
+                    found.push(k);
+                }
+                last = Some(k);
+            }
+        }
+        assert!(
+            found.len() >= 4,
+            "only {} clicks heard: {found:?}",
+            found.len()
+        );
+        let lap = 0.75 * f64::from(DEVICE);
+        for pair in found.windows(2) {
+            let apart_ms = ((pair[1] - pair[0]) as f64 - lap) / f64::from(DEVICE) * 1000.0;
+            assert!(
+                apart_ms.abs() < 3.0,
+                "clicks {apart_ms:.1} ms off a lap apart: {found:?}"
+            );
+        }
+        let at = a.playhead() / f64::from(DEVICE);
+        assert!(
+            (1.25..2.0).contains(&at),
+            "the playhead left the loop: {at} s"
+        );
     }
 
     /// **Key lock keeps the pitch and takes the speed** — #482. A 1 kHz tone recorded at
