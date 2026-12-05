@@ -954,6 +954,9 @@ pub struct Ui {
     /// found it: the loop wakes for that moment rather than its fixed tick, so a frame that
     /// moves moves one column, when it is due. Cleared before each draw.
     pub next_step: std::cell::Cell<Option<Instant>>,
+    /// **Each deck strip's whole-track picture, as last drawn** (#530), for its line cells to be
+    /// cut from.
+    pub strip_pictures: std::cell::RefCell<[Option<(u64, graphics::Picture)>; 2]>,
     /// **The in-time panel's anchors, tiles and peaks** (#525): kept between frames so a tile
     /// is painted once and the centre cell cut from it as it moves.
     pub in_time: std::cell::RefCell<align::Held>,
@@ -1096,6 +1099,7 @@ impl Ui {
             pictures: std::cell::RefCell::default(),
             editor_page: std::cell::RefCell::default(),
             in_time: std::cell::RefCell::default(),
+            strip_pictures: std::cell::RefCell::default(),
             next_step: std::cell::Cell::new(None),
             editor_zoom: std::cell::Cell::default(),
             editor_map: std::cell::RefCell::default(),
