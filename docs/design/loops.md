@@ -103,6 +103,19 @@ crosses into the callback** — two more frame positions to read, and one more p
 - On a playing deck `v` and the motions are the ghost's (E-1), and the ghost's loop is #578, so until then a loop on a
   playing deck is made from where it is — `L`, `4L` — or with the deck focused (`tab`).
 
+### What step 3 built (#576)
+
+- **A theme role, `loop`** — teal in the shipped Frappé theme, apart from every other line on a waveform (the waveform's
+  blue, the ghost's pink, the cue's mauve, the hot cues' green).
+- **The editor**: a loop that is on has its stretch's ground behind everything, at a quarter of the loop's colour, and
+  its in and out as lines over the waveform; a loop kept off has only its lines, dim. The rows say
+  `loop 0:40 – 0:48 · 4.00 bars`, or `loop off 0:40 – 0:48`, in the loop's colour while it is on.
+- **The whole-track map** marks the loop's stretch in its colour over the lit page — at least a pixel, so a short loop
+  on a long track still shows.
+- **The in-time panel** draws a band along a looping deck's tick row, under its ticks, across the loop's stretch.
+- **The badge** says `DJ a ⟳` while the focused deck's loop is on.
+- **Not the text panels**: the in-time panel and the map in text draw no loop, and the mixer's strips do not.
+
 ## 5. On the wire
 
 `deck.loop` was sketched as `DeckLoop { deck, start: When, beats: u16 }`. Resolved against what has been built since:

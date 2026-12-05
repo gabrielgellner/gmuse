@@ -17304,6 +17304,67 @@ mod tests {
         );
     }
 
+    /// **A loop is said in the editor's rows and on the badge** — #576. Deck a looping 0:40 to
+    /// 0:48 at 120 (two-second bars) says `loop 0:40 – 0:48 · 4.00 bars`, and the badge `DJ a ⟳`;
+    /// kept off it says `loop off` and the badge drops the `⟳`. Read off the screen, with the
+    /// instrument that deck mode's editor is what is drawn.
+    #[test]
+    fn a_loop_is_said_in_the_rows_and_on_the_badge() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        mixing.decks[0].grid = Some(crate::audio::deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        mixing.decks[0].looped = Some(crate::audio::mixing::Loop {
+            from: 40.0,
+            to: 48.0,
+            on: true,
+        });
+        *noted.3.lock().unwrap() = Some(mixing);
+        noted.5.lock().unwrap()[0] = Some((0..512).map(|i| (i % 255) as u8).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        follow_the_meters(&mut ui, &ctx);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains("deck a ◆"),
+            "deck mode's editor is not drawn:\n{out}"
+        );
+        assert!(
+            out.contains("loop 0:40 – 0:48 · 4.00 bars"),
+            "the loop is not said:\n{out}"
+        );
+        assert!(
+            out.contains("DJ a ⟳"),
+            "the badge does not say it loops:\n{out}"
+        );
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].looped =
+            Some(crate::audio::mixing::Loop {
+                from: 40.0,
+                to: 48.0,
+                on: false,
+            });
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains("loop off 0:40 – 0:48"),
+            "a loop kept off is not said:\n{out}"
+        );
+        assert!(
+            !out.contains("⟳"),
+            "the badge says a loop that is off:\n{out}"
+        );
+    }
+
     /// **`L` loops, `4L` four bars, and in visual mode the selection** — #575. The keys send
     /// the deck verb, as the line does: `L` is `loop toggle` (off and on, or a bar from here,
     /// the engine's to say), a count is bars, and with a selection up it is the selection's
