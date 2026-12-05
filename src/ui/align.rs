@@ -370,7 +370,9 @@ pub fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing: &
     if ui.graphics {
         draw_pixels(frame, area, ui, ctx, mixing);
     } else {
-        draw_text(frame, area, &ui.theme, ctx, mixing);
+        if let Some(after) = draw_text(frame, area, &ui.theme, ctx, mixing) {
+            ui.step_in(after);
+        }
     }
 }
 
@@ -433,6 +435,10 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
         held.anchors[i] = Some(anchor);
         let here = anchor.column(at);
         let here_column = here.floor() as i64;
+        // **When it next steps** (#569): its column moves on a column of the room's time.
+        if d.playing {
+            ui.step_in((here_column as f64 + 1.0 - here) * per_column);
+        }
         let first = here_column - centre as i64;
         let tile_of = |k: i64| k.div_euclid(tile_columns as i64);
         // Each tile shown, drawn once and kept.
@@ -538,20 +544,21 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// **Draw the view in text** over `area`, from what the engine said and each deck's detail.
+/// **Draw the view in text** over `area`, from what the engine said and each deck's detail —
+/// and say how long until its waveform next steps a column, while a deck plays (#569).
 pub fn draw_text(
     frame: &mut Frame,
     area: Rect,
     theme: &theme::Theme,
     ctx: &Context<'_>,
     mixing: &Mixing,
-) {
+) -> Option<f64> {
     let block = pane_block(theme, "in time", false);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let columns = usize::from(inner.width);
     if columns < 8 || inner.height < 6 {
-        return;
+        return None;
     }
     let per_column = 2.0 * SPAN_SECONDS / columns as f64;
     let wave = theme.get(theme::Role::Waveform);
@@ -575,6 +582,7 @@ pub fn draw_text(
                 .collect::<Vec<_>>(),
         )
     };
+    let mut next: Option<f64> = None;
     let mut lines: Vec<Line> = Vec::new();
     for (i, deck) in DeckId::ALL.into_iter().enumerate() {
         let d = &mixing.decks[i];
@@ -591,6 +599,12 @@ pub fn draw_text(
             continue;
         };
         let rate = d.rate.max(0.01);
+        // Its columns are fixed in the track (#475), a column of the room's time each.
+        if d.playing {
+            let column = at / (per_column * rate);
+            let after = (column.floor() + 1.0 - column) * per_column;
+            next = Some(next.map_or(after, |n: f64| n.min(after)));
+        }
         let [top, bottom] = wave_rows(&detail, at, rate, columns, per_column);
         let row = tick_row(d.grid.as_ref(), at, rate, columns, per_column, '╋');
         // **Deck a above its ticks, deck b below its own**, so the two tick rows meet in the
@@ -606,6 +620,7 @@ pub fn draw_text(
         }
     }
     frame.render_widget(Paragraph::new(lines).style(Style::new()), inner);
+    next
 }
 
 #[cfg(test)]

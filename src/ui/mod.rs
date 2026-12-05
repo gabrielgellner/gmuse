@@ -950,6 +950,10 @@ pub struct Ui {
     /// page is the same frame after frame, and asking every frame would walk the whole track's
     /// fine overview thirty times a second at the widest zoom.
     pub editor_peaks: std::cell::RefCell<Vec<(editor::Asked, crate::audio::deck::Overview)>>,
+    /// **When the next scrolling picture steps a column** (#569), as the frame being drawn
+    /// found it: the loop wakes for that moment rather than its fixed tick, so a frame that
+    /// moves moves one column, when it is due. Cleared before each draw.
+    pub next_step: std::cell::Cell<Option<Instant>>,
     /// **The in-time panel's anchors, tiles and peaks** (#525): kept between frames so a tile
     /// is painted once and the centre cell cut from it as it moves.
     pub in_time: std::cell::RefCell<align::Held>,
@@ -1092,6 +1096,7 @@ impl Ui {
             pictures: std::cell::RefCell::default(),
             editor_page: std::cell::RefCell::default(),
             in_time: std::cell::RefCell::default(),
+            next_step: std::cell::Cell::new(None),
             editor_zoom: std::cell::Cell::default(),
             editor_map: std::cell::RefCell::default(),
             editor_peaks: std::cell::RefCell::default(),
@@ -1352,6 +1357,23 @@ impl Ui {
         } else {
             Duration::from_millis(200)
         };
+        // **Or just after the next column step, when one is near** (#569). On the fixed tick a
+        // frame showed whichever column the playhead was in when it happened to draw: most
+        // moved one, some none, some two, and a picture stepping 27 times a second on frames
+        // every 35 ms juddered. Woken for the step, every frame that moves moves one column.
+        // A step further off than half a tick again leaves the tick alone, and the step is
+        // caught on a later turn when it is near.
+        let tick = match self.next_step.get() {
+            Some(due) => {
+                let until = due.saturating_duration_since(now) + STEP_MARGIN;
+                if until <= tick + tick / 2 {
+                    until
+                } else {
+                    tick
+                }
+            }
+            None => tick,
+        };
         if self.pending.is_empty() {
             return tick;
         }
@@ -1368,6 +1390,17 @@ impl Ui {
             Some(left) if !left.is_zero() => left.min(tick),
             _ => tick,
         }
+    }
+
+    /// **A scrolling picture steps a column `after` seconds from now** — #569: the soonest of
+    /// these this frame is when the loop wakes.
+    pub fn step_in(&self, after: f64) {
+        if !(after.is_finite() && after >= 0.0) {
+            return;
+        }
+        let due = Instant::now() + Duration::from_secs_f64(after);
+        let soonest = self.next_step.get().map_or(due, |held| held.min(due));
+        self.next_step.set(Some(soonest));
     }
 
     /// The keymap a key is looked up in: the mode's when there is one,
@@ -1528,6 +1561,10 @@ pub enum Stop {
     Edit,
 }
 
+/// **How long after a column step is due the frame is drawn** — #569: a wait that ends a
+/// hair early would draw the column before, and then two at once on the next frame.
+const STEP_MARGIN: Duration = Duration::from_millis(2);
+
 /// A frame slower than this earns a line in the log — #291.
 ///
 /// The tick is 200 ms, so 8 ms is where a frame stops being free at that rate.
@@ -1631,6 +1668,7 @@ where
         {
             ui.cell = waveform::Cell::of_window(size.columns, size.rows, size.width, size.height);
         }
+        ui.next_step.set(None);
         terminal.draw(|frame| draw(frame, ui, ctx))?;
         // **The images the frame placed, sent if the terminal has not got them** — #426. The
         // placeholders are already on screen; the terminal fills them in when the image lands.
@@ -16843,6 +16881,127 @@ mod tests {
     /// 30 frames a second, **the bytes sent scrolling are within a page or two of paging's** —
     /// the same pages, sent once each, one ahead. The instrument is paging's own count, which
     /// must be more than nothing for the comparison to say anything.
+    /// **The loop wakes for the next column step** (#569): a step 37 ms off is the wait, plus
+    /// the margin that keeps the frame from landing a hair before it; one 80 ms off leaves the
+    /// thirtieth-of-a-second tick alone, to be caught on a later turn. With no step it is the
+    /// tick. Read with one `now`, so the waits are exact.
+    #[test]
+    fn the_loop_wakes_for_the_next_column_step() {
+        let store = fixture();
+        let mut ui = ui_of(&store, false);
+        ui.metering = true;
+        let now = Instant::now();
+        assert_eq!(ui.tick(now), Duration::from_millis(33), "the tick moved");
+        ui.next_step.set(Some(now + Duration::from_millis(37)));
+        assert_eq!(ui.tick(now), Duration::from_millis(37) + STEP_MARGIN);
+        ui.next_step.set(Some(now + Duration::from_millis(80)));
+        assert_eq!(
+            ui.tick(now),
+            Duration::from_millis(33),
+            "a far step took the tick"
+        );
+    }
+
+    /// **The in-time panel names the moment its waveform steps** (#569), in text where the
+    /// columns are fixed in the track: moved on by just short of what it named, deck a's rows
+    /// are the same; just past it, they have stepped. Paused, it names nothing. The instrument
+    /// is the rows themselves, read off the screen, not the arithmetic that named the moment.
+    #[test]
+    fn the_in_time_panel_names_when_it_steps() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        mixing.decks[0].at = Some(12.0);
+        mixing.decks[0].playing = true;
+        mixing.decks[0].rate = 1.04;
+        *noted.3.lock().unwrap() = Some(mixing);
+        noted.5.lock().unwrap()[0] = Some((0..2000).map(|i| (i * 37 % 251) as u8).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        press(&mut ui, &ctx, "<leader> 4");
+        follow_the_meters(&mut ui, &ctx);
+        let at = |t: f64| noted.3.lock().unwrap().as_mut().unwrap().decks[0].at = Some(t);
+        // Deck a's two waveform rows, under the panel's title.
+        let rows = |ui: &Ui| {
+            ui.next_step.set(None);
+            let out = render(ui, &ctx, 130, 34);
+            let lines: Vec<&str> = out.lines().collect();
+            let top = lines
+                .iter()
+                .position(|l| l.contains("in time"))
+                .expect("no panel");
+            (
+                lines[top + 1].to_string() + lines[top + 2],
+                ui.next_step.get(),
+            )
+        };
+        for start in [12.0, 12.013, 12.031] {
+            at(start);
+            let (before, due) = rows(&ui);
+            let after = due
+                .expect("a playing deck named no step")
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64();
+            at(start + (after - 0.003).max(0.0) * 1.04);
+            assert_eq!(rows(&ui).0, before, "it stepped before the moment it named");
+            at(start + (after + 0.003) * 1.04);
+            assert_ne!(
+                rows(&ui).0,
+                before,
+                "it had not stepped at the moment it named"
+            );
+        }
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].playing = false;
+        assert_eq!(rows(&ui).1, None, "a paused deck named a step");
+
+        // **And the editor scrolling** (#548): its screen steps at each half column under the
+        // target. Twenty rows is too short for the in-time panel (it wants 24), so the editor's
+        // step is the only one named.
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].playing = true;
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        press(&mut ui, &ctx, "z z");
+        let page = |ui: &Ui| {
+            ui.next_step.set(None);
+            let out = render(ui, &ctx, 130, 20);
+            assert!(!out.contains("in time"), "the panel is drawn:\n{out}");
+            let lines: Vec<&str> = out.lines().collect();
+            let top = lines
+                .iter()
+                .position(|l| l.contains("deck a ◆"))
+                .expect("no editor");
+            let wave: String = lines[top + 2..top + 6]
+                .iter()
+                .map(|l| l.chars().take(100).collect::<String>())
+                .collect();
+            (wave, ui.next_step.get())
+        };
+        for start in [20.0, 20.02, 20.05, 20.09] {
+            at(start);
+            let (before, due) = page(&ui);
+            let after = due
+                .expect("a playing deck named no step")
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64();
+            at(start + (after - 0.003).max(0.0) * 1.04);
+            assert_eq!(
+                page(&ui).0,
+                before,
+                "the editor stepped before the moment it named"
+            );
+            at(start + (after + 0.003) * 1.04);
+            assert_ne!(
+                page(&ui).0,
+                before,
+                "the editor had not stepped when it named"
+            );
+        }
+    }
+
     /// **A playhead under a fixed centre holds still** (#567). The editor scrolling and the
     /// in-time panel both move their picture a whole column at a time, and a line drawn at the
     /// playhead's own pixel crept across the middle cell and snapped back at every step — a
