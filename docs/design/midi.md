@@ -62,6 +62,13 @@ and its rings are the host's, so it never needs one. What M-2 does need:
 (§3), and the Twister's own fine-adjust mode is not used: the host knows what a step means for each target, the Twister
 does not.
 
+**Faster is further, and a centred knob sticks at its rest** (#613). Not held, a click is worth more the faster the knob
+turns: its speed is the clicks of about the last 100 ms, each fading as it ages (vimtracker's wheel, `input/wheel.rs`),
+a click a click up to about 25 a second, rising along an eased curve to four at about 120 — tuned by hand from a
+straight line to six, which reached big moves too soon. Held is never accelerated. A centred knob — trim, band, filter,
+tempo — that reaches or crosses its rest stops on it, however fast, and the next three clicks of the same turn stay
+there; after a pause it leaves freely, so the detent catches arriving, not going.
+
 **M-4. Colour says whose a knob is, and what it is doing.** Deck a's knobs one hue, deck b's another, both from the
 theme so the controller and the screen agree. A killed band, a deck in headphones, a position knob on the ghost, a deck
 looping — each shows on the knob that does it (§4). The UI's rule holds here too: no colour is named outside the theme.
