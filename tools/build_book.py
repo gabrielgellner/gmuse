@@ -285,6 +285,13 @@ INTERACTION = [
                 split=True,
             ),
             Doc(
+                file="performance-log.md",
+                title="A mix as data",
+                standing="**Proposal, not built.** The performance log: every move a mix made, resolved "
+                "and stamped, replayable to the same audio and kept as rehearsal takes.",
+                split=True,
+            ),
+            Doc(
                 file="loops.md",
                 title="Loops",
                 standing="**Built** (#574–#578). A stretch of a track played again: made by bars from "
