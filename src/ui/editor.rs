@@ -382,6 +382,18 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
     } else {
         window
     };
+    // **When the screen next steps** (#569), scrolling under a moving target: at each half
+    // column, where the rounding above turns over.
+    let moving = if focus.ghost() {
+        d.ghost_playing
+    } else {
+        d.playing
+    };
+    if scrolling && moving {
+        let v = (target - window.length / 2.0 - window.start) / column_seconds;
+        let next = (v + 0.5).floor() + 0.5;
+        ui.step_in((next - v) * column_seconds / d.rate.max(0.01));
+    }
     let rgb = |role: theme::Role| super::theme::rgb_of(theme.get(role).fg);
     let edge = |role: theme::Role| {
         theme
