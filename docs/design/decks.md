@@ -411,7 +411,12 @@ the real position heard while you hear another in the cue.
    other deck's ghost **while the ghost plays** — a paused ghost is a place being lined up, not a beat to follow — and
    with the deck otherwise; a synced deck nudges onto the ghost's beat and an armed one starts on its 1.
 3. **Rehearsal as a mixer state** (#532): b held out of the program so a fader pushed up in practice is silent in the
-   room; the ghost a strip of its own, with a's EQ keys addressing it; leaving puts b back on its cue.
+   room; the ghost a strip of its own, with a's EQ keys addressing it; leaving puts b back on its cue. **Built**,
+   decided with the author 2026-12-05: **explicit** — `gr` or `:rehearse`, the badge `REHEARSE · b out` — and **refused
+   while b is in the room** (playing, its fader up), since holding it out would cut it out of a mix. On, a's ghost comes
+   in if it is not there, focused, its strip **set to a's** so it sounds as the room does; then the EQ keys turn the
+   ghost's while it is focused. b is held at the summing stage — its cue and its meter as ever, the program and so the
+   recorder hearing none of it. Off, b is back in the room **paused at its cue**.
 4. **Keeping it** (#533): the ghost's place as a hot cue in one key, and a's beat line counting down to it.
 5. Later, and not promised (#535): the rehearsal's moves recorded into the performance log (§8 step 7) and played back
    live.

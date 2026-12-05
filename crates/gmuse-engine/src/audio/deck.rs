@@ -234,6 +234,18 @@ pub struct DeckShared {
     /// **Its loop** (#574, `loops.md` L-1), and **its ghost's** (#578, L-2): each a target's own.
     pub deck_loop: Looped,
     pub ghost_loop: Looped,
+    /// **Held out of the program** (#532, `decks.md` §10 step 3): the other deck is being
+    /// rehearsed against, so this one's fader and strip are practised in the cue alone, and the
+    /// room — and the recorder, which taps the program — never hears it.
+    pub held: AtomicBool,
+    /// **Its ghost is being rehearsed against** (#532), the other deck held out.
+    pub rehearsing: AtomicBool,
+    /// **The ghost's own strip** (#532): its bands as linear gains and its filter knob, apart
+    /// from the deck's, so a bass swap can be practised on both sides of a rehearsal.
+    pub ghost_eq_low: AtomicU32,
+    pub ghost_eq_mid: AtomicU32,
+    pub ghost_eq_high: AtomicU32,
+    pub ghost_filter: AtomicU32,
 }
 
 /// **A target's loop** — #574, #578: in and out in source frames, and whether it is on. A
@@ -330,6 +342,12 @@ impl DeckShared {
             ghost_done: AtomicU64::new(0),
             deck_loop: Looped::new(),
             ghost_loop: Looped::new(),
+            held: AtomicBool::new(false),
+            rehearsing: AtomicBool::new(false),
+            ghost_eq_low: AtomicU32::new(1.0f32.to_bits()),
+            ghost_eq_mid: AtomicU32::new(1.0f32.to_bits()),
+            ghost_eq_high: AtomicU32::new(1.0f32.to_bits()),
+            ghost_filter: AtomicU32::new(0.0f32.to_bits()),
             seek_done: AtomicU64::new(0),
             jump_seq: AtomicU64::new(0),
             jump_by: AtomicU64::new(0.0f64.to_bits()),
@@ -624,6 +642,7 @@ pub(super) fn rings() -> (Handoff, Decks) {
             retire,
             scratch: Vec::new(),
             strips: Vec::new(),
+            ghost_strips: Vec::new(),
             handing: None,
             starts: 0,
         },
@@ -901,6 +920,8 @@ pub struct Decks {
     /// **Each deck's strip** (#452), built by [`Decks::sized`] at the device's rate: the
     /// player's isolator and filter, one per deck.
     strips: Vec<super::strip::Strip>,
+    /// **Each ghost's strip** (#532), made beside the decks' so the render step never allocates.
+    ghost_strips: Vec<super::strip::Strip>,
     /// **A deck that has landed to take over from the player** (#453), waiting for the
     /// render step to read where the player is.
     handing: Option<usize>,
@@ -919,6 +940,9 @@ impl Decks {
             deck.lock = KeyLock::new(rate, frames);
         }
         self.strips = (0..DECKS)
+            .map(|_| super::strip::Strip::new(rate, BUS))
+            .collect();
+        self.ghost_strips = (0..DECKS)
             .map(|_| super::strip::Strip::new(rate, BUS))
             .collect();
         self
@@ -1161,7 +1185,8 @@ impl Decks {
                     },
                 );
             }
-            cued = mixer.deck(i, scratch, program, cue, cued, fader, pfl);
+            let held = shared[i].held.load(Ordering::Relaxed);
+            cued = mixer.deck(i, scratch, program, cue, cued, fader, pfl, held);
         }
         // **Then each deck's ghost, onto the cue alone** (#514) — after the decks, so the
         // scratch is free, and whether or not its deck is playing: the room and the
@@ -1169,6 +1194,19 @@ impl Decks {
         for (i, deck) in self.decks.iter_mut().enumerate() {
             let scratch = &mut self.scratch[..n];
             if ghost(deck, &shared[i], device_rate, scratch, plans[i].rate) {
+                // **Through its own strip** (#532), so a rehearsal's bass swap is heard on it.
+                if let Some(strip) = self.ghost_strips.get_mut(i) {
+                    let band = |slot: &AtomicU32| f32::from_bits(slot.load(Ordering::Relaxed));
+                    strip.process(
+                        scratch,
+                        super::strip::Targets {
+                            low: band(&shared[i].ghost_eq_low),
+                            mid: band(&shared[i].ghost_eq_mid),
+                            high: band(&shared[i].ghost_eq_high),
+                            filter: band(&shared[i].ghost_filter),
+                        },
+                    );
+                }
                 cued = mixer.ghost(i, scratch, cue, cued);
             }
         }
@@ -2879,6 +2917,69 @@ mod tests {
         assert!(killed < open * 0.1, "the low kill left {killed} of {open}");
         let high = peak(5000.0, true);
         assert!(high > 0.4, "the low kill took the highs too: {high}");
+    }
+
+    /// **A held deck is in the cue and not the room** — #532. Routing apart (program on outputs
+    /// 1–2, cue on 3–4), deck b playing a tone at full fader with pfl: held, the program carries
+    /// nothing and the cue the tone; not held, the program carries it too. The instrument is the
+    /// cue: the deck sounded either way.
+    #[test]
+    fn a_held_deck_is_in_the_cue_and_not_the_room() {
+        let peaks = |held: bool| -> (f32, f32) {
+            let (mut rt, mut handoff, shared) = renderer(4);
+            shared
+                .routing
+                .store(Routing::Separate as u8, Ordering::Relaxed);
+            put(&mut handoff, DeckId::B, tone(440.0, 48_000, 48_000, 1));
+            run(&mut rt, 4, 1);
+            let b = &shared.decks[1];
+            b.pfl.store(true, Ordering::Relaxed);
+            b.held.store(held, Ordering::Relaxed);
+            b.playing.store(true, Ordering::Relaxed);
+            let out = run(&mut rt, 4, 8);
+            let peak = |c: usize| {
+                out.as_chunks::<4>().0[FADED_IN..]
+                    .iter()
+                    .map(|f| f[c].abs())
+                    .fold(0.0, f32::max)
+            };
+            (peak(0), peak(2))
+        };
+        let (room, cue) = peaks(true);
+        assert!(cue > 0.4, "held, the deck was not in the cue: {cue}");
+        assert!(room < 1e-6, "held, the room heard {room}");
+        let (room, _) = peaks(false);
+        assert!(room > 0.4, "not held, the room did not hear it: {room}");
+    }
+
+    /// **A ghost has a strip of its own** — #532. A 60 Hz tone on deck a's ghost, heard on the
+    /// cue: with the ghost's low killed it is a tenth of what it is flat, and the deck's own
+    /// low, flat throughout, is not what did it.
+    #[test]
+    fn a_ghost_has_a_strip_of_its_own() {
+        let peak = |kill: bool| -> f32 {
+            let (mut rt, mut handoff, shared) = renderer(2);
+            put(&mut handoff, DeckId::A, tone(60.0, 48_000, 48_000, 1));
+            run(&mut rt, 2, 1);
+            let a = &shared.decks[0];
+            if kill {
+                a.ghost_eq_low.store(0.0f32.to_bits(), Ordering::Relaxed);
+            }
+            a.ghost.store(true, Ordering::Relaxed);
+            a.ghost_seek(0.0);
+            a.ghost_playing.store(true, Ordering::Relaxed);
+            let out = run(&mut rt, 2, 40);
+            assert_eq!(f32::from_bits(a.eq_low.load(Ordering::Relaxed)), 1.0);
+            out[out.len() / 2..]
+                .iter()
+                .fold(0.0f32, |m, s| m.max(s.abs()))
+        };
+        let (open, killed) = (peak(false), peak(true));
+        assert!(open > 0.3, "the ghost's tone is {open}");
+        assert!(
+            killed < open * 0.1,
+            "the ghost's low kill left {killed} of {open}"
+        );
     }
 
     /// **A trim from ReplayGain, by hand** — #452: the track's gain, else the album's; never

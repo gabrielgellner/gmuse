@@ -130,6 +130,20 @@ pub fn status<'a>(ui: &'a Ui, ctx: &Context<'_>) -> Paragraph<'a> {
         };
         spans.push(Span::styled(badge, theme.get(Role::BadgeDj)));
         spans.push(Span::raw(" "));
+        // **Rehearsing says so, and which deck is out of the room** (#532): a fader that moves
+        // nothing in the room must not be mistaken for one that does.
+        if let Some(m) = &mixing
+            && let Some(held) = m.decks.iter().position(|d| d.held)
+        {
+            spans.push(Span::styled(
+                format!(
+                    " REHEARSE · {} out ",
+                    crate::audio::deck::DeckId::ALL[held].label()
+                ),
+                theme.get(Role::BadgeTransport),
+            ));
+            spans.push(Span::raw(" "));
+        }
         if let Some(mixing) = mixing {
             for (deck, d) in crate::audio::deck::DeckId::ALL.iter().zip(mixing.decks) {
                 let clock = match (d.at, d.length) {

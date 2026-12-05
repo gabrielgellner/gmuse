@@ -74,6 +74,7 @@ pub const VERBS: &[&str] = &[
     "visual",
     "phrase-pick",
     "loop",
+    "rehearse",
     "deck",
     "split",
     "sweep",
@@ -285,6 +286,8 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         // **The focused deck's loop** (#575): `:loop 4`, `:loop`, `:loop off` — `deck focused
         // loop` without the words, as `:phrase` is.
         "loop" => Command::FocusedDeck(crate::cmd::DeckVerb::Loop(loop_spec(rest)?)),
+        // **Rehearse against the focused deck's ghost** (#532): `:rehearse`, `:rehearse off`.
+        "rehearse" => Command::FocusedDeck(crate::cmd::DeckVerb::Rehearse(rehearse_spec(rest)?)),
         "phrase" => match keep_spec(rest)? {
             Some(bars) => Command::PhraseKeep(bars),
             None => Command::FocusedDeck(crate::cmd::DeckVerb::Phrase(phrase_spec(rest)?)),
@@ -929,6 +932,7 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         "go" => DeckVerb::Go(go_spec(arg)?),
         "back" => bare(DeckVerb::Back)?,
         "loop" => DeckVerb::Loop(loop_spec(arg)?),
+        "rehearse" => DeckVerb::Rehearse(rehearse_spec(arg)?),
         "older" => bare(DeckVerb::Older)?,
         // **The ghost** (#514): a switch, a time, or a signed number of steps — the sign is
         // what tells `ghost +8` (move it) from `ghost 8` (eight seconds in).
@@ -1216,6 +1220,16 @@ fn loop_spec(rest: &str) -> Result<gmuse_engine::instruction::LoopOp, ParseError
         }
         _ => return Err(ParseError::Bad(rest.into(), SAY)),
     })
+}
+
+/// `rehearse`, `rehearse on`, `rehearse off` — #532: bare turns it on or off.
+fn rehearse_spec(rest: &str) -> Result<Option<bool>, ParseError> {
+    match rest.trim() {
+        "" => Ok(None),
+        "on" => Ok(Some(true)),
+        "off" => Ok(Some(false)),
+        other => Err(ParseError::Bad(other.into(), "rehearse, on or off")),
+    }
 }
 
 fn seek_spec(rest: &str) -> Result<SeekSpec, ParseError> {
@@ -1646,6 +1660,9 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Go(address) => format!("go {}", address.label()),
                 DeckVerb::Back => "back".into(),
                 DeckVerb::Older => "older".into(),
+                DeckVerb::Rehearse(None) => "rehearse".into(),
+                DeckVerb::Rehearse(Some(true)) => "rehearse on".into(),
+                DeckVerb::Rehearse(Some(false)) => "rehearse off".into(),
                 DeckVerb::Loop(op) => match op {
                     gmuse_engine::instruction::LoopOp::On => "loop on".into(),
                     gmuse_engine::instruction::LoopOp::Off => "loop off".into(),

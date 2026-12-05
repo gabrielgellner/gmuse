@@ -1018,6 +1018,10 @@ pub enum DeckRefused {
     NoJump(deck::DeckId),
     #[error("deck {} has no loop to turn on", .0.label())]
     NoLoop(deck::DeckId),
+    /// **The room is hearing it** (#532): a rehearsal holds the other deck out of the program,
+    /// and doing that to a deck that is playing with its fader up would cut it out of a mix.
+    #[error("deck {} is in the room — bring its fader down or pause it to rehearse", .0.label())]
+    Audible(deck::DeckId),
 }
 
 impl PlayerHandle {
@@ -1431,6 +1435,7 @@ impl PlayerHandle {
                 .phrase_bars
                 .store(bars.max(1), Ordering::Relaxed),
             DeckOp::Loop(op) => return self.loop_do(mixing::Focus::of(deck, false), op),
+            DeckOp::Rehearse(to) => return self.rehearse(deck, to),
         }
         Ok(())
     }
@@ -1499,6 +1504,83 @@ impl PlayerHandle {
             self.go_to_the_loop(target, from / rate, to / rate);
         }
         Ok(())
+    }
+
+    /// **Rehearse against a deck's ghost, or stop** — #532, `decks.md` §10 step 3, decided with
+    /// the author 2026-12-05: **explicit**, so nothing leaves the room unless asked; **refused
+    /// while the other deck is in the room** — playing with its fader up — since holding it out
+    /// would cut it out of a mix. On, the deck's ghost is brought in if it has none and focused,
+    /// its strip **set to the deck's** so it sounds as the room does, and the other deck held
+    /// out of the program. Off, the other deck goes back to the room **at its cue, paused**,
+    /// ready for the moment it was practised for.
+    pub fn rehearse(
+        &self,
+        deck: deck::DeckId,
+        to: crate::instruction::Switch,
+    ) -> Result<(), DeckRefused> {
+        use crate::instruction::{Ghost, Switch};
+        let d = self.deck(deck);
+        let other = deck::DeckId::ALL[1 - deck.index()];
+        let o = self.deck(other);
+        let on = match to {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Flip => !d.rehearsing.load(Ordering::Relaxed),
+        };
+        if !on {
+            if d.rehearsing.swap(false, Ordering::Relaxed) {
+                o.held.store(false, Ordering::Relaxed);
+                self.deck_play(other, false);
+                o.seek(f64::from_bits(o.cue.load(Ordering::Relaxed)));
+            }
+            return Ok(());
+        }
+        if !self.deck_loaded(deck) {
+            return Err(DeckRefused::Empty(deck));
+        }
+        let in_the_room = self.deck_playing(other)
+            && self.deck_fader(other) > 0.0
+            && !o.held.load(Ordering::Relaxed);
+        if in_the_room {
+            return Err(DeckRefused::Audible(other));
+        }
+        if d.ghost_place().is_none() {
+            self.deck_ghost(deck, Ghost::Switch(Switch::On))?;
+        }
+        self.shared.focus.store(
+            Self::focus_index(mixing::Focus::of(deck, true)),
+            Ordering::Relaxed,
+        );
+        self.shared.focus_chosen.store(true, Ordering::Relaxed);
+        for (from, to) in [
+            (&d.eq_low, &d.ghost_eq_low),
+            (&d.eq_mid, &d.ghost_eq_mid),
+            (&d.eq_high, &d.ghost_eq_high),
+            (&d.filter, &d.ghost_filter),
+        ] {
+            to.store(from.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        // **One rehearsal at a time**: the other deck's, if it was one, ends without moving it.
+        o.rehearsing.store(false, Ordering::Relaxed);
+        d.held.store(false, Ordering::Relaxed);
+        o.held.store(true, Ordering::Relaxed);
+        d.rehearsing.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// **The ghost's band, or all three** — #532, as [`Self::set_deck_band`] is the deck's.
+    fn set_ghost_band(&self, deck: deck::DeckId, band: Option<Band>, gain: f32) {
+        let gain = gain.clamp(0.0, strip::BAND_MAX).to_bits();
+        let d = self.deck(deck);
+        for (which, slot) in [
+            (Band::Low, &d.ghost_eq_low),
+            (Band::Mid, &d.ghost_eq_mid),
+            (Band::High, &d.ghost_eq_high),
+        ] {
+            if band.is_none_or(|b| b == which) {
+                slot.store(gain, Ordering::Relaxed);
+            }
+        }
     }
 
     /// **The loop a target holds** — the deck's, or its ghost's (#578).
@@ -1828,6 +1910,19 @@ impl PlayerHandle {
             DeckOp::Seek(SeekTo::Absolute(to)) => Ghost::At(to.as_secs_f64()),
             DeckOp::Seek(SeekTo::Relative(by)) => {
                 Ghost::At(self.deck(deck).ghost_place().unwrap_or_default() + by)
+            }
+            // **The ghost's strip is its own** (#532): focused on it, the EQ and filter keys turn
+            // its bands, so a rehearsal's bass swap is practised on both sides; the trim stays
+            // the deck's, which the ghost has always taken.
+            DeckOp::Eq(band, gain) => {
+                self.set_ghost_band(deck, band, gain);
+                return (deck, Ok(()));
+            }
+            DeckOp::Filter(knob) => {
+                self.deck(deck)
+                    .ghost_filter
+                    .store(knob.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+                return (deck, Ok(()));
             }
             // **The ghost's loop is its own** (#578, `loops.md` L-2).
             DeckOp::Loop(op) => return (deck, self.loop_do(focus, op)),
@@ -2778,6 +2873,14 @@ impl PlayerHandle {
                         on,
                     }
                 }),
+                held: self.deck(d).held.load(Ordering::Relaxed),
+                rehearsing: self.deck(d).rehearsing.load(Ordering::Relaxed),
+                ghost_eq: mixing::Eq {
+                    low: band(&self.deck(d).ghost_eq_low),
+                    mid: band(&self.deck(d).ghost_eq_mid),
+                    high: band(&self.deck(d).ghost_eq_high),
+                },
+                ghost_filter: band(&self.deck(d).ghost_filter),
                 ghost_loop: self
                     .deck(d)
                     .ghost_place()
@@ -3780,6 +3883,97 @@ pub(crate) mod tests {
         assert!(
             player.mixing().decks[0].looped.is_none(),
             "the deck took a loop"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A rehearsal holds the other deck out, and gives it back on its cue** — #532. Deck b
+    /// playing with its fader up refuses it; paused, `rehearse` on deck a brings a's ghost in,
+    /// focused, with a's EQ as its own, and holds b out. Off, b is back in the room, paused at its
+    /// cue — 3.0 s, where it was cued, though it was moved since.
+    #[test]
+    fn a_rehearsal_holds_the_other_deck_out_and_gives_it_back_on_its_cue() {
+        use crate::instruction::{DeckOp, Switch};
+        use deck::{DeckId, DeckNews, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-rehearse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 20);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let (a, b) = (DeckId::A, DeckId::B);
+        for deck in [a, b] {
+            player
+                .load_deck(deck, track.clone(), Known::default(), true)
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "never loaded");
+                if let Ok(PlayerEvent::Deck {
+                    news: DeckNews::Loaded { .. },
+                    deck: landed,
+                }) = player.events().recv_timeout(Duration::from_millis(100))
+                    && landed == deck
+                {
+                    break;
+                }
+            }
+        }
+        player.deck_do(b, DeckOp::Play).unwrap();
+        assert_eq!(
+            player.deck_do(a, DeckOp::Rehearse(Switch::On)),
+            Err(DeckRefused::Audible(b)),
+            "a rehearsal was not refused with b in the room"
+        );
+        assert!(!player.mixing().decks[1].held, "a refused rehearsal held b");
+
+        player.deck_do(b, DeckOp::Pause).unwrap();
+        player
+            .deck_do(b, DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(3))))
+            .unwrap();
+        // The cue marks where the render step has the playhead, so the seek lands first.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while player
+            .deck(b)
+            .seconds()
+            .is_none_or(|s| (s - 3.0).abs() > 1e-3)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the seek never landed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        player.deck_do(b, DeckOp::Cue).unwrap();
+        player.set_deck_band(a, Some(crate::audio::Band::Low), 0.0);
+        player.deck_do(a, DeckOp::Rehearse(Switch::On)).unwrap();
+        let m = player.mixing();
+        assert!(
+            m.decks[1].held && m.decks[0].rehearsing,
+            "the rehearsal is not said"
+        );
+        assert!(m.decks[0].ghost.is_some(), "the ghost was not brought in");
+        assert!(player.focus().ghost(), "the ghost was not focused");
+        assert_eq!(
+            m.decks[0].ghost_eq.low, 0.0,
+            "the ghost's strip is not deck a's"
+        );
+
+        player
+            .deck_do(b, DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(9))))
+            .unwrap();
+        player.deck_do(b, DeckOp::Play).unwrap();
+        player.deck_do(a, DeckOp::Rehearse(Switch::Off)).unwrap();
+        let m = player.mixing();
+        assert!(
+            !m.decks[1].held && !m.decks[0].rehearsing,
+            "the rehearsal did not end"
+        );
+        assert!(!player.deck_playing(b), "b was not paused");
+        let at = player.deck(b).place().unwrap();
+        assert!(
+            (at - 3.0).abs() < 1e-6,
+            "b is at {at}, not back on its cue at 3.0"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

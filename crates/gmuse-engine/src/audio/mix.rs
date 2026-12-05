@@ -215,6 +215,7 @@ impl Mixer {
         cued: bool,
         fader: f32,
         pfl: bool,
+        held: bool,
     ) -> bool {
         let Some(gains) = self.decks.get_mut(i) else {
             return cued;
@@ -223,8 +224,12 @@ impl Mixer {
         if let Some(meter) = self.meters.get_mut(super::meter::DECK_A + i) {
             meter.take(deck);
         }
-        for (to, from) in program.iter_mut().zip(deck.iter()) {
-            *to += *from;
+        // **Held out of the program while it is rehearsed against** (#532): its cue and its
+        // meter as ever, so its fader is practised by ear and by eye, and the room hears none.
+        if !held {
+            for (to, from) in program.iter_mut().zip(deck.iter()) {
+                *to += *from;
+            }
         }
         cued || now
     }

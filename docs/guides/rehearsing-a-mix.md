@@ -62,6 +62,22 @@ use the `<leader>a g` keys, which work from any view.
 **`c` on a paused ghost marks where it is**, which is the other way to move the cue point: play the ghost to the place
 you want, pause it with `x`, press `c`. From then on `c` comes back there.
 
+## Rehearsing, with the other deck out of the room
+
+    gr               rehearse against the focused deck's ghost — and gr again to stop
+
+**`gr` (or `:rehearse`) makes it a rehearsal.** Deck b is **held out of the room**: its fader, its EQ and its filter
+move as ever and you hear them on the cue, but the room — and a recording, which takes only what the room hears — hears
+none of it. So the whole transition can be practised, fader and all. The badge says `REHEARSE · b out`.
+
+- **The ghost comes in if it is not there**, focused, and **its EQ and filter start as deck a's** — it sounds as the
+  room does — and then are its own: focused on the ghost, the EQ keys turn the ghost's, so a bass swap is practised on
+  both sides while deck a's stays as the room has it.
+- **It is refused while b is in the room** — playing with its fader up — since holding it out would cut it out of a mix.
+  Pause b or bring its fader down first.
+- **`gr` again ends it: b goes back to the room at its cue, paused**, ready for the real moment, its fader where you
+  practised it.
+
 ## Going round one passage
 
 **The ghost loops on its own.** With it focused, `L` loops the bar it is in and `4L` four; in visual mode, `v` and a few
@@ -74,11 +90,10 @@ away takes its loop with it.
 
 - **It plays at deck a's speed**, whether deck a is playing or paused — the room and your headphones are separate. It
   stops by itself at the end of the track.
-- **It has deck a's trim, but not its EQ or filter.** Those are what the room hears; turning a's low down to practise a
-  bass swap would take the bass out of the room. The ghost always sounds as the track does at its trim.
-- **Deck b's channel is the real one.** Its fader puts it in the room, rehearsal or not — **keep b's fader down while
-  you practise**, and hear it on pfl. A rehearsal that holds b out of the room, so its fader can be practised too, is a
-  later step.
+- **It has deck a's trim, and EQ and filter of its own.** Deck a's are what the room hears; turning a's low down to
+  practise a bass swap would take the bass out of the room. The ghost's start flat, or as deck a's when you rehearse.
+- **Deck b's channel is the real one until you rehearse.** Without `gr` its fader puts it in the room — keep it down and
+  hear b on pfl; with `gr` it is out of the room, fader and all.
 - **Sync follows the ghost while it plays.** A synced deck b keeps the ghost's beat, not deck a's, and an armed b starts
   on the ghost's 1 — so b comes in 1 on 1 against what you hear. Pause the ghost and b follows deck a again.
 - **On a key-locked deck the ghost is varispeed**: at a speed off 0% its pitch moves with the speed.
