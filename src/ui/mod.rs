@@ -4183,6 +4183,15 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         ) => Command::FocusedDeck(crate::cmd::DeckVerb::Loop(
             gmuse_engine::instruction::LoopOp::Bars(n.max(1) as f64),
         )),
+        // **`2)` moves a loop two of its lengths** (#577).
+        (
+            Command::FocusedDeck(crate::cmd::DeckVerb::Loop(
+                gmuse_engine::instruction::LoopOp::Move(by),
+            )),
+            Some(n),
+        ) => Command::FocusedDeck(crate::cmd::DeckVerb::Loop(
+            gmuse_engine::instruction::LoopOp::Move(by * n.max(1) as f64),
+        )),
         // **`33G` is bar 33, and so is `33gg`** (#519), as vim's go to a line.
         (
             Command::FocusedDeck(crate::cmd::DeckVerb::Go(
@@ -17408,6 +17417,19 @@ mod tests {
             crate::cmd::parse::command("loop off").unwrap(),
         );
         assert_eq!(sent(&noted, before), ["deck focused loop off"]);
+
+        // **Changing one** (#577): `<` `>` halve and double, `(` `)` move, a count moving more.
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "< > ( 2 )");
+        assert_eq!(
+            sent(&noted, before),
+            [
+                "deck focused loop half",
+                "deck focused loop double",
+                "deck focused loop move -1",
+                "deck focused loop move +2",
+            ]
+        );
     }
 
     /// **`v` selects from where the deck is to where the motions take it** — #537. Deck a at

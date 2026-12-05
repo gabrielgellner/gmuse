@@ -98,11 +98,20 @@ selection — shaded in the editor, its start, end and length in bars in the row
     L                a loop of the bar you are in — or, looping, off; off, on again
     4L               a loop of four bars, from the bar you are in
     :loop off        the loop off, kept for `L` to bring back
+    <                the loop half as long
+    >                the loop twice as long
+    (                the loop back by its own length, the deck with it
+    )                the loop on by its own length
 
 **`L` loops from the bar you are in**, counted in bars as the motions are: `L` a bar, `4L` four, each from the downbeat
 of the bar the deck is in. On a playing deck **nothing moves when you make one** — the playhead is already inside it, so
 the music goes on to the loop's end and comes round to its start, on the beat, for as long as the loop is on. `L` again
 turns it off and the deck plays on through; `L` once more is a reloop. **In visual mode `L` loops the selection.**
+
+**`<` and `>` halve and double it**, keeping its start — a thirty-second of a beat to sixty-four bars; a deck past a
+halved loop's new end comes round at once. **`(` and `)` move it** back and on by its own length, the deck with it: the
+next four bars looped, at the same place in them. **A beat or a bar's motion inside a loop stays inside it**, wrapping
+round; a bigger move — a phrase, a bar by number, a hot cue — leaves the loop, which turns off and is kept for `L`.
 
 A loop turned on from past its end goes back to it on the next beat, keeping the phase; from before its start the deck
 plays into it. A paused deck is put at the start. A loop is the deck's until the next load. A ghost's loop of its own is

@@ -182,6 +182,13 @@ pub enum LoopOp {
     /// Off if it is on, on again if it is off (`loops.md` L-7) — and a bar from here if there is
     /// no loop yet, so a bare `L` always does something.
     Toggle,
+    /// **Half as long, keeping its in** (#577, `loops.md` §3), down to a thirty-second of a beat.
+    Half,
+    /// **Twice as long, keeping its in** (#577), up to sixty-four bars.
+    Double,
+    /// **Moved by so many of its own lengths**, the playhead with it (#577): `+1` the stretch
+    /// after this one, at the same place in it.
+    Move(f64),
 }
 
 /// **Where a bar address goes** — #519. Bars count from the grid's first downbeat, bar 1, as

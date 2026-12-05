@@ -353,6 +353,12 @@ pub const DEFAULTS: &[&str] = &[
     // **`L` loops** (#575, `loops.md` L-5 to L-7): a bar from the bar it is in, `4L` four; on a
     // loop already there, off and on again; in visual mode, the selection.
     "bind deck L deck focused loop",
+    // **Changing it** (#577, `loops.md` §3): `<` `>` halve and double, keeping the in; `(` `)`
+    // move it back and on by its own length, the playhead with it — vim's sentences.
+    "bind deck < deck focused loop half",
+    "bind deck > deck focused loop double",
+    "bind deck ( deck focused loop move -1",
+    "bind deck ) deck focused loop move +1",
     // **Hot cues as motions, and the jumplist** (#520): `]'` and `['` the next and previous hot
     // cue, `''` (the mark `'`, below) back to before the last jump, `C-o` older ones. `C-i` is
     // `Tab` to a terminal, which is the focus.
