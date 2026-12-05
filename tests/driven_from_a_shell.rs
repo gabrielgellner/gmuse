@@ -398,6 +398,23 @@ fn events_prints_a_transcript_of_what_the_engine_published() {
     assert_eq!(value["reason"], "engine.shutdown");
 }
 
+/// **`midi.get` answers through a running engine** — #607. A null-audio engine runs no MIDI
+/// unless asked, so its honest answer is that MIDI is off; the instrument is that it is an
+/// answer of `midi.get`'s shape at all, read the way `:midi` reads it.
+#[test]
+fn midi_get_says_an_engine_without_midi_has_none() {
+    let engine = start("midi-get");
+    let (out, err, ok) = ctl(&engine.socket, &["--json", "midi.get"]);
+    assert!(ok, "midi.get failed: {err}");
+    let status: gmuse::wiring::midi::Status =
+        serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("not a status: {e}\n{out}"));
+    assert!(
+        !status.enabled,
+        "a null-audio engine claimed MIDI: {status:?}"
+    );
+    assert!(status.lines()[0].contains("off"), "{:?}", status.lines());
+}
+
 /// **A typed method is reachable from the CLI** — §4.2's "typed arguments or
 /// passed through", and the half that was missing.
 ///

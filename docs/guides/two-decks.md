@@ -314,6 +314,41 @@ A recording is the mix and only the mix. The cue is never in it, and neither is 
 can cue over its own speakers and still record clean. It is a 32-bit WAV in `~/Music/gmuse`, named for the moment it
 started.
 
+## A MIDI controller
+
+    :midi            what controller is connected, and what each knob does
+
+**A Midi Fighter Twister drives the mixer as soon as it is plugged in**, with nothing to set up — once it runs DJ
+TechTools' open-source firmware 20260824, whose native mode lets gmuse draw every knob. Deck a is the left half, deck b
+the right, mirrored:
+
+|       | col 1      | col 2    | col 3    | col 4      |
+| ----- | ---------- | -------- | -------- | ---------- |
+| row 1 | a fader    | a high   | b high   | b fader    |
+| row 2 | a trim     | a mid    | b mid    | b trim     |
+| row 3 | a tempo    | a low    | b low    | b tempo    |
+| row 4 | a position | a filter | b filter | b position |
+
+Pushed, a fader puts its deck in the headphones, a band is killed and brought back, a trim goes to 0 dB and a filter to
+centre. Held while turned, a tempo or a position moves finely. A position knob on a playing deck moves its ghost. Turned
+fast a knob goes further, and a knob with a centre sticks there for a moment, so 0 dB is easy to land on. The rings show
+what the decks hold, so a change from the keyboard moves the knob too.
+
+**The left side's middle button is deck mode** — loops, the ghost, phrases, bars and hot cues — and its top button is
+the mixer again. In deck mode the knobs are dimmed, lighting up for a loop or a ghost.
+
+**Any knob can be rebound** in `config.toml`, numbered 1 to 16 left to right and top to bottom:
+
+```toml
+[midi.mixer]
+1 = "a fader"
+[midi.deck]
+5 = "a ghost"
+```
+
+The jobs are `fader`, `trim`, `high`, `mid`, `low`, `filter`, `tempo`, `position`, `loop`, `loop move`, `ghost`,
+`phrase`, `bar` and `hot cues`, each after `a` or `b`. The colours are the theme's `deck_a` and `deck_b`.
+
 ## From a shell
 
     gmuse ctl deck.load '{"deck":"a","recording":"…"}'

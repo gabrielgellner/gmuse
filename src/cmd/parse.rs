@@ -120,6 +120,7 @@ pub const VERBS: &[&str] = &[
     // does not complete `:q!` either, and the scan below cannot see a verb with a `!` in it —
     // so listing it would be a claim this guard cannot check.
     "qa",
+    "midi",
     "put",
     "put-before",
     "quit",
@@ -523,6 +524,7 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         // "do it anyway", and there is no general one here — so these are verbs in their own
         // right, the way `q` and `quit` already are. A general `!` is a syntax decision worth
         // making on purpose rather than as a side effect of one command wanting it.
+        "midi" => Command::Midi,
         "qa" => Command::QuitAll { force: false },
         "qa!" => Command::QuitAll { force: true },
         "info" => Command::Info(info_spec(rest)?),
@@ -1888,6 +1890,7 @@ pub fn format(cmd: &Command) -> String {
         Command::Choose => "choose".into(),
         Command::TypeValue => "type".into(),
         Command::Quit => "quit".into(),
+        Command::Midi => "midi".into(),
         Command::QuitAll { force: false } => "qa".into(),
         Command::QuitAll { force: true } => "qa!".into(),
     }

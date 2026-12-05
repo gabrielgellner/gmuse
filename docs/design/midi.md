@@ -160,8 +160,9 @@ as `params`, is written to the rings and colours when it changes, at most at the
    of §3 as data, turns read as distances (M-2), pushes measured and bound.
 2. **Feedback**: rings and colours from the engine's state (M-2, M-4), and the whole setup written again on reconnect.
 3. **Fine and position**: held-for-fine (M-3), the tempo and position knobs, the ghost rule.
-4. **The layout in config**: knobs rebindable as command strings; `:midi` saying what is connected and what each knob
-   does.
+4. **The layout in config** (built, #607): `[midi.mixer]` and `[midi.deck]` in `config.toml`, a knob by its number to
+   its deck and job — `13 = "a position"` — and a bad line a config error; `:midi` and `midi.get` saying what is
+   connected and what each knob of both modes does.
 5. **Later**: the app choosing the controller's mode as a view enters deck mode (#608 built the buttons); MIDI clock out
    at the playing deck's tempo, so a pulse or strobe is in time; the render step's schedule (§9.3, `performance-log.md`
    P-6) for controls that want sample accuracy; MIDI learn (§9.2).

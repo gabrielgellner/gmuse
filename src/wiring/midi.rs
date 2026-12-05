@@ -72,11 +72,166 @@ impl Mode {
         }
     }
 
-    pub fn layout(self) -> &'static [Knob; 16] {
+    fn name(self) -> &'static str {
         match self {
-            Mode::Mixer => &MIXER,
-            Mode::Deck => &DECK,
+            Mode::Mixer => "mixer",
+            Mode::Deck => "deck",
         }
+    }
+}
+
+/// **What each mode's knobs do** — the design's by default, any knob rebound in `config.toml`
+/// (#607):
+///
+/// ```toml
+/// [midi.mixer]
+/// 1 = "a fader"     # knobs 1–16, left to right and top to bottom, as the manual numbers them
+/// [midi.deck]
+/// 5 = "a ghost"
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Layouts {
+    pub mixer: [Knob; 16],
+    pub deck: [Knob; 16],
+}
+
+impl Default for Layouts {
+    fn default() -> Self {
+        Layouts {
+            mixer: MIXER,
+            deck: DECK,
+        }
+    }
+}
+
+impl Layouts {
+    pub fn of(&self, mode: Mode) -> &[Knob; 16] {
+        match mode {
+            Mode::Mixer => &self.mixer,
+            Mode::Deck => &self.deck,
+        }
+    }
+
+    pub fn of_mut(&mut self, mode: Mode) -> &mut [Knob; 16] {
+        match mode {
+            Mode::Mixer => &mut self.mixer,
+            Mode::Deck => &mut self.deck,
+        }
+    }
+}
+
+/// **Every knob's job by name**, one table for both directions: what `config.toml` says and
+/// what `:midi` shows are the same words.
+const NAMES: [(Does, &str); 14] = [
+    (Does::Fader, "fader"),
+    (Does::Trim, "trim"),
+    (Does::Band(Band::High), "high"),
+    (Does::Band(Band::Mid), "mid"),
+    (Does::Band(Band::Low), "low"),
+    (Does::Filter, "filter"),
+    (Does::Tempo, "tempo"),
+    (Does::Position, "position"),
+    (Does::LoopLength, "loop"),
+    (Does::LoopMove, "loop move"),
+    (Does::Ghost, "ghost"),
+    (Does::Phrase, "phrase"),
+    (Does::Bar, "bar"),
+    (Does::HotCues, "hot cues"),
+];
+
+impl Knob {
+    /// **A knob as `config.toml` writes it**: its deck, then its job — `a fader`, `b loop move`.
+    pub fn parse(spec: &str) -> Result<Knob, String> {
+        let spec = spec.trim().to_lowercase();
+        let (deck, job) = spec
+            .split_once(char::is_whitespace)
+            .ok_or_else(|| format!("{spec:?} is not a deck and a job, as in \"a fader\""))?;
+        let deck = match deck {
+            "a" => DeckId::A,
+            "b" => DeckId::B,
+            other => return Err(format!("{other:?} is not a deck: a or b")),
+        };
+        let job = job.split_whitespace().collect::<Vec<_>>().join(" ");
+        let does = NAMES
+            .iter()
+            .find(|(_, name)| *name == job)
+            .map(|(does, _)| *does)
+            .ok_or_else(|| {
+                let names: Vec<&str> = NAMES.iter().map(|(_, n)| *n).collect();
+                format!("{job:?} is not a knob's job: one of {}", names.join(", "))
+            })?;
+        Ok(Knob { deck, does })
+    }
+
+    /// The knob as `config.toml` and `:midi` write it.
+    pub fn name(&self) -> String {
+        let job = NAMES
+            .iter()
+            .find(|(does, _)| *does == self.does)
+            .map_or("?", |(_, n)| n);
+        let deck = match self.deck {
+            DeckId::A => "a",
+            DeckId::B => "b",
+        };
+        format!("{deck} {job}")
+    }
+}
+
+/// **What `midi.get` answers** (#607): the controller, its firmware, its mode, and what every
+/// knob of both modes does.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Status {
+    /// Whether this engine drives a controller at all — `--midi=false`, or `--null-audio`
+    /// unless asked, does not.
+    pub enabled: bool,
+    /// The device's name, while one is connected.
+    pub device: Option<String>,
+    /// Its firmware's date, once it has said.
+    pub firmware: Option<u32>,
+    /// Whether it is in native mode, which is what gmuse needs to drive it.
+    pub native: bool,
+    /// The mode its knobs are in: `mixer` or `deck`.
+    pub mode: String,
+    /// Each mode's knobs by name, 1 to 16.
+    pub mixer: Vec<String>,
+    pub deck: Vec<String>,
+}
+
+impl Status {
+    /// **The answer as lines**, for `:midi` to show.
+    pub fn lines(&self) -> Vec<String> {
+        if !self.enabled {
+            return vec!["MIDI is off for this engine (--midi=false, or --null-audio)".into()];
+        }
+        let Some(device) = &self.device else {
+            return vec![format!(
+                "no MIDI controller connected — the engine looks for a {}",
+                twister::NAME
+            )];
+        };
+        let mut out = vec![match (self.native, self.firmware) {
+            (true, Some(date)) => format!(
+                "{device}, native mode (firmware {date}), {} mode",
+                self.mode
+            ),
+            (false, Some(date)) => format!(
+                "{device}: firmware {date} has no native mode — flash release 20260824 (docs/design/midi.md)"
+            ),
+            (_, None) => format!("{device}: connected, asking which firmware it runs"),
+        }];
+        if !self.native {
+            return out;
+        }
+        for (mode, knobs, button) in [
+            ("mixer", &self.mixer, "left top"),
+            ("deck", &self.deck, "left middle"),
+        ] {
+            out.push(format!("{mode} — the {button} side button:"));
+            for row in knobs.chunks(4) {
+                out.push(format!("  {}", row.join("  ·  ")));
+            }
+        }
+        out
     }
 }
 
@@ -414,6 +569,10 @@ pub struct Twister {
     native: bool,
     /// The layout the knobs have now (#608).
     mode: Mode,
+    /// What each mode's knobs do (#607).
+    layouts: Layouts,
+    /// The device's firmware, once it has said (#607).
+    firmware: Option<u32>,
 }
 
 impl Twister {
@@ -423,12 +582,36 @@ impl Twister {
             knobs: [State::default(); 16],
             native: false,
             mode: Mode::Mixer,
+            layouts: Layouts::default(),
+            firmware: None,
+        }
+    }
+
+    /// With knobs rebound by `config.toml` (#607).
+    pub fn with(palette: Palette, layouts: Layouts) -> Self {
+        Twister {
+            layouts,
+            ..Twister::new(palette)
+        }
+    }
+
+    /// **What `midi.get` answers** for this device, `connected` or not.
+    pub fn status(&self, connected: bool) -> Status {
+        let names = |mode| self.layouts.of(mode).iter().map(Knob::name).collect();
+        Status {
+            enabled: true,
+            device: connected.then(|| twister::NAME.to_string()),
+            firmware: self.firmware.filter(|_| connected),
+            native: connected && self.native,
+            mode: self.mode.name().to_string(),
+            mixer: names(Mode::Mixer),
+            deck: names(Mode::Deck),
         }
     }
 
     /// Knob `k` in the mode the knobs are in.
     fn knob(&self, k: u8) -> Knob {
-        self.mode.layout()[usize::from(k)]
+        self.layouts.of(self.mode)[usize::from(k)]
     }
 
     /// **A side button chose a mode** (#608): every knob's ring style, ring and colour
@@ -448,7 +631,7 @@ impl Twister {
 
     /// What to send on connecting: the question whose answer decides the rest.
     pub fn connect(&mut self) -> Vec<Vec<u8>> {
-        *self = Twister::new(self.palette);
+        *self = Twister::with(self.palette, self.layouts);
         vec![twister::identity_request()]
     }
 
@@ -570,6 +753,9 @@ impl Twister {
 
     /// Read one input against the engine's mixing as last published.
     pub fn input(&mut self, input: Input, mixing: Option<&Mixing>, now: Instant) -> Out {
+        if let Input::Firmware(date) = input {
+            self.firmware = Some(date);
+        }
         match input {
             Input::Firmware(date) if date >= twister::NATIVE_SINCE => Out {
                 send: self.setup(mixing),
@@ -840,12 +1026,24 @@ const REFRESH: Duration = Duration::from_millis(50);
 
 /// **The thread that holds the Twister** — found by name, set up on arrival, found again
 /// after it goes (M-5). Runs until [`Midi::stop`].
-pub fn start(control: Arc<Control>, palette: Palette) -> std::io::Result<Midi> {
+pub fn start(
+    control: Arc<Control>,
+    palette: Palette,
+    layouts: Layouts,
+    status: Arc<std::sync::Mutex<Status>>,
+) -> std::io::Result<Midi> {
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopping = Arc::clone(&stop);
     let thread = std::thread::Builder::new()
         .name("gmuse-midi".into())
-        .spawn(move || hold(&control, palette, &stopping))?;
+        .spawn(move || {
+            hold(
+                &control,
+                Twister::with(palette, layouts),
+                &status,
+                &stopping,
+            )
+        })?;
     Ok(Midi { stop, thread })
 }
 
@@ -868,11 +1066,23 @@ impl Midi {
     }
 }
 
-fn hold(control: &Control, palette: Palette, stopping: &std::sync::atomic::AtomicBool) {
+fn hold(
+    control: &Control,
+    mut twister: Twister,
+    status: &std::sync::Mutex<Status>,
+    stopping: &std::sync::atomic::AtomicBool,
+) {
+    // **Said whenever it may have changed** — on connecting, on every input (a firmware's
+    // answer, a mode's button) and on going — so `midi.get` is never more than a message old.
+    let tell = |twister: &Twister, connected: bool| {
+        if let Ok(mut said) = status.lock() {
+            *said = twister.status(connected);
+        }
+    };
+    tell(&twister, false);
     let facts = control.facts();
     let mixing = || facts.mixing.lock().ok().and_then(|m| m.clone());
     let mut port: Option<gmuse_midi::Port> = None;
-    let mut twister = Twister::new(palette);
     let mut looked = Instant::now();
     let send = |port: &mut gmuse_midi::Port, all: Vec<Vec<u8>>| {
         for bytes in all {
@@ -892,6 +1102,7 @@ fn hold(control: &Control, palette: Palette, stopping: &std::sync::atomic::Atomi
                     Ok(mut opened) => {
                         eprintln!("gmuse engine: {} connected", twister::NAME);
                         send(&mut opened, twister.connect());
+                        tell(&twister, true);
                         port = Some(opened);
                     }
                     Err(e) => eprintln!("gmuse engine: {e}"),
@@ -915,6 +1126,7 @@ fn hold(control: &Control, palette: Palette, stopping: &std::sync::atomic::Atomi
                     control.ask(Ask::Do(Instruction::Deck(deck, op)));
                 }
                 send(open, out.send);
+                tell(&twister, true);
             }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                 let shown = twister.refresh(mixing().as_ref(), Some(Instant::now()));
@@ -923,11 +1135,15 @@ fn hold(control: &Control, palette: Palette, stopping: &std::sync::atomic::Atomi
                     looked = Instant::now();
                     if !gmuse_midi::Port::present(twister::NAME) {
                         eprintln!("gmuse engine: {} disconnected", twister::NAME);
+                        tell(&twister, false);
                         port = None;
                     }
                 }
             }
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => port = None,
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                tell(&twister, false);
+                port = None;
+            }
         }
     }
 }
@@ -1931,6 +2147,87 @@ mod tests {
         }
         assert_eq!(DECK[0].does, Does::LoopLength);
         assert_eq!(DECK[13].does, Does::Tempo);
+    }
+
+    /// **Every knob's job by name, both ways** — what `config.toml` says and what `:midi`
+    /// shows are the same words. The instrument is the count: every job is in the table.
+    #[test]
+    fn every_knob_reads_back_as_its_name() {
+        assert_eq!(
+            NAMES.len(),
+            14,
+            "a job without a name cannot be bound or shown"
+        );
+        let mut seen = 0;
+        for (does, _) in NAMES {
+            for deck in [DeckId::A, DeckId::B] {
+                let knob = Knob { deck, does };
+                assert_eq!(Knob::parse(&knob.name()), Ok(knob), "{}", knob.name());
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 28);
+        assert_eq!(
+            Knob::parse("  B   Loop   Move "),
+            Ok(Knob {
+                deck: DeckId::B,
+                does: Does::LoopMove
+            })
+        );
+        assert!(Knob::parse("c fader").unwrap_err().contains("a or b"));
+        assert!(Knob::parse("a volume").unwrap_err().contains("fader"));
+        assert!(Knob::parse("fader").is_err());
+    }
+
+    /// **A rebound knob does its new job** — top-left as deck b's trim, not deck a's fader.
+    #[test]
+    fn a_rebound_knob_does_its_new_job() {
+        let mut layouts = Layouts::default();
+        layouts.mixer[0] = Knob::parse("b trim").expect("a knob");
+        let m = mixing(1.0, 1.0);
+        let mut t = Twister::with(PALETTE, layouts);
+        t.input(Input::Firmware(20260824), Some(&m), Instant::now());
+        let out = t.input(Input::Turn { knob: 0, by: 1 }, Some(&m), Instant::now());
+        assert!(
+            matches!(out.ops[..], [(DeckId::B, DeckOp::Trim(_))]),
+            "{:?}",
+            out.ops
+        );
+    }
+
+    /// **What `:midi` says** in each state: off, nothing connected, old firmware, and driven —
+    /// the last naming every knob of both modes.
+    #[test]
+    fn midi_says_what_is_connected_and_what_each_knob_does() {
+        assert!(Status::default().lines()[0].contains("off"));
+        let mut t = Twister::new(PALETTE);
+        assert!(t.status(false).lines()[0].contains("no MIDI controller"));
+
+        t.input(Input::Firmware(20191002), None, Instant::now());
+        let old = t.status(true).lines();
+        assert_eq!(old.len(), 1, "{old:?}");
+        assert!(
+            old[0].contains("20191002") && old[0].contains("20260824"),
+            "{old:?}"
+        );
+
+        let m = mixing(1.0, 1.0);
+        let (t, _) = native(&m);
+        let lines = t.status(true).lines();
+        assert!(
+            lines[0].contains("native mode") && lines[0].contains("mixer mode"),
+            "{lines:?}"
+        );
+        let knobs = lines
+            .iter()
+            .map(|l| l.matches('·').count() + 1)
+            .filter(|n| *n == 4)
+            .count();
+        assert_eq!(knobs, 8, "four rows of four for each mode: {lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("a fader"))
+                && lines.iter().any(|l| l.contains("b hot cues"))
+        );
     }
 
     /// The layout is the design's: deck a on the left half, b on the right, mirrored.

@@ -3297,6 +3297,8 @@ fn run_engine(
         /// page rebuilt every node. It is now about a millisecond — `wiring::kept` has the
         /// measurement and the reasoning, including why the key is the whole question.
         trees: gmuse::wiring::kept::Trees,
+        /// **What the MIDI controller is doing**, kept by its thread for `midi.get` (#607).
+        midi: Arc<std::sync::Mutex<gmuse::wiring::midi::Status>>,
         /// **Which fold a query's page came from** — §7.11's `library_version`, #261.
         ///
         /// The same counter the announcer bumps and the audio engine watches, so a client
@@ -4313,6 +4315,12 @@ fn run_engine(
                 ),
 
                 Call::TimeNow => Ok(serde_json::json!({ "engine_now_ns": self.now_ns() })),
+                Call::MidiGet => {
+                    let said = self.midi.lock().map(|s| s.clone()).unwrap_or_default();
+                    serde_json::to_value(said).map_err(|e| {
+                        RpcError::new(gmuse_proto::error::code::INTERNAL, e.to_string())
+                    })
+                }
 
                 // **Reachable, and refusing honestly.** §8.4's write surface is
                 // named and typed; what is not built is the engine's librarian
@@ -4928,6 +4936,9 @@ fn run_engine(
             .load(std::sync::atomic::Ordering::Acquire),
         Vec::new(),
     );
+    // Off until the MIDI thread says otherwise, which is the answer for an engine that runs
+    // none (#607).
+    let midi_status = Arc::new(std::sync::Mutex::new(gmuse::wiring::midi::Status::default()));
     let engine = gmuse::engine::serve_with(
         &path,
         identity,
@@ -4940,6 +4951,7 @@ fn run_engine(
             moved: Arc::clone(&relay.moved),
             // Four: a picker alternates between a couple of shapes.
             trees: gmuse::wiring::kept::Trees::new(4),
+            midi: Arc::clone(&midi_status),
         }),
         lock,
     )
@@ -4995,6 +5007,8 @@ fn run_engine(
         gmuse::wiring::midi::start(
             Arc::clone(&control),
             gmuse::wiring::midi::Palette::of(&loaded.theme),
+            loaded.midi,
+            Arc::clone(&midi_status),
         )
         .map_err(|e| eprintln!("gmuse engine: MIDI not started: {e}"))
         .ok()

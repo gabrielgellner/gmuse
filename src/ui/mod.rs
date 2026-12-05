@@ -5327,6 +5327,7 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         // engine outlives any one view, so the ordinary quit leaves music playing — which is
         // right, and is also why there has to be a second one.
         Command::QuitAll { force } => quit_all(ui, force),
+        Command::Midi => show_midi(ui),
     }
 }
 
@@ -5347,6 +5348,28 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
 ///
 /// **Detached, this is just `:q`**, and says so rather than reporting a shutdown that no engine
 /// received.
+/// **`:midi`** (#607): asked of the engine, which drives the controller, and shown in the
+/// popup the keys use, any key dismissing it.
+fn show_midi(ui: &mut Ui) {
+    let Some(client) = ui.engine.clone() else {
+        ui.notify("no engine attached — the engine is what drives a MIDI controller");
+        return;
+    };
+    match client
+        .call_within(
+            gmuse_proto::request::method::MIDI_GET,
+            None,
+            std::time::Duration::from_secs(2),
+        )
+        .map_err(|e| e.to_string())
+        .and_then(|v| {
+            serde_json::from_value::<crate::wiring::midi::Status>(v).map_err(|e| e.to_string())
+        }) {
+        Ok(status) => ui.help = Some(status.lines()),
+        Err(e) => ui.notify(format!("the engine did not say what MIDI it has: {e}")),
+    }
+}
+
 fn quit_all(ui: &mut Ui, force: bool) {
     let Some(client) = ui.engine.clone() else {
         ui.quit = true;

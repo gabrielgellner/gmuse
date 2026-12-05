@@ -1258,6 +1258,9 @@ pub enum Command {
     /// **Refused while somebody else is attached**, because stopping the engine ends playback
     /// for every client rather than only this one — vim's `:qa` refuses over an unsaved buffer
     /// for the same reason, and takes `!` the same way.
+    /// **`:midi` — what MIDI controller is connected, and what each knob does** (#607), asked
+    /// of the engine, which is what drives it.
+    Midi,
     QuitAll {
         /// `:qa!` — stop the engine even though another client is attached.
         force: bool,
