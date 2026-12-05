@@ -51,8 +51,9 @@ use the `<leader>a g` keys, which work from any view.
    its **cue point**: a paused ghost takes its cue with it as it moves.
 3. **Cue deck b** where you want it to come in — on its first downbeat, usually — with b's own `<leader>b c`.
 4. **`<leader>a g x` plays the ghost**, and you hear deck a's outro in your headphones while the room still hears deck a
-   at 2:14. Start deck b against it on the downbeat (`<leader>b x`) and listen for where the phrases meet. b's EQ is
-   yours to practise with: b is on pfl with its fader down, so only you hear it. Its fader is not — see below.
+   at 2:14. Start deck b against it (`<leader>b x`) — with b synced it waits for the ghost's 1 and keeps its beat — and
+   listen for where the phrases meet. b's EQ is yours to practise with: b is on pfl with its fader down, so only you
+   hear it. Its fader is not — see below.
 5. **`<leader>a g c` takes the ghost back to its cue and pauses it.** Put b back on its cue too (`<leader>b c`, which
    returns a playing deck to its cue and pauses it), and go again.
 6. **When you have it, `<leader>a g g` takes the ghost away**, and the real moment comes round with the practice behind
@@ -78,8 +79,8 @@ away takes its loop with it.
 - **Deck b's channel is the real one.** Its fader puts it in the room, rehearsal or not — **keep b's fader down while
   you practise**, and hear it on pfl. A rehearsal that holds b out of the room, so its fader can be practised too, is a
   later step.
-- **Sync does not follow the ghost yet.** A synced deck b follows the real deck a, so in a rehearsal b is started by ear
-  against the ghost. Making b follow the ghost is the next step.
+- **Sync follows the ghost while it plays.** A synced deck b keeps the ghost's beat, not deck a's, and an armed b starts
+  on the ghost's 1 — so b comes in 1 on 1 against what you hear. Pause the ghost and b follows deck a again.
 - **On a key-locked deck the ghost is varispeed**: at a speed off 0% its pitch moves with the speed.
 - **Loading a track onto the deck takes its ghost away**, as it takes the hot cues.
 

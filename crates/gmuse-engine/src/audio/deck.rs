@@ -1177,6 +1177,19 @@ impl Decks {
 
     /// **How deck `i` moves this stretch**: at its own speed, or — synced — at the other's
     /// tempo, nudged or jumped onto its beat (#444). Clears sync where it cannot be kept.
+    /// **What deck `i` keeps time with on deck `j`**: where it is, in source frames, and whether
+    /// it plays — **its ghost while the ghost plays** (#531, `decks.md` §10 step 2), so in a
+    /// rehearsal the other deck's sync and synced start follow what the headphones hear and
+    /// not the room; the deck otherwise.
+    fn leader(&self, j: usize, shared: &[DeckShared; DECKS]) -> (f64, bool) {
+        let s = &shared[j];
+        if s.ghost.load(Ordering::Relaxed) && s.ghost_playing.load(Ordering::Relaxed) {
+            (self.decks[j].ghost.playhead, true)
+        } else {
+            (self.decks[j].playhead, s.playing.load(Ordering::Relaxed))
+        }
+    }
+
     fn plan(&mut self, i: usize, shared: &[DeckShared; DECKS]) -> Plan {
         let own = Plan {
             rate: shared[i].rate(),
@@ -1264,6 +1277,7 @@ impl Decks {
             return None;
         }
         let j = 1 - i;
+        let (their_head, leading) = self.leader(j, shared);
         let other = &self.decks[j];
         let me = &self.decks[i];
         let beat_of = || {
@@ -1273,8 +1287,8 @@ impl Decks {
             let my_grid = mine.grid?;
             let source = f64::from(theirs.rate);
             let step = plans[j].rate.max(0.0) * source / f64::from(device_rate.max(1));
-            let now = grid.beats_at(other.playhead / source);
-            let then = grid.beats_at((other.playhead + step * frames as f64) / source);
+            let now = grid.beats_at(their_head / source);
+            let then = grid.beats_at((their_head + step * frames as f64) / source);
             // **Where in its bar this deck is waiting** (#509), 0 its 1 to 3 its 4 — and only
             // where the two tempos are as is: at half or double a bar of one is not a bar of the
             // other, and the start stays on the next beat.
@@ -1289,8 +1303,7 @@ impl Decks {
             });
             Some((now, then, f64::from(grid.bar_phase), place))
         };
-        let waiting =
-            shared[i].sync.load(Ordering::Relaxed) && shared[j].playing.load(Ordering::Relaxed);
+        let waiting = shared[i].sync.load(Ordering::Relaxed) && leading;
         let (now, then, their_phase, place) = match beat_of() {
             Some(span) if waiting => span,
             _ => return Some(0),
@@ -1317,11 +1330,11 @@ impl Decks {
     fn keep_time(&mut self, i: usize, shared: &[DeckShared; DECKS]) -> Option<Plan> {
         use super::sync::{Correction, correct, follow, slip};
         let j = 1 - i;
+        let (their_head, leading) = self.leader(j, shared);
         let (me, other) = (&self.decks[i], &self.decks[j]);
         let (mine, theirs) = (me.buffer.as_ref()?, other.buffer.as_ref()?);
         let (my_grid, their_grid) = (mine.grid?, theirs.grid?);
         let playing = shared[i].playing.load(Ordering::Relaxed);
-        let leading = shared[j].playing.load(Ordering::Relaxed);
         if playing && !leading {
             // **Playing alone, it is the room**: it keeps the speed it had.
             let rate = me.held.unwrap_or_else(|| shared[i].rate());
@@ -1345,7 +1358,7 @@ impl Decks {
         let plan = if playing && leading {
             let behind = slip(
                 to.ratio,
-                beat(other, theirs, &their_grid),
+                their_grid.beats_at(their_head / f64::from(theirs.rate)),
                 beat(me, mine, &my_grid),
             );
             match correct(behind) {
@@ -2383,6 +2396,75 @@ mod tests {
         );
         let said = f64::from_bits(shared.decks[1].synced_rate.load(Ordering::Relaxed));
         assert!((said - 120.0 / 125.0).abs() < 1e-12, "it says {said}");
+    }
+
+    /// **In a rehearsal a synced deck follows the ghost** — #531, `decks.md` §10 step 2. Deck a
+    /// paused at its top, its ghost playing from 0.37 s (0.74 of a beat at 120); deck b at 120
+    /// synced and playing from its own top. Following deck a — paused — b would be the room and
+    /// keep its phase, a quarter of a beat off the ghost; following the ghost it is on the ghost's
+    /// beat within a two-hundredth. Worked out from the two playheads by hand. The instrument is
+    /// that the ghost moved and deck a did not, so only the ghost could have been followed.
+    #[test]
+    fn in_a_rehearsal_a_synced_deck_follows_the_ghost() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, measured(120.0, 0.0, 6, 1));
+        put(&mut handoff, DeckId::B, measured(120.0, 0.0, 6, 2));
+        run(&mut rt, 2, 1);
+        let (a, b) = (&shared.decks[0], &shared.decks[1]);
+        a.ghost.store(true, Ordering::Relaxed);
+        a.ghost_seek(0.37 * f64::from(DEVICE));
+        a.ghost_playing.store(true, Ordering::Relaxed);
+        b.sync.store(true, Ordering::Relaxed);
+        b.playing.store(true, Ordering::Relaxed);
+        run(&mut rt, 2, 200);
+        let ghost = f64::from_bits(a.ghost_at.load(Ordering::Relaxed)) / f64::from(DEVICE);
+        assert!(ghost > 1.5, "the ghost did not play: at {ghost} s");
+        assert_eq!(
+            a.playhead(),
+            0.0,
+            "deck a moved; the fixture wants it paused"
+        );
+        let beats = |seconds: f64| seconds * 120.0 / 60.0;
+        let d = beats(ghost) - beats(b.playhead() / f64::from(DEVICE));
+        let apart = d - d.round();
+        assert!(
+            apart.abs() < 0.005,
+            "deck b is {apart} of a beat off the ghost"
+        );
+    }
+
+    /// **In a rehearsal a synced start lands on the ghost's 1** — #531, and 1 on 1 as #509's
+    /// start does. Deck a paused, its ghost playing from 0.1 s at 120: its bars start at 0, 2 and
+    /// 4 s, so its next 1 is at 2.0 s, 1.9 s of playing later — frame 91,200. Deck b, synced,
+    /// cued on its own 1 and armed as the ghost starts, must begin on that frame, read back from
+    /// b's own playhead; following deck a, paused, it would have started at once.
+    #[test]
+    fn in_a_rehearsal_a_synced_start_lands_on_the_ghosts_beat() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, measured(120.0, 0.0, 4, 1));
+        put(&mut handoff, DeckId::B, measured(120.0, 0.0, 4, 2));
+        run(&mut rt, 2, 1);
+        let (a, b) = (&shared.decks[0], &shared.decks[1]);
+        a.ghost.store(true, Ordering::Relaxed);
+        a.ghost_seek(0.1 * f64::from(DEVICE));
+        run(&mut rt, 2, 1);
+        a.ghost_playing.store(true, Ordering::Relaxed);
+        b.sync.store(true, Ordering::Relaxed);
+        b.armed.store(true, Ordering::Relaxed);
+        let beat = (1.9 * f64::from(DEVICE)) as usize;
+        run(&mut rt, 2, beat / PERIOD);
+        assert!(
+            b.armed.load(Ordering::Relaxed) && !b.playing.load(Ordering::Relaxed),
+            "deck b started before the ghost's 1"
+        );
+        run(&mut rt, 2, 4);
+        assert!(b.playing.load(Ordering::Relaxed), "deck b never started");
+        let elapsed = (beat / PERIOD + 4) * PERIOD;
+        let began = elapsed as f64 - b.playhead();
+        assert!(
+            (began - beat as f64).abs() < 1e-6,
+            "deck b began at frame {began}, not {beat}"
+        );
     }
 
     /// **A mix goes back and forth in sync without a press per track** — #491. Deck b synced
