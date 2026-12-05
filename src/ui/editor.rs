@@ -353,6 +353,16 @@ pub fn cell_of(page: &Picture, cell: Cell, column: usize, lines: &[waveform::Lin
     }
 }
 
+/// **The focused target's loop** (#578): the ghost's own while the ghost is focused, else the
+/// deck's — the loop the keys change is the loop that is drawn.
+fn target_loop(d: &Deck, focus: Focus) -> Option<crate::audio::mixing::Loop> {
+    if focus.ghost() {
+        d.ghost_loop
+    } else {
+        d.looped
+    }
+}
+
 /// **The editor, in `area`** — #544, on the focused target's deck.
 pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing: &Mixing) {
     let theme = &ui.theme;
@@ -471,7 +481,10 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
     // pressed to where the target is now, whichever way round.
     let selection = ui
         .visual
-        .filter(|(on, _)| *on == focus)
+        // **On the deck it was begun on, deck or ghost** (#578): on a playing deck `v` is pressed
+        // on the deck and the first motion moves the focus to its ghost, which the selection
+        // follows.
+        .filter(|(on, _)| on.deck() == focus.deck())
         .map(|(_, anchor)| (anchor.min(target), anchor.max(target)));
     let page_of = |window: Window| Page {
         window,
@@ -480,7 +493,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         cue: d.cue,
         marks: d.marks,
         selection,
-        looped: d.looped.map(|l| (l.from, l.to, l.on)),
+        looped: target_loop(&d, focus).map(|l| (l.from, l.to, l.on)),
         columns,
         rows,
         cell: ui.cell,
@@ -684,8 +697,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
                 0.35,
             ))),
             lit: rgb(theme::Role::Waveform),
-            looped: d
-                .looped
+            looped: target_loop(&d, focus)
                 .filter(|l| l.on)
                 .map(|l| (l.from / length, l.to / length)),
             loop_ink: rgb(theme::Role::Loop),
@@ -1018,19 +1030,21 @@ fn readouts(
         )
     });
     // **And the loop** (#576): its stretch and its length in bars, or that it is kept, off.
-    let looped = d.looped.filter(|_| selection.is_none()).map(|l| {
-        let bars = d
-            .grid
-            .map(|grid| format!(" · {:.2} bars", (l.to - l.from) / (4.0 * grid.period())))
-            .unwrap_or_default();
-        format!(
-            "  loop{} {} – {}{bars}   ",
-            if l.on { "" } else { " off" },
-            clock(l.from),
-            clock(l.to)
-        )
-    });
-    let loop_style = if d.looped.is_some_and(|l| l.on) {
+    let looped = target_loop(d, focus)
+        .filter(|_| selection.is_none())
+        .map(|l| {
+            let bars = d
+                .grid
+                .map(|grid| format!(" · {:.2} bars", (l.to - l.from) / (4.0 * grid.period())))
+                .unwrap_or_default();
+            format!(
+                "  loop{} {} – {}{bars}   ",
+                if l.on { "" } else { " off" },
+                clock(l.from),
+                clock(l.to)
+            )
+        });
+    let loop_style = if target_loop(d, focus).is_some_and(|l| l.on) {
         theme.get(theme::Role::Loop)
     } else {
         dim

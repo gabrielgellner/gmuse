@@ -142,6 +142,9 @@ pub struct Deck {
     /// on; kept while off, for a reloop. `None` with none set.
     #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
     pub looped: Option<Loop>,
+    /// **Its ghost's loop** — #578, `loops.md` L-2: the ghost's own, as the deck's is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghost_loop: Option<Loop>,
 }
 
 /// **A deck's loop, as a view reads it** — #574.
@@ -325,6 +328,7 @@ mod tests {
             ghost_playing: false,
             phrase: 8,
             looped: None,
+            ghost_loop: None,
             cue: 0.0,
         };
         Mixing {

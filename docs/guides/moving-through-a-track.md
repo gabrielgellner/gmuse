@@ -114,8 +114,11 @@ next four bars looped, at the same place in them. **A beat or a bar's motion ins
 round; a bigger move — a phrase, a bar by number, a hot cue — leaves the loop, which turns off and is kept for `L`.
 
 A loop turned on from past its end goes back to it on the next beat, keeping the phase; from before its start the deck
-plays into it. A paused deck is put at the start. A loop is the deck's until the next load. A ghost's loop of its own is
-still to come (#578), so on a playing deck — where `v` and the motions are the ghost's — focus the deck first (`tab`).
+plays into it. A paused deck is put at the start. A loop is the deck's until the next load.
+
+**A ghost loops on its own.** Focused on a ghost, `L`, `<`, `>`, `(`, `)` are its loop's, and a playing deck's motions
+are its ghost's — so on a playing deck `v`, a few bars, `L` loops that passage **in your headphones** while the room
+hears the deck play on ([Rehearsing a mix](rehearsing-a-mix.md)). To loop the playing deck itself, focus it (`tab`).
 
 ## On a playing deck, the ghost moves
 

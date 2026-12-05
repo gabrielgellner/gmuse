@@ -4212,8 +4212,14 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         )) if ui.visual.is_some() => {
             let selected = ui.visual.take().and_then(|(on, anchor)| {
                 let mixing = ctx.player.and_then(|p| p.mixing())?;
-                let d = mixing.decks[on.deck().index()];
-                let here = if on.ghost() { d.ghost } else { d.at }?;
+                // **Ended where the focus is now** (#578): on a playing deck the motions moved
+                // its ghost, so the selection runs from where `v` was pressed to the ghost.
+                let now = mixing.focus;
+                if now.deck() != on.deck() {
+                    return None;
+                }
+                let d = mixing.decks[now.deck().index()];
+                let here = if now.ghost() { d.ghost } else { d.at }?;
                 Some((anchor.min(here), anchor.max(here)))
             });
             match selected {
@@ -15587,6 +15593,7 @@ mod tests {
             ghost_playing: false,
             phrase: 8,
             looped: None,
+            ghost_loop: None,
             cue: 0.0,
         };
         let noted = Noted::default();
@@ -15858,6 +15865,7 @@ mod tests {
             ghost_playing: false,
             phrase: 8,
             looped: None,
+            ghost_loop: None,
             cue: 0.0,
         };
         Mixing {
@@ -17371,6 +17379,97 @@ mod tests {
         assert!(
             !out.contains("⟳"),
             "the badge says a loop that is off:\n{out}"
+        );
+    }
+
+    /// **A selection follows its deck's focus to the ghost** — #578. On a playing deck `v` is
+    /// pressed on the deck, at 30 s, and the first motion moves the focus to its ghost, here at
+    /// 38 s: `L` loops 30 to 38 — the ghost's place, not the deck's, which has played on to 31 s.
+    #[test]
+    fn a_selection_follows_its_decks_focus_to_the_ghost() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        *noted.3.lock().unwrap() = Some(mixing);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        follow_the_meters(&mut ui, &ctx);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        press(&mut ui, &ctx, "v");
+        assert!(
+            ui.visual.is_some_and(|(on, _)| !on.ghost()),
+            "v was not begun on the deck"
+        );
+        {
+            let mut m = noted.3.lock().unwrap();
+            let m = m.as_mut().unwrap();
+            m.decks[0].at = Some(31.0);
+            m.decks[0].ghost = Some(38.0);
+            m.focus = crate::audio::mixing::Focus::of(crate::audio::deck::DeckId::A, true);
+        }
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "L");
+        assert_eq!(noted.asked()[before..], ["deck focused loop from 30 to 38"]);
+    }
+
+    /// **The ghost focused, its loop is the one drawn** — #578. The deck looping 0:40 to 0:48 and
+    /// its ghost 1:00 to 1:04: with the ghost focused, the rows say the ghost's and not the
+    /// deck's, and the badge says it loops; with its loop off, no `⟳` though the deck loops.
+    #[test]
+    fn the_ghost_focused_its_loop_is_the_one_drawn() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        mixing.focus = crate::audio::mixing::Focus::of(crate::audio::deck::DeckId::A, true);
+        mixing.decks[0].ghost = Some(61.0);
+        mixing.decks[0].looped = Some(crate::audio::mixing::Loop {
+            from: 40.0,
+            to: 48.0,
+            on: true,
+        });
+        mixing.decks[0].ghost_loop = Some(crate::audio::mixing::Loop {
+            from: 60.0,
+            to: 64.0,
+            on: true,
+        });
+        *noted.3.lock().unwrap() = Some(mixing);
+        noted.5.lock().unwrap()[0] = Some((0..512).map(|i| (i % 255) as u8).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        follow_the_meters(&mut ui, &ctx);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            out.contains("deck a ◆ ghost"),
+            "the ghost is not focused:\n{out}"
+        );
+        assert!(
+            out.contains("loop 1:00 – 1:04"),
+            "the ghost's loop is not said:\n{out}"
+        );
+        assert!(
+            !out.contains("loop 0:40"),
+            "the deck's loop is said for the ghost:\n{out}"
+        );
+        assert!(
+            out.contains("⟳"),
+            "the badge does not say the ghost loops:\n{out}"
+        );
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].ghost_loop = None;
+        let out = render(&ui, &ctx, 130, 34);
+        assert!(
+            !out.contains("⟳"),
+            "the badge says the deck's loop for the ghost:\n{out}"
         );
     }
 
