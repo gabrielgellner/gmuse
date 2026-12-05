@@ -45,6 +45,11 @@ so it never needs one. What M-2 does need:
 - **From what was written last.** A ring written as the knob turns can cross the turn in flight; measuring each turn
   from the value last written to that knob bounds the error to one step.
 - **Every bank's rings.** Each bank keeps its own values, so a bank change is answered by writing that bank's rings.
+- **Resolution is the step's, not MIDI's.** A turn is a step and the host decides what a step is worth, so 0–127 limits
+  only what the ring shows. A position knob moves a beat a step, or 10 ms held — about 1/8000 of a five-minute track,
+  against the ring's 1/128, which its 11 LEDs could not show finer anyway. The knob's own value stops at 0 and 127, so
+  at the very end of a track a further turn sends nothing; there is nowhere further to go. For more steps per turn the
+  Twister's own "High Resolution" sensitivity is there, and changes nothing here.
 
 **M-3. Push and hold is fine.** Turned, a knob is coarse; turned while held, it is fine. The step sizes are the knob's
 (§3), and the Twister's own fine-adjust mode is not used: the host knows what a step means for each target, the Twister
