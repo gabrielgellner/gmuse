@@ -8,21 +8,27 @@ would follow.
 ## 1. What the Twister is, measured on the unit
 
 Sixteen endless encoders in a 4×4 grid, each with a push switch, an 11-LED ring and an RGB segment at six o'clock; three
-side buttons each side; four virtual banks. Measured on this unit on 2026-12-05. The manual v1.01 and this unit
-disagree; v1.03 explains why, and agrees with the measurements (channels here are MIDI's 1–16; the manuals count from
-0):
+side buttons each side. gmuse runs it in **native mode** (#605), the open-source firmware's (DJ-TechTools/
+Midi_Fighter_Twister_Open_Source, `doc/NativeMode.md`, release 20260824): the host turns it on over SysEx and then sets
+every ring, ring style, detent and colour itself for as long as the device is connected, and nothing is written to its
+saved preset. Measured on this unit on 2026-12-05 after flashing that release, as documented (channels are MIDI's 1–16):
 
-| What                       | Message                                                 | Measured                                                                      |
-| -------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| A knob turned (bank 1)     | CC 0–15, channel 1, absolute 0–127                      | One or two values per detent; banks 2–4 are CC 16–63 per the manual           |
-| Set a knob's ring          | CC 0–15, channel 1, value 0–127                         | Works, and **sets the knob's own value** — its next turn counts from there    |
-| Set a knob's colour        | **Note on**, channel 2, note 0–15, velocity 1–126 = hue | v1.01's CC does nothing here; v1.03: colour follows the switch's own message  |
-| A knob pushed              | Note on/off, channel 2, note 0–15                       | This unit's preset; the factory's is CC 127/0 on channel 2, and both are read |
-| Animate its colour segment | CC 0–15, channel 3                                      | Value 50 flashes; the manual: 1–8 strobe, 9–16 pulse, 127 rainbow             |
-| Animate its ring           | CC 0–15, channel 6                                      | Value 50 flashes                                                              |
-| Change bank                | Note on, channel 4, notes 0–3                           | v1.03: the device announces its bank this way, and a host can force one       |
+| What                  | Message                                                | Measured                                                               |
+| --------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------- |
+| A knob turned         | CC 0–15, channel 1, **relative**: 64 ± clicks          | 65 and 63 a click, ±3 at the fastest; one 34 in 1,383, clamped         |
+| A knob pushed         | CC 0–15, channel 2, 127 and 0                          | As documented                                                          |
+| A side button pressed | CC 0–5, channel 3, 127 and 0                           | As documented; no longer a bank change                                 |
+| Set a knob's ring     | CC 0–15, channel 1, 0–127                              | The ring only: the knob has no value of its own in native mode         |
+| Native mode on, off   | `F0 00 01 79 06 00 01/00 F7`                           | Off is the saved preset again; lost on unplugging either way           |
+| A knob's ring style   | `F0 00 01 79 06 01 00 ii tt dd cc F7`                  | Bar (`tt` 1) or spread from 12 o'clock with a detent (3, `dd` 1)       |
+| A knob's colour       | `F0 00 01 79 06 01 01 ii rr gg bb F7`, seven bits each | Exact RGB, so the theme's colours                                      |
+| Which firmware        | The MIDI identity request, `F0 7E 7F 06 01 F7`         | The reply carries the date: this unit said 2019-10-02, then 2026-08-24 |
 
-The side buttons change bank (v1.03's default). Until a second mode exists (#608), a bank change is put back to bank 1.
+**Why native mode.** Before the flash, in its saved preset, the knobs sent absolute values, colour was a 126-step hue
+wheel sent as the switch's own message (a note on this unit, though the v1.01 manual says a CC), and ring style and
+detent lived in the preset, where the trim drew from the centre and the filter did not. #604 was built that way and
+worked; native mode does the same with nothing left to the preset. A device whose firmware predates native mode is told
+about in the engine's log and left alone.
 
 ## 2. The rules
 
@@ -32,26 +38,25 @@ never "the focused one": the hands learn a place on the grid, and a place that c
 they cannot learn. It also means the performance log's P-1 (`performance-log.md`) holds without anything new: what a
 knob did is logged as what it did.
 
-**M-2. The ring is the parameter, written back; a turn is read as its distance from it.** Every value the engine holds
-for a knob's target — a fader at 0.85, a filter at centre — is written to that knob's ring, and writing a ring sets the
-knob's own value. So the knob always agrees with the engine, and the next turn arrives as that value plus or minus a
-step: the step is what is applied. No soft takeover (§9.5) is needed, because a knob is never out of step with what it
-controls — a fader moved from the keyboard moves its ring, and the next turn continues from there.
+**M-2. The ring is the parameter, written back; a turn is a step from where it stands.** Every value the engine holds
+for a knob's target — a fader at 0.85, a filter at centre — is written to that knob's ring, so the knob always shows the
+engine. In native mode a turn arrives as a number of clicks, and the step is what is applied: from the knob's own
+running value while it turns, and from the engine's once it has rested 300 ms, so a fader moved from the keyboard is
+where the next turn starts. No soft takeover (§9.5) is needed, because a knob is never out of step with what it
+controls.
 
 Takeover exists for a control the host **cannot move**: an ordinary pot or fader, which stays where the hand left it
-while the value changes under it, and would jump the value back on its next touch. The Twister's encoders can be moved,
-so it never needs one. What M-2 does need:
+while the value changes under it, and would jump the value back on its next touch. The Twister's encoders are endless
+and its rings are the host's, so it never needs one. What M-2 does need:
 
-- **The step, not the number.** The ring has 128 positions, so a fader at 0.853 shows as 108; the turn's distance from
-  108 is added to 0.853, and nothing is rounded to the ring's resolution.
-- **From what was written last.** A ring written as the knob turns can cross the turn in flight; measuring each turn
-  from the value last written to that knob bounds the error to one step.
-- **Every bank's rings.** Each bank keeps its own values, so a bank change is answered by writing that bank's rings.
-- **Resolution is the step's, not MIDI's.** A turn is a step and the host decides what a step is worth, so 0–127 limits
-  only what the ring shows. A position knob moves a beat a step, or 10 ms held — about 1/8000 of a five-minute track,
-  against the ring's 1/128, which its 11 LEDs could not show finer anyway. The knob's own value stops at 0 and 127, so
-  at the very end of a track a further turn sends nothing; there is nowhere further to go. For more steps per turn the
-  Twister's own "High Resolution" sensitivity is there, and changes nothing here.
+- **The step, not the number.** The ring has 128 positions, so a fader at 0.853 shows as 108; a click is added to 0.853,
+  and nothing is rounded to the ring's resolution.
+- **No ring written under a turning knob.** The engine publishes at most thirty times a second, so mid-turn it can still
+  say a value a few clicks old; a knob's ring follows the engine only once the knob has rested.
+- **Resolution is the step's, not MIDI's.** A turn is clicks and the host decides what a click is worth, so 0–127 limits
+  only what the ring shows. A position knob moves a beat a click, or 10 ms held — about 1/8000 of a five-minute track,
+  against the ring's 1/128, which its 11 LEDs could not show finer anyway. Endless, a knob has no end of travel: at a
+  track's end a further turn is simply held at the end.
 
 **M-3. Push and hold is fine.** Turned, a knob is coarse; turned while held, it is fine. The step sizes are the knob's
 (§3), and the Twister's own fine-adjust mode is not used: the host knows what a step means for each target, the Twister
@@ -65,10 +70,9 @@ looping — each shows on the knob that does it (§4). The UI's rule holds here 
 configuration; unplugged and plugged back, it is set up again — rings, colours and all. The layout is data, kept where
 key bindings are (`config.toml`, as command strings), so changing a knob is a line of config and not a rebuild.
 
-**gmuse owns the device** — decided 2026-12-05: the Twister's main use is this, so gmuse may write its saved
-configuration over SysEx on connecting (detent, indicator style, switch type; #605) rather than living with whatever
-preset it was left in. Until then it reads both forms a push can take, so a factory reset or a firmware update changes
-nothing.
+**gmuse owns the device** — decided 2026-12-05: the Twister's main use is this, so gmuse runs it in native mode and sets
+everything itself — ring style, detent, colour, every ring — rather than living with whatever preset it was left in.
+Native mode keeps none of it: unplugged, the device is its saved preset again, so nothing gmuse does is left behind.
 
 ## 3. The layout
 
@@ -123,9 +127,9 @@ as `params`, is written to the rings and colours when it changes, at most at the
 3. **Fine and position**: held-for-fine (M-3), the tempo and position knobs, the ghost rule.
 4. **The layout in config**: knobs rebindable as command strings; `:midi` saying what is connected and what each knob
    does.
-5. **Later**: bank 2 for loops and hot cues; MIDI clock out at the playing deck's tempo, so a pulse or strobe is in
-   time; the render step's schedule (§9.3, `performance-log.md` P-6) for controls that want sample accuracy; MIDI learn
-   (§9.2).
+5. **Later**: controller modes — a deck/transport mode for loops and ghosts, chosen by a side button or by the app
+   (#608); MIDI clock out at the playing deck's tempo, so a pulse or strobe is in time; the render step's schedule
+   (§9.3, `performance-log.md` P-6) for controls that want sample accuracy; MIDI learn (§9.2).
 
 ## 7. Open
 

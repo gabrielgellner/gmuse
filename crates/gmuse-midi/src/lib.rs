@@ -34,8 +34,11 @@ pub struct Port {
 impl Port {
     /// Open the first device whose name contains `name`, both ways.
     pub fn open(name: &str) -> Result<Self, MidiError> {
-        let input =
+        let mut input =
             midir::MidiInput::new("gmuse").map_err(|e| MidiError::Unavailable(e.to_string()))?;
+        // **SysEx in, too.** midir drops it by default, and a device's identity reply — which
+        // firmware it runs, and so whether it has native mode — is SysEx.
+        input.ignore(midir::Ignore::None);
         let output =
             midir::MidiOutput::new("gmuse").map_err(|e| MidiError::Unavailable(e.to_string()))?;
         let found_in = input

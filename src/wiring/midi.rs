@@ -1,11 +1,16 @@
-//! **The Midi Fighter Twister, wired to the decks** — `docs/design/midi.md`, #604.
+//! **The Midi Fighter Twister, wired to the decks** — `docs/design/midi.md`, #604, #605.
 //!
 //! [`Twister`] is the whole of the mapping and touches nothing: an input and the engine's
-//! mixing in, the deck verbs to send and the bytes to write out. [`start`] is the thread
-//! that holds the port, finds the device again when it comes back, and does the sending.
+//! mixing in, the deck verbs to send and the bytes to write out. [`start`] is the thread that
+//! holds the port, finds the device again when it comes back, and every twentieth of a second
+//! shows the device what the engine holds.
 //!
-//! Tempo and position are on the layout but do nothing yet (#606): turned, their ring is
-//! written back to where the engine is, so a knob that is not bound says so by not moving.
+//! The device runs in **native mode** (#605): gmuse turns it on, sets every knob's ring style
+//! and colour, and writes every ring. A device whose firmware predates native mode is told
+//! about and left alone, because without it the knobs cannot be read as steps.
+//!
+//! Tempo and position are on the layout but do not move yet (#606): turned, their ring is
+//! put back where the engine is, so a knob that is not bound says so by not moving.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,7 +20,7 @@ use gmuse_engine::audio::deck::DeckId;
 use gmuse_engine::audio::mixing::Mixing;
 use gmuse_engine::engine::control::{Ask, Control};
 use gmuse_engine::instruction::{DeckOp, Fader, Instruction, Switch};
-use gmuse_midi::twister::{self, Input};
+use gmuse_midi::twister::{self, Input, Ring};
 
 /// What a knob is for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,7 +78,7 @@ impl Does {
     /// The range a full sweep of the ring covers — the engine's own bounds for each.
     fn range(self) -> (f64, f64) {
         match self {
-            Does::Fader => (0.0, 1.0),
+            Does::Fader | Does::Position => (0.0, 1.0),
             Does::Trim => (
                 f64::from(gmuse_engine::audio::deck::TRIM_DB.0),
                 f64::from(gmuse_engine::audio::deck::TRIM_DB.1),
@@ -84,11 +89,19 @@ impl Does {
                 *gmuse_engine::audio::SPEED_RANGE.start(),
                 *gmuse_engine::audio::SPEED_RANGE.end(),
             ),
-            Does::Position => (0.0, 1.0),
         }
     }
 
-    /// The engine's value for this, on this deck.
+    /// How the ring draws it (M-4): from nothing, or out from a middle that is its rest.
+    fn ring(self) -> Ring {
+        match self {
+            Does::Fader | Does::Position => Ring::Bar,
+            Does::Trim | Does::Band(_) | Does::Filter | Does::Tempo => Ring::Centred,
+        }
+    }
+
+    /// The engine's value for this, on this deck. A position is the ghost's while there is
+    /// one, since that is where a position knob works on a playing deck.
     fn value(self, deck: DeckId, mixing: &Mixing) -> Option<f64> {
         let d = &mixing.decks[deck_index(deck)];
         Some(match self {
@@ -99,7 +112,7 @@ impl Does {
             Does::Band(Band::High) => f64::from(d.eq.high),
             Does::Filter => f64::from(d.filter),
             Does::Tempo => d.rate,
-            Does::Position => d.at? / d.length.filter(|l| *l > 0.0)?,
+            Does::Position => d.ghost.or(d.at)? / d.length.filter(|l| *l > 0.0)?,
         })
     }
 
@@ -123,17 +136,46 @@ fn deck_index(deck: DeckId) -> usize {
     }
 }
 
+/// **The colours a knob can show** (M-4), from the theme, so the controller and the screen
+/// are dressed by one file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palette {
+    pub decks: [[u8; 3]; 2],
+    pub ghost: [u8; 3],
+    pub looping: [u8; 3],
+}
+
+impl Palette {
+    pub fn of(theme: &crate::ui::theme::Theme) -> Self {
+        use crate::ui::theme::{Role, rgb_of};
+        let fg = |role| rgb_of(theme.get(role).fg);
+        Palette {
+            decks: [fg(Role::DeckA), fg(Role::DeckB)],
+            ghost: fg(Role::Ghost),
+            looping: fg(Role::Loop),
+        }
+    }
+}
+
+/// `share` of the way from `colour` to white: brighter, and still the same hue.
+fn brighter([r, g, b]: [u8; 3], share: f32) -> [u8; 3] {
+    let up = |c: u8| (f32::from(c) + (255.0 - f32::from(c)) * share) as u8;
+    [up(r), up(g), up(b)]
+}
+
 /// **How long a knob must rest before the engine's value is believed over its own** —
 /// `midi.md` M-2. While a knob turns, its own running value is the truth: the engine
-/// publishes at most thirty times a second, so a fast turn would otherwise be measured
-/// from a value a few steps old. Once it rests, the engine's is: something else — a key, a
-/// view — may have moved it.
+/// publishes at most thirty times a second, so a fast turn would otherwise be measured from a
+/// value a few steps old. Once it rests, the engine's is: something else — a key, a view —
+/// may have moved it, and the ring follows.
 const REST: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Default, Clone, Copy)]
 struct State {
-    /// What was last written to the ring, which is the knob's own value now.
+    /// What was last written to the ring.
     written: Option<u8>,
+    /// What was last written to the colour.
+    colour: Option<[u8; 3]>,
     /// The value this knob last set, while it is being turned.
     value: f64,
     turned: Option<Instant>,
@@ -145,88 +187,164 @@ struct State {
 #[derive(Debug, Default, PartialEq)]
 pub struct Out {
     pub ops: Vec<(DeckId, DeckOp)>,
-    pub send: Vec<[u8; 3]>,
+    pub send: Vec<Vec<u8>>,
+    /// Something to say in the engine's log.
+    pub note: Option<String>,
 }
 
 /// **The mapping, with nothing attached** — an input and the mixing in, verbs and bytes out.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Twister {
+    palette: Palette,
     knobs: [State; 16],
+    /// Whether the device is in native mode, which is only once its firmware has said it can.
+    native: bool,
 }
 
 impl Twister {
-    /// **Bank 1, and every ring written from the engine**: on connecting, on coming back
-    /// (M-2, M-5), and when a side button has moved the device to a bank nothing is bound in
-    /// yet (#608) — where every knob would be dead and every colour another bank's.
-    pub fn setup(&mut self, mixing: Option<&Mixing>) -> Vec<[u8; 3]> {
-        std::iter::once(twister::bank(0))
-            .chain(
-                (0..twister::KNOBS)
-                    .map(|k| self.write(k, mixing.and_then(|m| self.engine_value(k, m)))),
-            )
-            .collect()
+    pub fn new(palette: Palette) -> Self {
+        Twister {
+            palette,
+            knobs: [State::default(); 16],
+            native: false,
+        }
     }
 
-    fn engine_value(&self, k: u8, mixing: &Mixing) -> Option<f64> {
+    /// What to send on connecting: the question whose answer decides the rest.
+    pub fn connect(&mut self) -> Vec<Vec<u8>> {
+        *self = Twister::new(self.palette);
+        vec![twister::identity_request()]
+    }
+
+    /// **Native mode, and every knob set up from the engine** (M-2, M-4, M-5).
+    fn setup(&mut self, mixing: Option<&Mixing>) -> Vec<Vec<u8>> {
+        self.native = true;
+        self.knobs = [State::default(); 16];
+        let mut out = vec![twister::native_mode(true)];
+        for k in 0..twister::KNOBS {
+            out.push(twister::ring_style(k, LAYOUT[usize::from(k)].does.ring()));
+        }
+        out.extend(self.refresh(mixing, None));
+        out
+    }
+
+    fn engine_value(k: u8, mixing: &Mixing) -> Option<f64> {
         let knob = LAYOUT[usize::from(k)];
         knob.does.value(knob.deck, mixing)
     }
 
-    /// Write knob `k`'s ring for `value`, or the middle when there is none.
-    fn write(&mut self, k: u8, value: Option<f64>) -> [u8; 3] {
+    /// The ring position for knob `k` showing `value`, or the middle when there is none.
+    fn ring_at(k: u8, value: Option<f64>) -> u8 {
         let (lo, hi) = LAYOUT[usize::from(k)].does.range();
-        let at = value.map_or(twister::TOP / 2, |v| twister::ring_of(v, lo, hi));
-        self.knobs[usize::from(k)].written = Some(at);
-        twister::ring(k, at)
+        value.map_or(twister::TOP / 2, |v| twister::ring_of(v, lo, hi))
+    }
+
+    /// **The colour knob `k` shows** (M-4): its deck's, brighter while that deck is in the
+    /// headphones on its fader, dark while its band is killed, and on a position knob the
+    /// loop's while the deck loops or the ghost's while it has one.
+    fn colour_of(&self, k: u8, mixing: Option<&Mixing>) -> [u8; 3] {
+        let knob = LAYOUT[usize::from(k)];
+        let base = self.palette.decks[deck_index(knob.deck)];
+        let Some(m) = mixing else {
+            return base;
+        };
+        let d = &m.decks[deck_index(knob.deck)];
+        match knob.does {
+            Does::Fader if d.pfl => brighter(base, 0.6),
+            Does::Band(_) if Self::engine_value(k, m) == Some(0.0) => [0, 0, 0],
+            Does::Position if d.looped.is_some_and(|l| l.on) => self.palette.looping,
+            Does::Position if d.ghost.is_some() => self.palette.ghost,
+            _ => base,
+        }
+    }
+
+    /// **Show the device what the engine holds** — the rings of knobs at rest, and every
+    /// colour, each only when it changed. `now` is `None` to write every knob regardless.
+    pub fn refresh(&mut self, mixing: Option<&Mixing>, now: Option<Instant>) -> Vec<Vec<u8>> {
+        if !self.native {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for k in 0..twister::KNOBS {
+            let state = self.knobs[usize::from(k)];
+            let resting = match (now, state.turned) {
+                (Some(now), Some(t)) => now.duration_since(t) >= REST,
+                _ => true,
+            };
+            if resting {
+                let at = Self::ring_at(k, mixing.and_then(|m| Self::engine_value(k, m)));
+                if state.written != Some(at) {
+                    self.knobs[usize::from(k)].written = Some(at);
+                    out.push(twister::ring(k, at).to_vec());
+                }
+            }
+            let colour = self.colour_of(k, mixing);
+            if state.colour != Some(colour) {
+                self.knobs[usize::from(k)].colour = Some(colour);
+                out.push(twister::colour(k, colour));
+            }
+        }
+        out
     }
 
     /// Read one input against the engine's mixing as last published.
     pub fn input(&mut self, input: Input, mixing: Option<&Mixing>, now: Instant) -> Out {
         match input {
-            Input::Turn { knob: k, value } => self.turn(k, value, mixing, now),
+            Input::Firmware(date) if date >= twister::NATIVE_SINCE => Out {
+                send: self.setup(mixing),
+                note: Some(format!(
+                    "{} in native mode (firmware {date})",
+                    twister::NAME
+                )),
+                ..Out::default()
+            },
+            Input::Firmware(date) => Out {
+                note: Some(format!(
+                    "{}'s firmware ({date}) has no native mode, so it is left alone: flash \
+                     release 20260824 of DJ TechTools' open-source firmware (docs/design/midi.md)",
+                    twister::NAME
+                )),
+                ..Out::default()
+            },
+            _ if !self.native => Out::default(),
+            Input::Turn { knob: k, by } => self.turn(k, by, mixing, now),
             Input::Push {
                 knob: k,
                 down: true,
             } => self.push(k, mixing),
-            Input::Push { down: false, .. } => Out::default(),
-            Input::Bank(0) => Out::default(),
-            Input::Bank(_) => Out {
-                ops: Vec::new(),
-                send: self.setup(mixing),
-            },
+            Input::Push { down: false, .. } | Input::Side { .. } => Out::default(),
         }
     }
 
-    /// **A turn is its distance from what was written** (M-2): the step is what is applied,
-    /// so nothing is rounded to the ring's 128 positions.
-    fn turn(&mut self, k: u8, value: u8, mixing: Option<&Mixing>, now: Instant) -> Out {
+    /// **A turn is a step from where the knob stands** (M-2): the knob's own running value
+    /// while it turns, the engine's once it has rested.
+    fn turn(&mut self, k: u8, by: i8, mixing: Option<&Mixing>, now: Instant) -> Out {
         let knob = LAYOUT[usize::from(k)];
-        let engine = mixing.and_then(|m| self.engine_value(k, m));
-        let state = self.knobs[usize::from(k)];
+        let engine = mixing.and_then(|m| Self::engine_value(k, m));
         if knob.does.set(0.0).is_none() {
             // Not bound yet: put the ring back where the engine is.
+            let at = Self::ring_at(k, engine);
+            self.knobs[usize::from(k)].written = Some(at);
             return Out {
-                ops: Vec::new(),
-                send: vec![self.write(k, engine)],
+                send: vec![twister::ring(k, at).to_vec()],
+                ..Out::default()
             };
         }
+        let state = self.knobs[usize::from(k)];
         let (lo, hi) = knob.does.range();
         let resting = state.turned.is_none_or(|t| now.duration_since(t) >= REST);
         let from = match (resting, engine) {
             (true, Some(engine)) => engine,
             _ => state.value,
         };
-        // Never written means nothing to measure from: take the ring as it stands as the
-        // engine's value, so the first turn moves nothing and the next ones count.
-        let written = state.written.unwrap_or(value);
-        let steps = f64::from(value) - f64::from(written);
         let unit = (hi - lo) / f64::from(twister::TOP);
-        let next = (from + steps * unit).clamp(lo, hi);
+        let next = (from + f64::from(by) * unit).clamp(lo, hi);
 
+        let at = Self::ring_at(k, Some(next));
         let slot = &mut self.knobs[usize::from(k)];
         slot.value = next;
         slot.turned = Some(now);
-        let ring = self.write(k, Some(next));
+        slot.written = Some(at);
         Out {
             ops: knob
                 .does
@@ -234,14 +352,15 @@ impl Twister {
                 .map(|op| (knob.deck, op))
                 .into_iter()
                 .collect(),
-            send: vec![ring],
+            send: vec![twister::ring(k, at).to_vec()],
+            note: None,
         }
     }
 
     /// A push: headphones for a fader, 0 dB for a trim, a kill for a band, centre for a filter.
     fn push(&mut self, k: u8, mixing: Option<&Mixing>) -> Out {
         let knob = LAYOUT[usize::from(k)];
-        let engine = mixing.and_then(|m| self.engine_value(k, m));
+        let engine = mixing.and_then(|m| Self::engine_value(k, m));
         let (op, value) = match knob.does {
             Does::Fader => (Some(DeckOp::Pfl(Switch::Flip)), engine),
             Does::Trim => (Some(DeckOp::Trim(0.0)), Some(0.0)),
@@ -260,43 +379,53 @@ impl Twister {
             }
             Does::Tempo | Does::Position => (None, engine),
         };
-        // A push sets the value outright, so the next turn counts from it at once.
+        // A push sets the value outright: the next turn counts from it, and the ring and
+        // colour follow at the next refresh, from the engine.
         let slot = &mut self.knobs[usize::from(k)];
         if let Some(v) = value {
             slot.value = v;
         }
         slot.turned = None;
-        let ring = self.write(k, value);
         Out {
             ops: op.map(|op| (knob.deck, op)).into_iter().collect(),
-            send: vec![ring],
+            ..Out::default()
         }
     }
 }
 
+/// How often the thread shows the device what the engine holds: the views' thirty a second,
+/// near enough, and nothing written that has not changed.
+const REFRESH: Duration = Duration::from_millis(50);
+
 /// **The thread that holds the Twister** — found by name, set up on arrival, found again
-/// after it goes (M-5). Runs for the life of the engine; nothing it does can stop it.
-pub fn start(control: Arc<Control>) -> std::io::Result<std::thread::JoinHandle<()>> {
+/// after it goes (M-5). Runs for the life of the engine.
+pub fn start(
+    control: Arc<Control>,
+    palette: Palette,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("gmuse-midi".into())
-        .spawn(move || hold(&control))
+        .spawn(move || hold(&control, palette))
 }
 
-fn hold(control: &Control) {
+fn hold(control: &Control, palette: Palette) {
     let facts = control.facts();
     let mixing = || facts.mixing.lock().ok().and_then(|m| m.clone());
     let mut port: Option<gmuse_midi::Port> = None;
-    let mut twister = Twister::default();
+    let mut twister = Twister::new(palette);
+    let mut looked = Instant::now();
+    let send = |port: &mut gmuse_midi::Port, all: Vec<Vec<u8>>| {
+        for bytes in all {
+            let _ = port.send(&bytes);
+        }
+    };
     loop {
         let Some(open) = port.as_mut() else {
             if gmuse_midi::Port::present(twister::NAME) {
                 match gmuse_midi::Port::open(twister::NAME) {
                     Ok(mut opened) => {
                         eprintln!("gmuse engine: {} connected", twister::NAME);
-                        twister = Twister::default();
-                        for bytes in twister.setup(mixing().as_ref()) {
-                            let _ = opened.send(&bytes);
-                        }
+                        send(&mut opened, twister.connect());
                         port = Some(opened);
                     }
                     Err(e) => eprintln!("gmuse engine: {e}"),
@@ -307,23 +436,29 @@ fn hold(control: &Control) {
             }
             continue;
         };
-        match open.messages().recv_timeout(Duration::from_secs(1)) {
+        match open.messages().recv_timeout(REFRESH) {
             Ok(bytes) => {
                 let Some(input) = twister::read(&bytes) else {
                     continue;
                 };
                 let out = twister.input(input, mixing().as_ref(), Instant::now());
+                if let Some(note) = out.note {
+                    eprintln!("gmuse engine: {note}");
+                }
                 for (deck, op) in out.ops {
                     control.ask(Ask::Do(Instruction::Deck(deck, op)));
                 }
-                for bytes in out.send {
-                    let _ = open.send(&bytes);
-                }
+                send(open, out.send);
             }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                if !gmuse_midi::Port::present(twister::NAME) {
-                    eprintln!("gmuse engine: {} disconnected", twister::NAME);
-                    port = None;
+                let shown = twister.refresh(mixing().as_ref(), Some(Instant::now()));
+                send(open, shown);
+                if looked.elapsed() >= Duration::from_secs(1) {
+                    looked = Instant::now();
+                    if !gmuse_midi::Port::present(twister::NAME) {
+                        eprintln!("gmuse engine: {} disconnected", twister::NAME);
+                        port = None;
+                    }
                 }
             }
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => port = None,
@@ -335,7 +470,13 @@ fn hold(control: &Control) {
 mod tests {
     use super::*;
 
-    /// The ui's mixing fixture, with deck a's fader, trim, mid and filter set as given.
+    const PALETTE: Palette = Palette {
+        decks: [[0, 0, 200], [200, 100, 0]],
+        ghost: [250, 0, 250],
+        looping: [0, 200, 200],
+    };
+
+    /// The ui's mixing fixture, with deck a's fader and mid set as given.
     fn mixing(fader: f32, mid: f32) -> Mixing {
         let mut m = crate::ui::tests::a_mixing();
         m.decks[0].fader = fader;
@@ -343,9 +484,17 @@ mod tests {
         m
     }
 
+    /// A Twister that has answered with native firmware, as it does on connecting.
+    fn native(m: &Mixing) -> (Twister, Out) {
+        let mut t = Twister::new(PALETTE);
+        let out = t.input(Input::Firmware(20260824), Some(m), Instant::now());
+        (t, out)
+    }
+
     const A_FADER: u8 = 0;
     const A_MID: u8 = 5;
     const A_TEMPO: u8 = 8;
+    const A_POSITION: u8 = 12;
 
     fn fader_to(out: &Out) -> Option<f32> {
         out.ops.iter().find_map(|(deck, op)| match (deck, op) {
@@ -354,54 +503,91 @@ mod tests {
         })
     }
 
-    /// **A turn is its distance from the ring as written** — M-2.
+    /// **Native firmware is set up; old firmware is told about and left alone.**
     ///
-    /// The engine's fader is 0.5, so setup writes ring 64; the knob then reports 66, two
-    /// steps on, and the fader goes to 0.5 plus two steps — not to wherever 66 lies on its own.
-    /// The instrument is the ring setup wrote, read from the bytes rather than assumed.
+    /// The instrument is the old firmware's half: nothing sent and a turn ignored, so "set
+    /// up" is the firmware's doing rather than something every answer gets.
     #[test]
-    fn a_turn_moves_by_its_distance_from_the_ring_as_written() {
+    fn native_firmware_is_set_up_and_old_firmware_is_left_alone() {
         let m = mixing(0.5, 1.0);
-        let mut t = Twister::default();
-        let setup = t.setup(Some(&m));
-        assert_eq!(setup[0], twister::bank(0), "setup starts on bank 1");
+        let (_t, out) = native(&m);
+        assert_eq!(out.send.first(), Some(&twister::native_mode(true)));
+        assert!(out.send.contains(&twister::ring_style(A_FADER, Ring::Bar)));
         assert!(
-            setup.contains(&twister::ring(A_FADER, 64)),
-            "the fader's ring was not written at 0.5: {setup:?}"
+            out.send
+                .contains(&twister::ring_style(A_MID, Ring::Centred))
+        );
+        assert!(
+            out.send.contains(&twister::ring(A_FADER, 64).to_vec()),
+            "the fader's ring at 0.5"
+        );
+        assert!(
+            out.send
+                .contains(&twister::colour(A_FADER, PALETTE.decks[0]))
+        );
+        assert!(
+            out.send.contains(&twister::colour(3, PALETTE.decks[1])),
+            "deck b's fader is b's"
         );
 
-        let now = Instant::now();
+        let mut old = Twister::new(PALETTE);
+        let said = old.input(Input::Firmware(20191002), Some(&m), Instant::now());
+        assert!(
+            said.send.is_empty(),
+            "old firmware was sent {:?}",
+            said.send
+        );
+        assert!(said.note.is_some_and(|n| n.contains("20260824")));
+        let turned = old.input(
+            Input::Turn {
+                knob: A_FADER,
+                by: 3,
+            },
+            Some(&m),
+            Instant::now(),
+        );
+        assert_eq!(
+            turned,
+            Out::default(),
+            "a knob on old firmware moved a deck"
+        );
+    }
+
+    /// **A turn is a step from the engine's value** — 0.5 and three clicks on is 0.5 plus three
+    /// steps, and its ring is written to where that lies.
+    #[test]
+    fn a_turn_steps_from_the_engines_value() {
+        let m = mixing(0.5, 1.0);
+        let (mut t, _) = native(&m);
         let out = t.input(
             Input::Turn {
                 knob: A_FADER,
-                value: 66,
+                by: 3,
             },
             Some(&m),
-            now,
+            Instant::now(),
         );
         let to = fader_to(&out).expect("a turn of the fader moves the fader");
         assert!(
-            (f64::from(to) - (0.5 + 2.0 / 127.0)).abs() < 1e-6,
+            (f64::from(to) - (0.5 + 3.0 / 127.0)).abs() < 1e-6,
             "went to {to}"
         );
-        assert_eq!(out.send, vec![twister::ring(A_FADER, 66)]);
+        assert_eq!(
+            out.send,
+            vec![twister::ring(A_FADER, twister::ring_of(0.5 + 3.0 / 127.0, 0.0, 1.0)).to_vec()]
+        );
     }
 
     /// **While a knob turns, its own value; once it rests, the engine's** — M-2.
-    ///
-    /// The engine publishes at most thirty times a second, so mid-turn it can still say the
-    /// old value: the second turn must count from the first, not from the stale 0.5. And after
-    /// a rest, a fader moved from the keyboard to 0.2 is where the next turn starts.
     #[test]
     fn a_turning_knob_trusts_itself_and_a_resting_one_the_engine() {
         let stale = mixing(0.5, 1.0);
-        let mut t = Twister::default();
-        t.setup(Some(&stale));
+        let (mut t, _) = native(&stale);
         let now = Instant::now();
         t.input(
             Input::Turn {
                 knob: A_FADER,
-                value: 70,
+                by: 4,
             },
             Some(&stale),
             now,
@@ -409,23 +595,22 @@ mod tests {
         let second = t.input(
             Input::Turn {
                 knob: A_FADER,
-                value: 76,
+                by: 4,
             },
             Some(&stale),
             now + Duration::from_millis(20),
         );
         let to = f64::from(fader_to(&second).expect("moved"));
         assert!(
-            (to - (0.5 + 12.0 / 127.0)).abs() < 1e-6,
-            "the second turn counted from the stale engine value: {to}"
+            (to - (0.5 + 8.0 / 127.0)).abs() < 1e-6,
+            "the second turn counted from the stale value: {to}"
         );
 
         let moved = mixing(0.2, 1.0);
-        let ring = twister::ring_of(to, 0.0, 1.0);
         let later = t.input(
             Input::Turn {
                 knob: A_FADER,
-                value: ring + 1,
+                by: 1,
             },
             Some(&moved),
             now + Duration::from_secs(2),
@@ -437,10 +622,88 @@ mod tests {
         );
     }
 
+    /// **A resting knob's ring follows the engine** — a fader moved from the keyboard moves its
+    /// ring; a turning one is left alone, and nothing unchanged is written twice.
+    #[test]
+    fn a_resting_ring_follows_the_engine_and_a_turning_one_does_not() {
+        let m = mixing(0.5, 1.0);
+        let (mut t, _) = native(&m);
+        let now = Instant::now();
+        assert!(
+            t.refresh(Some(&m), Some(now)).is_empty(),
+            "nothing changed, and something was written"
+        );
+
+        let moved = mixing(0.25, 1.0);
+        let shown = t.refresh(Some(&moved), Some(now));
+        assert_eq!(
+            shown,
+            vec![twister::ring(A_FADER, twister::ring_of(0.25, 0.0, 1.0)).to_vec()]
+        );
+
+        t.input(
+            Input::Turn {
+                knob: A_FADER,
+                by: 1,
+            },
+            Some(&moved),
+            now,
+        );
+        let elsewhere = mixing(0.9, 1.0);
+        let during = t.refresh(Some(&elsewhere), Some(now + Duration::from_millis(50)));
+        assert!(
+            !during
+                .iter()
+                .any(|b| b.first() == Some(&0xB0) && b.get(1) == Some(&A_FADER)),
+            "a ring was written under a turning knob: {during:?}"
+        );
+    }
+
+    /// **Colour says what the knob is doing** (M-4): a killed band is dark, a fader in the
+    /// headphones brighter, a position knob the ghost's or the loop's.
+    #[test]
+    fn a_knobs_colour_says_what_it_is_doing() {
+        let m = mixing(1.0, 1.0);
+        let (mut t, _) = native(&m);
+        let now = Some(Instant::now());
+
+        let killed = mixing(1.0, 0.0);
+        assert!(
+            t.refresh(Some(&killed), now)
+                .contains(&twister::colour(A_MID, [0, 0, 0]))
+        );
+
+        let mut cueing = mixing(1.0, 0.0);
+        cueing.decks[0].pfl = true;
+        let shown = t.refresh(Some(&cueing), now);
+        assert!(
+            shown.contains(&twister::colour(A_FADER, brighter(PALETTE.decks[0], 0.6))),
+            "{shown:?}"
+        );
+
+        let mut ghosted = cueing.clone();
+        ghosted.decks[0].ghost = Some(10.0);
+        assert!(
+            t.refresh(Some(&ghosted), now)
+                .contains(&twister::colour(A_POSITION, PALETTE.ghost))
+        );
+
+        let mut looping = ghosted.clone();
+        looping.decks[0].looped = Some(gmuse_engine::audio::mixing::Loop {
+            from: 0.0,
+            to: 2.0,
+            on: true,
+        });
+        assert!(
+            t.refresh(Some(&looping), now)
+                .contains(&twister::colour(A_POSITION, PALETTE.looping))
+        );
+    }
+
     /// **A band's push kills it, and the next brings back the level it had** — not unity.
     #[test]
     fn a_pushed_band_is_killed_and_comes_back_to_its_level() {
-        let mut t = Twister::default();
+        let (mut t, _) = native(&mixing(1.0, 1.3));
         let killed = t.input(
             Input::Push {
                 knob: A_MID,
@@ -480,12 +743,11 @@ mod tests {
     #[test]
     fn an_unbound_knob_moves_nothing_and_springs_back() {
         let m = mixing(1.0, 1.0);
-        let mut t = Twister::default();
-        t.setup(Some(&m));
+        let (mut t, _) = native(&m);
         let out = t.input(
             Input::Turn {
                 knob: A_TEMPO,
-                value: 100,
+                by: 5,
             },
             Some(&m),
             Instant::now(),
@@ -494,28 +756,7 @@ mod tests {
         let (lo, hi) = Does::Tempo.range();
         assert_eq!(
             out.send,
-            vec![twister::ring(
-                A_TEMPO,
-                twister::ring_of(m.decks[0].rate, lo, hi)
-            )]
-        );
-    }
-
-    /// **A side button's bank change is undone** — no knob is bound in banks 2–4 yet (#608).
-    #[test]
-    fn a_bank_change_goes_back_to_bank_1_and_rewrites_the_rings() {
-        let m = mixing(1.0, 1.0);
-        let mut t = Twister::default();
-        let out = t.input(Input::Bank(1), Some(&m), Instant::now());
-        assert_eq!(out.send.first(), Some(&twister::bank(0)));
-        assert_eq!(
-            out.send.len(),
-            1 + usize::from(twister::KNOBS),
-            "every ring rewritten"
-        );
-        assert_eq!(
-            t.input(Input::Bank(0), Some(&m), Instant::now()),
-            Out::default()
+            vec![twister::ring(A_TEMPO, twister::ring_of(m.decks[0].rate, lo, hi)).to_vec()]
         );
     }
 
