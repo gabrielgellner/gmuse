@@ -105,7 +105,8 @@ away takes its loop with it.
   hear b on pfl; with `gr` it is out of the room, fader and all.
 - **Sync follows the ghost while it plays.** A synced deck b keeps the ghost's beat, not deck a's, and an armed b starts
   on the ghost's 1 — so b comes in 1 on 1 against what you hear. Pause the ghost and b follows deck a again.
-- **On a key-locked deck the ghost is varispeed**: at a speed off 0% its pitch moves with the speed.
+- **On a key-locked deck the ghost keeps its pitch too**, through a stretcher of its own — which costs what the deck's
+  does, about 3% of a core while the ghost plays.
 - **Loading a track onto the deck takes its ghost away**, as it takes the hot cues.
 
 ## From the line

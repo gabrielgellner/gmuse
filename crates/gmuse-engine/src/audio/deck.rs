@@ -822,6 +822,9 @@ struct Ghost {
     looping: Option<(f64, f64)>,
     loop_seen: u64,
     seam: Option<(f64, u32)>,
+    /// **Its own stretcher** (#534), made beside the deck's: a key-locked deck's ghost keeps
+    /// its pitch at the deck's speed, as the deck does.
+    lock: Option<KeyLock>,
 }
 
 impl Deck {
@@ -938,6 +941,7 @@ impl Decks {
             deck.fade = Some(Fade::new(rate));
             deck.ghost.fade = Some(Fade::new(rate));
             deck.lock = KeyLock::new(rate, frames);
+            deck.ghost.lock = KeyLock::new(rate, frames);
         }
         self.strips = (0..DECKS)
             .map(|_| super::strip::Strip::new(rate, BUS))
@@ -1619,6 +1623,7 @@ fn ghost(
         looping,
         loop_seen,
         seam,
+        lock,
     } = &mut deck.ghost;
     let (Some(buffer), Some(fade)) = (deck.buffer.as_ref(), fade.as_mut()) else {
         return false;
@@ -1631,6 +1636,19 @@ fn ghost(
         shared.ghost_done.store(asked, Ordering::Release);
         *playhead = f64::from_bits(shared.ghost_to.load(Ordering::Relaxed)).clamp(earliest, frames);
         // Unrelated audio either side, as a seek's: fade in rather than splice.
+        fade.cut();
+        if let Some(lock) = lock.as_mut() {
+            lock.running = false;
+        }
+    }
+    // **Key lock on or off** (#534), as the deck's (#482): the two sounds are a delay apart, so
+    // a change is a cut, and on is a start from where the ghost is.
+    let locked = shared.keylock.load(Ordering::Relaxed) && lock.is_some();
+    if let Some(lock) = lock.as_mut()
+        && lock.on != locked
+    {
+        lock.on = locked;
+        lock.running = false;
         fade.cut();
     }
     // **Its own transport**: on and playing. At the end it stops, as a deck does, and stays
@@ -1648,12 +1666,36 @@ fn ghost(
     };
     if fade.is_silent(target) {
         shared.ghost_at.store(playhead.to_bits(), Ordering::Relaxed);
+        // Stopped, it is fed nothing; it starts again from wherever the ghost plays from.
+        if let Some(lock) = lock.as_mut() {
+            lock.running = false;
+        }
         return false;
     }
     // **Round its own loop** (#578), as the deck goes round its.
     shared.ghost_loop.refresh(loop_seen, looping, frames);
     let step = rate.max(0.0) * f64::from(buffer.rate) / f64::from(device_rate.max(1));
-    let at = looped(buffer, device_rate, *playhead, step, *looping, seam, out);
+    // **Key-locked, through its own stretcher** (#534), round its loop as the deck's is.
+    let stretched = match lock.as_mut() {
+        Some(lock) if locked => stretch(lock, buffer, device_rate, rate, *playhead, *looping, out),
+        _ => false,
+    };
+    let at = if stretched {
+        let n = out.len() / BUS;
+        let next = (*playhead + step * n as f64).min(frames);
+        match *looping {
+            Some((from, to)) if *playhead < to && next >= to => {
+                let laps = ((next - to) / (to - from)).floor() + 1.0;
+                if let Some(lock) = lock.as_mut() {
+                    lock.feed -= laps * (to - from);
+                }
+                next - laps * (to - from)
+            }
+            _ => next,
+        }
+    } else {
+        looped(buffer, device_rate, *playhead, step, *looping, seam, out)
+    };
     *playhead = at;
     fade.apply(out, BUS, target, 1.0);
     shared.ghost_at.store(at.to_bits(), Ordering::Relaxed);
@@ -3479,6 +3521,47 @@ mod tests {
             (a.playhead() - want).abs() < 1.0,
             "the playhead is at {}, not {want}",
             a.playhead()
+        );
+    }
+
+    /// **A key-locked deck's ghost keeps its pitch too** — #534. The deck's own test, on its
+    /// ghost: a 1 kHz tone at 44.1 kHz, the deck key-locked at +8% and paused, its ghost playing
+    /// on a 48 kHz device — a second of the cue crosses zero a thousand times, not the 1,080
+    /// varispeed would, and the ghost moved at the deck's speed. The deck stays where it was,
+    /// so what was heard was the ghost.
+    #[test]
+    #[cfg(feature = "keylock")]
+    fn a_key_locked_decks_ghost_keeps_its_pitch_too() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, tone(1000.0, 44_100, 44_100 * 6, 1));
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        a.keylock.store(true, Ordering::Relaxed);
+        a.rate.store(f64::to_bits(1.08), Ordering::Relaxed);
+        a.ghost.store(true, Ordering::Relaxed);
+        a.ghost_seek(0.0);
+        a.ghost_playing.store(true, Ordering::Relaxed);
+        let periods = 3 * DEVICE as usize / PERIOD;
+        let out = run(&mut rt, 2, periods);
+        let frames = out.as_chunks::<2>().0;
+        let second = &frames[DEVICE as usize..2 * DEVICE as usize];
+        let heard = rises(second);
+        assert!(
+            heard.abs_diff(1000) <= 3,
+            "{heard} rises a second, not 1000 (1080 is varispeed)"
+        );
+        let loud = second.iter().fold(0.0f32, |m, [l, _]| m.max(l.abs()));
+        assert!(loud > 0.3, "the ghost came out at {loud}");
+        assert_eq!(
+            a.playhead(),
+            0.0,
+            "the deck moved; the fixture wants it paused"
+        );
+        let want = (periods * PERIOD) as f64 * 1.08 * 44_100.0 / f64::from(DEVICE);
+        let ghost = f64::from_bits(a.ghost_at.load(Ordering::Relaxed));
+        assert!(
+            (ghost - want).abs() < 1.0,
+            "the ghost is at {ghost}, not {want}"
         );
     }
 
