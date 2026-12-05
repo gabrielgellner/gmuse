@@ -548,11 +548,20 @@ pub fn detail(samples: &[f32], rate: u32) -> Overview {
 
 /// **A peak each `1 / per_second` of a second**, 255 full scale — the detail's and the fine
 /// overview's one rule (#468, #545).
+///
+/// **Bin `i` is the frames from `i × rate / per_second` to the next**, in whole numbers worked
+/// from the bin and not stepped by a rounded size. Stepped by `rate / per_second` frames, a
+/// thousandth of a second at 44.1 kHz was 44 frames, not 44.1 — every bin 0.23% short, so the
+/// waveform ran later than its grid the further into a track it was: 35 ms at 15 s, 0.4 s at
+/// three minutes, seen as beat lines drawn before their kicks.
 pub fn peaks_at(samples: &[f32], rate: u32, per_second: usize) -> Overview {
-    let per = (rate as usize / per_second.max(1)).max(1);
-    samples
-        .chunks(per * BUS)
-        .map(|stretch| {
+    let frames = samples.len() / BUS;
+    let (rate, per_second) = (rate.max(1) as u64, per_second.max(1) as u64);
+    let start = |bin: u64| ((bin * rate / per_second) as usize).min(frames);
+    let bins = (frames as u64 * per_second).div_ceil(rate);
+    (0..bins)
+        .map(|bin| {
+            let stretch = &samples[start(bin) * BUS..start(bin + 1) * BUS];
             let peak = stretch.iter().fold(0.0f32, |m, s| m.max(s.abs()));
             (peak.min(1.0) * 255.0).round() as u8
         })
@@ -3298,6 +3307,37 @@ mod tests {
             .windows(2)
             .filter(|p| p[0][0] <= 0.0 && p[1][0] > 0.0)
             .count()
+    }
+
+    /// **A peak is in the bin of its own time** — the waveform drawn before its beat lines. A
+    /// click at 15 s in a 44.1 kHz track is in the fine overview's bin 15,000 and the detail's
+    /// 750 — at every rate the clicks are placed at, exactly where the seconds say. Counted first
+    /// that the clicks are loud, so "where" is not of silence; at 44.1 kHz the old stepping put the
+    /// fine one 35 bins late.
+    #[test]
+    fn a_peak_is_in_the_bin_of_its_own_time() {
+        for rate in [44_100u32, 48_000, 22_050, 11_025, 96_000] {
+            let at = 15 * rate as usize;
+            let mut samples = vec![0.0f32; 20 * rate as usize * BUS];
+            samples[at * BUS] = 0.9;
+            samples[at * BUS + 1] = 0.9;
+            let loudest = |peaks: &Overview| {
+                let (i, peak) = peaks.iter().enumerate().max_by_key(|(_, p)| **p).unwrap();
+                assert!(*peak > 200, "the click is not in the peaks at {rate}");
+                i
+            };
+            assert_eq!(
+                loudest(&peaks_at(&samples, rate, FINE_PER_SECOND)),
+                15_000,
+                "fine at {rate}"
+            );
+            assert_eq!(loudest(&detail(&samples, rate)), 750, "detail at {rate}");
+            assert_eq!(
+                peaks_at(&samples, rate, FINE_PER_SECOND).len(),
+                20_000,
+                "fine bins at {rate}"
+            );
+        }
     }
 
     /// **A loop comes round on its frame, lap after lap** — #574, `loops.md` L-9. A track at the
