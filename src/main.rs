@@ -479,101 +479,148 @@ fn land(
     log: &mut gmuse::model::instance::Instance,
     data_dir: &std::path::Path,
 ) -> Result<usize, Box<dyn std::error::Error>> {
+    land_ready(log, data_dir, Landing::Here)
+}
+
+/// **Where an operation's facts will land, decided before it moves anything** — #379.
+///
+/// An import placed its files and only then found that the engine holding the log would
+/// not take its facts: the files were in their library folders and the log knew nothing
+/// of them, which is the worst state to be left in and the one #379 found three times.
+/// So an operation that moves files asks first, and refuses with nothing moved.
+enum Landing {
+    /// Nothing held the log when asked, so this process appends — or hands over then, if
+    /// an engine has started since.
+    Here,
+    /// An engine holds the log, and has already shaken hands.
+    Engine(gmuse_client::Client),
+}
+
+/// Ask where the facts will land, before anything moves. See [`Landing`].
+fn ready_to_land(data_dir: &std::path::Path) -> Result<Landing, Box<dyn std::error::Error>> {
     match gmuse::librarian::Appending::claim(data_dir) {
-        Ok(appending) => Ok(gmuse::librarian::commit(log, data_dir, &appending)?),
-        Err(held) => {
-            // **Another device's records cannot be handed over** — #338. They carry
-            // their own stamps (#337), and an engine stamps what it is sent with its
-            // own clock, which would turn a Plex play into a play on this machine,
-            // timed now. So they wait for the log to be free.
-            let elsewhere = log.elsewhere_pending();
-            if elsewhere > 0 {
-                eprintln!("{held}");
-                return Err(format!(
-                    "{elsewhere} record(s) are another device's and keep its own stamps, which a \
-                     running engine would replace with its own. Stop it with `gmuse ctl \
-                     engine.shutdown` and run this again."
-                )
-                .into());
-            }
-            let facts = log.pending();
-            if facts.is_empty() {
-                // Nothing to land, so nothing to argue about. A dry-run-shaped pass
-                // that changed nothing must not fail because a player is running.
-                return Ok(0);
-            }
-            let socket = gmuse::engine::socket::default_path();
-            if !gmuse::engine::attach::is_live(&socket) {
-                eprintln!("{held}");
-                return Err("the log is held by something that is not answering on \
-                            the socket; stop it and run this again"
-                    .into());
-            }
-            let counted = facts.len();
-            // **Say who is about to answer, before waiting on them** — #263.
-            //
-            // Handing the facts over is the ordinary path and it is invisible: the operation
-            // has already printed its summary, and what follows is a socket call whose only
-            // sign of life is the process still existing. An import sat here for thirty
-            // minutes against a wedged engine, at 0% CPU, saying nothing — diagnosed from
-            // `ps`, because nothing else distinguished it from a slow import.
-            eprintln!("handing {counted} fact(s) to the running engine…");
-            let client =
-                gmuse_client::Client::connect(&socket, "gmuse-shelf", env!("CARGO_PKG_VERSION"))
-                    .map_err(|e| {
-                        format!(
-                            "the running engine would not shake hands: {e}\n\
-                     The operation's own work is done and its files are moved; what is left \
-                     is landing {counted} fact(s). Stop the engine with `gmuse ctl \
-                     engine.shutdown` and run this again — with nothing holding the log, this \
-                     process appends them itself."
-                        )
-                    })?;
-            // **An array of facts, like `library.edit`** — one shape for one thing.
-            //
-            // It could not be, until #240: an audio id serialised as a `u128` and a
-            // `serde_json::Value` cannot hold one, so this sent NDJSON in a string to
-            // get around the protocol's `Value`-shaped ingress. `AudioId` says
-            // `"v1:8d2f…"` now, so the dodge is gone and so is the second shape.
-            // **Bounded, because the engine may be alive and not answering** — #263.
-            //
-            // `Client::call` waits as long as it takes, which is right for `gmuse ctl` where
-            // a person can interrupt it and wrong here: this runs unattended, after an
-            // operation that has already moved files, and a wait with no end is
-            // indistinguishable from work.
-            //
-            // Generous rather than tight. Applying is not a long-running op (§8.4 names only
-            // scan and compact), but the engine stamps and appends every fact, and an import
-            // of a few hundred files hands over a few thousand — so the number has to be
-            // about the worst honest case rather than the common one.
-            // **Overridable, because the honest default is too long to test against.** The
-            // same `GMUSE_*` shape the socket and the data dir already use; a person with a
-            // genuinely slow engine has the same dial.
-            let applying = std::env::var("GMUSE_APPLY_SECS")
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .map(std::time::Duration::from_secs)
-                .unwrap_or(std::time::Duration::from_secs(120));
-            client
-                .call_within(
-                    gmuse_proto::request::LibraryOp::Apply.method(),
-                    Some(serde_json::json!({ "facts": facts })),
-                    applying,
-                )
-                .map_err(|e| {
-                    format!(
-                        "the running engine did not take the facts within {}s: {e}\n\
-                         The operation's own work is done and its files are moved; what is \
-                         left is landing {counted} fact(s). Stop the engine with `gmuse ctl \
-                         engine.shutdown` and run this again — with nothing holding the log, \
-                         this process appends them itself.",
-                        applying.as_secs()
-                    )
-                })?;
-            eprintln!("{counted} fact(s) handed to the running engine");
-            Ok(counted)
-        }
+        // Released at once: `land` claims again, and holding it through a long import
+        // would refuse an engine starting meanwhile for no reason.
+        Ok(_free) => Ok(Landing::Here),
+        Err(held) => Ok(Landing::Engine(shake_hands(
+            &held,
+            "Nothing has been moved or written. Stop the engine with `gmuse ctl \
+             engine.shutdown` and run this again — with nothing holding the log, this process \
+             appends itself.",
+        )?)),
     }
+}
+
+/// Connect to the engine holding the log, saying what the failure leaves behind.
+fn shake_hands(
+    held: &dyn std::fmt::Display,
+    left: &str,
+) -> Result<gmuse_client::Client, Box<dyn std::error::Error>> {
+    let socket = gmuse::engine::socket::default_path();
+    if !gmuse::engine::attach::is_live(&socket) {
+        eprintln!("{held}");
+        return Err("the log is held by something that is not answering on \
+                    the socket; stop it and run this again"
+            .into());
+    }
+    gmuse_client::Client::connect(&socket, "gmuse-shelf", env!("CARGO_PKG_VERSION"))
+        .map_err(|e| format!("the running engine would not shake hands: {e}\n{left}").into())
+}
+
+/// What a failed hand-over leaves behind, once the operation has done its own work.
+const MOVED: &str = "The operation's own work is done and its files are moved; what is left \
+                     is landing its facts. Stop the engine with `gmuse ctl engine.shutdown` and \
+                     run this again — with nothing holding the log, this process appends them \
+                     itself.";
+
+fn land_ready(
+    log: &mut gmuse::model::instance::Instance,
+    data_dir: &std::path::Path,
+    landing: Landing,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let (client, held): (Option<gmuse_client::Client>, String) = match landing {
+        Landing::Here => match gmuse::librarian::Appending::claim(data_dir) {
+            Ok(appending) => return Ok(gmuse::librarian::commit(log, data_dir, &appending)?),
+            Err(held) => (None, held.to_string()),
+        },
+        Landing::Engine(client) => (Some(client), "an engine holds the log".to_string()),
+    };
+    // **Another device's records cannot be handed over** — #338. They carry
+    // their own stamps (#337), and an engine stamps what it is sent with its
+    // own clock, which would turn a Plex play into a play on this machine,
+    // timed now. So they wait for the log to be free.
+    let elsewhere = log.elsewhere_pending();
+    if elsewhere > 0 {
+        eprintln!("{held}");
+        return Err(format!(
+            "{elsewhere} record(s) are another device's and keep its own stamps, which a \
+             running engine would replace with its own. Stop it with `gmuse ctl \
+             engine.shutdown` and run this again."
+        )
+        .into());
+    }
+    let facts = log.pending();
+    if facts.is_empty() {
+        // Nothing to land, so nothing to argue about. A dry-run-shaped pass
+        // that changed nothing must not fail because a player is running.
+        return Ok(0);
+    }
+    let counted = facts.len();
+    // **Say who is about to answer, before waiting on them** — #263.
+    //
+    // Handing the facts over is the ordinary path and it is invisible: the operation
+    // has already printed its summary, and what follows is a socket call whose only
+    // sign of life is the process still existing. An import sat here for thirty
+    // minutes against a wedged engine, at 0% CPU, saying nothing — diagnosed from
+    // `ps`, because nothing else distinguished it from a slow import.
+    eprintln!("handing {counted} fact(s) to the running engine…");
+    let client = match client {
+        Some(client) => client,
+        None => shake_hands(&held, MOVED)?,
+    };
+    // **An array of facts, like `library.edit`** — one shape for one thing.
+    //
+    // It could not be, until #240: an audio id serialised as a `u128` and a
+    // `serde_json::Value` cannot hold one, so this sent NDJSON in a string to
+    // get around the protocol's `Value`-shaped ingress. `AudioId` says
+    // `"v1:8d2f…"` now, so the dodge is gone and so is the second shape.
+    // **Bounded, because the engine may be alive and not answering** — #263.
+    //
+    // `Client::call` waits as long as it takes, which is right for `gmuse ctl` where
+    // a person can interrupt it and wrong here: this runs unattended, after an
+    // operation that has already moved files, and a wait with no end is
+    // indistinguishable from work.
+    //
+    // Generous rather than tight. Applying is not a long-running op (§8.4 names only
+    // scan and compact), but the engine stamps and appends every fact, and an import
+    // of a few hundred files hands over a few thousand — so the number has to be
+    // about the worst honest case rather than the common one.
+    // **Overridable, because the honest default is too long to test against.** The
+    // same `GMUSE_*` shape the socket and the data dir already use; a person with a
+    // genuinely slow engine has the same dial.
+    let applying = std::env::var("GMUSE_APPLY_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map(std::time::Duration::from_secs)
+        .unwrap_or(std::time::Duration::from_secs(120));
+    client
+        .call_within(
+            gmuse_proto::request::LibraryOp::Apply.method(),
+            Some(serde_json::json!({ "facts": facts })),
+            applying,
+        )
+        .map_err(|e| {
+            format!(
+                "the running engine did not take the facts within {}s: {e}\n\
+                 The operation's own work is done and its files are moved; what is \
+                 left is landing {counted} fact(s). Stop the engine with `gmuse ctl \
+                 engine.shutdown` and run this again — with nothing holding the log, \
+                 this process appends them itself.",
+                applying.as_secs()
+            )
+        })?;
+    eprintln!("{counted} fact(s) handed to the running engine");
+    Ok(counted)
 }
 
 /// **Say whether the library already holds this album, before the summary** — #261.
@@ -880,6 +927,12 @@ fn run_library(
             }
 
             let root = storage_root(roots)?;
+            // Asked before the move, so a refusal leaves nothing retired unrecorded (#379).
+            let landing = if *write {
+                Some(ready_to_land(&loaded.data_dir)?)
+            } else {
+                None
+            };
             let done = gmuse::operations::storage::retire(
                 &root,
                 &retiring.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>(),
@@ -896,7 +949,7 @@ fn run_library(
                     log.retire_encoding(now, *id);
                 }
                 let _ = before;
-                land(&mut log, &loaded.data_dir)?
+                land_ready(&mut log, &loaded.data_dir, landing.unwrap_or(Landing::Here))?
             } else {
                 0
             };
@@ -1976,8 +2029,12 @@ fn run_library(
             // nothing would land — the facts are held until the end — but only
             // after every file was read and looked up, and a report saying how
             // many facts were new had been printed for an import that wrote none.
+            // And where its facts will land, for the same reason: refused with nothing
+            // moved, rather than after the files are placed (#379).
+            let mut landing = None;
             if *write {
                 storage_root(roots)?;
+                landing = Some(ready_to_land(&loaded.data_dir)?);
             }
             let (mut log, _) = gmuse::model::instance::Instance::open(
                 &loaded.data_dir,
@@ -2212,7 +2269,11 @@ fn run_library(
                     }
                     eprintln!("{} filed into {name}", report.identified.len());
                 }
-                let n = land(&mut log, &loaded.data_dir)?;
+                let n = land_ready(
+                    &mut log,
+                    &loaded.data_dir,
+                    landing.take().unwrap_or(Landing::Here),
+                )?;
                 eprintln!("{n} record(s) written");
                 // **Only when something actually changed.** A re-run that
                 // moves nothing and writes nothing has not made the cache
@@ -2243,6 +2304,12 @@ fn run_library(
             for (copy, why) in &plan.refused {
                 eprintln!("refused: {copy} — {why}");
             }
+            // Asked before the move, so a refusal leaves no file moved unrecorded (#379).
+            let landing = if *write {
+                Some(ready_to_land(&loaded.data_dir)?)
+            } else {
+                None
+            };
             let done = gmuse::operations::storage::carry_out(&plan, &root, *write);
             for (at, why) in &done.failed {
                 eprintln!("could not move {}: {why}", at.display());
@@ -2274,7 +2341,11 @@ fn run_library(
                     gmuse::history::now_ms(),
                     &mut gmuse::model::ingest::Reads::default(),
                 );
-                let n = land(&mut library_log, &loaded.data_dir)?;
+                let n = land_ready(
+                    &mut library_log,
+                    &loaded.data_dir,
+                    landing.unwrap_or(Landing::Here),
+                )?;
                 eprintln!("{} folder(s) pruned, {n} record(s) written", done.emptied);
                 if done.moved > 0 || n > 0 {
                     drop_cache(cache_path.as_deref());

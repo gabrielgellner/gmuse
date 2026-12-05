@@ -2233,7 +2233,10 @@ fn an_engine_that_never_answers_fails_the_import_rather_than_hanging() {
             .arg("--no-config")
             .arg("-L")
             .arg(dir)
-            .args(["shelf", "import", "--write"])
+            // `--unidentified`, so the file is placed: refused for want of an identity it
+            // would stay where it is whatever the engine did, and "nothing moved" would be
+            // true of a fixture that could not move.
+            .args(["shelf", "import", "--unidentified", "--write"])
             .arg(dir.join("lib").join("tone.wav"))
             .env("GMUSE_SOCKET", socket)
             .env("XDG_DATA_HOME", dir.join("xdg"))
@@ -2267,12 +2270,6 @@ fn an_engine_that_never_answers_fails_the_import_rather_than_hanging() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    // The instrument: it has to have reached the hand-over, or the bound is about a path the
-    // test never entered.
-    assert!(
-        said.contains("handing") && said.contains("running engine"),
-        "it never announced the hand-over, so this is not the wait under test:\n{said}"
-    );
     assert!(
         !out.status.success(),
         "a mute engine was a successful import:\n{said}"
@@ -2284,6 +2281,18 @@ fn an_engine_that_never_answers_fails_the_import_rather_than_hanging() {
     assert!(
         said.contains("engine.shutdown"),
         "the failure does not say how to finish the job:\n{said}"
+    );
+    // **And before anything moved** — #379. The handshake is asked before the import
+    // places a file, so a refusal leaves the library tree as it was rather than holding
+    // files the log knows nothing of. The quiet engine below is the instrument: it does
+    // shake hands, and there the same import moves this same file.
+    assert!(
+        said.contains("Nothing has been moved"),
+        "the refusal does not say what it left behind:\n{said}"
+    );
+    assert!(
+        dir.join("lib").join("tone.wav").exists(),
+        "the import moved its file before finding the engine would not talk:\n{said}"
     );
     drop(held);
     let _ = std::fs::remove_dir_all(&dir);
@@ -2337,6 +2346,17 @@ fn an_engine_that_never_answers_fails_the_import_rather_than_hanging() {
     assert!(
         said.contains("did not take the facts within 2s"),
         "an engine that shook hands and then went quiet should fail in the apply:\n{said}"
+    );
+    // The instrument for the mute case above: given a handshake, this import does reach the
+    // hand-over, and does move the file first — so "still where it was" there is the
+    // handshake's doing, not a fixture that could never move.
+    assert!(
+        said.contains("handing"),
+        "it never announced the hand-over:\n{said}"
+    );
+    assert!(
+        !dir.join("lib").join("tone.wav").exists(),
+        "with a handshake the import did not move its file, so the mute case proves nothing:\n{said}"
     );
     drop(held);
     let _ = std::fs::remove_dir_all(&dir);
