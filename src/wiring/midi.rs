@@ -11,6 +11,9 @@
 //!
 //! **Held is fine** (#606, M-3): a tempo or position knob turned while pushed moves in small
 //! steps. A position knob on a playing deck moves its ghost, as a motion does (E-1).
+//!
+//! **Two modes, a side button each** (#608): the mixer, and a deck mode for loops, ghosts,
+//! phrases and hot cues. Each has its own layout, and a press redraws every knob.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,7 +23,7 @@ use gmuse_engine::audio::SeekTo;
 use gmuse_engine::audio::deck::DeckId;
 use gmuse_engine::audio::mixing::Mixing;
 use gmuse_engine::engine::control::{Ask, Control};
-use gmuse_engine::instruction::{DeckOp, Fader, Ghost, Instruction, Switch, Unit};
+use gmuse_engine::instruction::{DeckOp, Fader, Ghost, Instruction, LoopOp, Switch, Unit};
 use gmuse_midi::twister::{self, Input, Ring};
 
 /// What a knob is for.
@@ -33,6 +36,48 @@ pub enum Does {
     Tempo,
     /// Read apart from the others: a playing deck's ghost, or a paused deck itself (#606).
     Position,
+    /// **Deck mode's knobs** (#608), each a step at a time rather than a value set.
+    /// A click halves or doubles the loop; a push turns it on or off.
+    LoopLength,
+    /// A click moves the loop by its own length.
+    LoopMove,
+    /// The deck's ghost, playing or not: a beat a click, held ten milliseconds; a push plays it.
+    Ghost,
+    /// A phrase a click — the ghost on a playing deck, the deck on a paused one; a push
+    /// rehearses.
+    Phrase,
+    /// A bar a click, as a phrase is.
+    Bar,
+    /// A click steps through the deck's hot cues; a push goes to the one chosen.
+    HotCues,
+}
+
+/// **Which layout the knobs have** (#608): a side button chooses one each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// The mixer — levels, bands, filters, tempo and position (`midi.md` §3).
+    Mixer,
+    /// Loops, ghosts, phrases, bars and hot cues: setting up the next mix.
+    Deck,
+}
+
+impl Mode {
+    /// The side button that chooses each: the left side's top and middle (CC 0 and 1 on
+    /// channel 3, as the unit sends them). The other four are free.
+    fn of_button(button: u8) -> Option<Mode> {
+        match button {
+            0 => Some(Mode::Mixer),
+            1 => Some(Mode::Deck),
+            _ => None,
+        }
+    }
+
+    pub fn layout(self) -> &'static [Knob; 16] {
+        match self {
+            Mode::Mixer => &MIXER,
+            Mode::Deck => &DECK,
+        }
+    }
 }
 
 /// One knob: which deck, and what of it.
@@ -48,7 +93,7 @@ const fn knob(deck: DeckId, does: Does) -> Knob {
 
 /// **The layout of `midi.md` §3**, row by row: deck a on the left half, b on the right,
 /// mirrored, so a hand finds the same control for either deck by symmetry.
-pub const LAYOUT: [Knob; 16] = {
+pub const MIXER: [Knob; 16] = {
     use DeckId::{A, B};
     use Does::{Fader, Filter, Position, Tempo, Trim};
     const HIGH: Does = Does::Band(Band::High);
@@ -74,11 +119,48 @@ pub const LAYOUT: [Knob; 16] = {
     ]
 };
 
+/// **Deck mode's layout** (#608), mirrored as the mixer's is: loops on the top row, the ghost
+/// and phrases under them, hot cues and bars, and position and tempo at the bottom.
+pub const DECK: [Knob; 16] = {
+    use DeckId::{A, B};
+    use Does::{Bar, Ghost, HotCues, LoopLength, LoopMove, Phrase, Position, Tempo};
+    [
+        knob(A, LoopLength),
+        knob(A, LoopMove),
+        knob(B, LoopMove),
+        knob(B, LoopLength),
+        knob(A, Ghost),
+        knob(A, Phrase),
+        knob(B, Phrase),
+        knob(B, Ghost),
+        knob(A, HotCues),
+        knob(A, Bar),
+        knob(B, Bar),
+        knob(B, HotCues),
+        knob(A, Position),
+        knob(A, Tempo),
+        knob(B, Tempo),
+        knob(B, Position),
+    ]
+};
+
+/// A loop's length on its ring, as twos' powers of a beat: a thirty-second (`loops.md`'s
+/// shortest) to 256, sixty-four bars.
+const LOOP_SHORTEST: f64 = -5.0;
+const LOOP_LONGEST: f64 = 8.0;
+
 impl Does {
     /// The range a full sweep of the ring covers — the engine's own bounds for each.
     fn range(self) -> (f64, f64) {
         match self {
-            Does::Fader | Does::Position => (0.0, 1.0),
+            Does::Fader
+            | Does::Position
+            | Does::LoopMove
+            | Does::Ghost
+            | Does::Phrase
+            | Does::Bar
+            | Does::HotCues => (0.0, 1.0),
+            Does::LoopLength => (LOOP_SHORTEST, LOOP_LONGEST),
             Does::Trim => (
                 f64::from(gmuse_engine::audio::deck::TRIM_DB.0),
                 f64::from(gmuse_engine::audio::deck::TRIM_DB.1),
@@ -98,15 +180,15 @@ impl Does {
         match self {
             Does::Trim | Does::Filter => Some(0.0),
             Does::Band(_) | Does::Tempo => Some(1.0),
-            Does::Fader | Does::Position => None,
+            _ => None,
         }
     }
 
     /// How the ring draws it (M-4): from nothing, or out from a middle that is its rest.
     fn ring(self) -> Ring {
         match self {
-            Does::Fader | Does::Position => Ring::Bar,
             Does::Trim | Does::Band(_) | Does::Filter | Does::Tempo => Ring::Centred,
+            _ => Ring::Bar,
         }
     }
 
@@ -122,7 +204,19 @@ impl Does {
             Does::Band(Band::High) => f64::from(d.eq.high),
             Does::Filter => f64::from(d.filter),
             Does::Tempo => d.rate,
-            Does::Position => d.ghost.or(d.at)? / d.length.filter(|l| *l > 0.0)?,
+            Does::Position | Does::Ghost | Does::Phrase | Does::Bar => {
+                d.ghost.or(d.at)? / d.length.filter(|l| *l > 0.0)?
+            }
+            Does::LoopMove => d.looped.filter(|l| l.on)?.from / d.length.filter(|l| *l > 0.0)?,
+            // As twos' powers of a beat, so each halving or doubling is the same step.
+            Does::LoopLength => {
+                let l = d.looped.filter(|l| l.on)?;
+                let seconds = l.to - l.from;
+                let beats = d.grid.map_or(seconds, |g| seconds / g.period());
+                beats.max(f64::MIN_POSITIVE).log2()
+            }
+            // Which cue is chosen is the knob's, not the engine's: see [`Twister::ring_for`].
+            Does::HotCues => return None,
         })
     }
 
@@ -135,7 +229,7 @@ impl Does {
             Does::Band(band) => Some(DeckOp::Eq(Some(band), v)),
             Does::Filter => Some(DeckOp::Filter(v)),
             Does::Tempo => Some(DeckOp::Speed(value)),
-            Does::Position => None,
+            _ => None,
         }
     }
 
@@ -280,6 +374,26 @@ struct State {
     speed: f64,
     /// Clicks left to absorb at a centred knob's rest (#613).
     stuck: u8,
+    /// Which of its deck's hot cues a hot-cue knob has chosen, by time (#608).
+    chosen: usize,
+}
+
+/// A deck's hot cues, earliest first: each its letter and where it is.
+fn hot_cues(d: &gmuse_engine::audio::mixing::Deck) -> Vec<(char, f64)> {
+    let mut cues: Vec<(char, f64)> = d
+        .marks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, at)| at.map(|at| (char::from(b'a' + i as u8), f64::from(at))))
+        .collect();
+    cues.sort_by(|x, y| x.1.total_cmp(&y.1));
+    cues
+}
+
+/// A deck's colour quietened for deck mode, so the mode is seen at a glance and what is
+/// active in it — a loop, a ghost — stands out at full strength.
+fn dim([r, g, b]: [u8; 3]) -> [u8; 3] {
+    [r / 4, g / 4, b / 4]
 }
 
 /// What an input asks of the engine and of the device.
@@ -298,6 +412,8 @@ pub struct Twister {
     knobs: [State; 16],
     /// Whether the device is in native mode, which is only once its firmware has said it can.
     native: bool,
+    /// The layout the knobs have now (#608).
+    mode: Mode,
 }
 
 impl Twister {
@@ -306,7 +422,28 @@ impl Twister {
             palette,
             knobs: [State::default(); 16],
             native: false,
+            mode: Mode::Mixer,
         }
+    }
+
+    /// Knob `k` in the mode the knobs are in.
+    fn knob(&self, k: u8) -> Knob {
+        self.mode.layout()[usize::from(k)]
+    }
+
+    /// **A side button chose a mode** (#608): every knob's ring style, ring and colour
+    /// redrawn for its new job, and what the knobs were doing in the old one forgotten.
+    fn switch(&mut self, mode: Mode, mixing: Option<&Mixing>) -> Vec<Vec<u8>> {
+        if mode == self.mode {
+            return Vec::new();
+        }
+        self.mode = mode;
+        self.knobs = [State::default(); 16];
+        let mut out: Vec<Vec<u8>> = (0..twister::KNOBS)
+            .map(|k| twister::ring_style(k, self.knob(k).does.ring()))
+            .collect();
+        out.extend(self.refresh(mixing, None));
+        out
     }
 
     /// What to send on connecting: the question whose answer decides the rest.
@@ -331,38 +468,73 @@ impl Twister {
         self.knobs = [State::default(); 16];
         let mut out = vec![twister::native_mode(true)];
         for k in 0..twister::KNOBS {
-            out.push(twister::ring_style(k, LAYOUT[usize::from(k)].does.ring()));
+            out.push(twister::ring_style(k, self.knob(k).does.ring()));
         }
         out.extend(self.refresh(mixing, None));
         out
     }
 
-    fn engine_value(k: u8, mixing: &Mixing) -> Option<f64> {
-        let knob = LAYOUT[usize::from(k)];
+    fn engine_value(&self, k: u8, mixing: &Mixing) -> Option<f64> {
+        let knob = self.knob(k);
         knob.does.value(knob.deck, mixing)
     }
 
     /// The ring position for knob `k` showing `value`, or the middle when there is none.
-    fn ring_at(k: u8, value: Option<f64>) -> u8 {
-        let (lo, hi) = LAYOUT[usize::from(k)].does.range();
+    fn ring_at(&self, k: u8, value: Option<f64>) -> u8 {
+        let (lo, hi) = self.knob(k).does.range();
         value.map_or(twister::TOP / 2, |v| twister::ring_of(v, lo, hi))
+    }
+
+    /// **What knob `k`'s ring shows** — the engine's value, except a hot-cue knob's: where in
+    /// the track the cue it has chosen is, and nothing while its deck has none.
+    fn ring_for(&self, k: u8, mixing: Option<&Mixing>) -> u8 {
+        let knob = self.knob(k);
+        if knob.does == Does::HotCues {
+            let d = mixing.map(|m| &m.decks[deck_index(knob.deck)]);
+            let at = d.and_then(|d| {
+                let cues = hot_cues(d);
+                let (_, at) =
+                    cues.get(self.knobs[usize::from(k)].chosen.min(cues.len().max(1) - 1))?;
+                Some(at / d.length.filter(|l| *l > 0.0)?)
+            });
+            return at.map_or(0, |v| twister::ring_of(v, 0.0, 1.0));
+        }
+        let value = mixing.and_then(|m| self.engine_value(k, m));
+        match (knob.does, value) {
+            // A loop that is off, or none: an empty ring, not a middle one.
+            (Does::LoopLength | Does::LoopMove, None) => 0,
+            _ => self.ring_at(k, value),
+        }
     }
 
     /// **The colour knob `k` shows** (M-4): its deck's, brighter while that deck is in the
     /// headphones on its fader, dark while its band is killed, and on a position knob the
     /// loop's while the deck loops or the ghost's while it has one.
+    ///
+    /// **In deck mode** (#608) every knob is its deck's colour dimmed, so the mode is seen at a
+    /// glance, and lights up only for what is going on: a loop knob the loop's colour while
+    /// the deck loops, a ghost, phrase or bar knob the ghost's while it has one, a hot-cue knob
+    /// its deck's full colour while the deck has cues to choose from.
     fn colour_of(&self, k: u8, mixing: Option<&Mixing>) -> [u8; 3] {
-        let knob = LAYOUT[usize::from(k)];
-        let base = self.palette.decks[deck_index(knob.deck)];
+        let knob = self.knob(k);
+        let full = self.palette.decks[deck_index(knob.deck)];
+        let base = match self.mode {
+            Mode::Mixer => full,
+            Mode::Deck => dim(full),
+        };
         let Some(m) = mixing else {
             return base;
         };
         let d = &m.decks[deck_index(knob.deck)];
+        let looping = d.looped.is_some_and(|l| l.on);
         match knob.does {
             Does::Fader if d.pfl => brighter(base, 0.6),
-            Does::Band(_) if Self::engine_value(k, m) == Some(0.0) => [0, 0, 0],
-            Does::Position if d.looped.is_some_and(|l| l.on) => self.palette.looping,
+            Does::Band(_) if self.engine_value(k, m) == Some(0.0) => [0, 0, 0],
+            Does::Position if looping => self.palette.looping,
             Does::Position if d.ghost.is_some() => self.palette.ghost,
+            Does::LoopLength | Does::LoopMove if looping => self.palette.looping,
+            Does::Ghost | Does::Phrase | Does::Bar if d.ghost.is_some() => self.palette.ghost,
+            Does::HotCues if !hot_cues(d).is_empty() => full,
             _ => base,
         }
     }
@@ -381,7 +553,7 @@ impl Twister {
                 _ => true,
             };
             if resting {
-                let at = Self::ring_at(k, mixing.and_then(|m| Self::engine_value(k, m)));
+                let at = self.ring_for(k, mixing);
                 if state.written != Some(at) {
                     self.knobs[usize::from(k)].written = Some(at);
                     out.push(twister::ring(k, at).to_vec());
@@ -416,8 +588,11 @@ impl Twister {
                 ..Out::default()
             },
             _ if !self.native => Out::default(),
-            Input::Turn { knob: k, by } if LAYOUT[usize::from(k)].does == Does::Position => {
+            Input::Turn { knob: k, by } if self.knob(k).does == Does::Position => {
                 self.position(k, by, mixing, now)
+            }
+            Input::Turn { knob: k, by } if self.knob(k).does.set(0.0).is_none() => {
+                self.step(k, by, mixing, now)
             }
             Input::Turn { knob: k, by } => self.turn(k, by, mixing, now),
             Input::Push { knob: k, down } => {
@@ -428,24 +603,22 @@ impl Twister {
                     Out::default()
                 }
             }
-            Input::Side { .. } => Out::default(),
+            Input::Side { button, down: true } => match Mode::of_button(button) {
+                Some(mode) => Out {
+                    send: self.switch(mode, mixing),
+                    ..Out::default()
+                },
+                None => Out::default(),
+            },
+            Input::Side { down: false, .. } => Out::default(),
         }
     }
 
     /// **A turn is a step from where the knob stands** (M-2): the knob's own running value
     /// while it turns, the engine's once it has rested.
     fn turn(&mut self, k: u8, by: i8, mixing: Option<&Mixing>, now: Instant) -> Out {
-        let knob = LAYOUT[usize::from(k)];
-        let engine = mixing.and_then(|m| Self::engine_value(k, m));
-        if knob.does.set(0.0).is_none() {
-            // Not bound yet: put the ring back where the engine is.
-            let at = Self::ring_at(k, engine);
-            self.knobs[usize::from(k)].written = Some(at);
-            return Out {
-                send: vec![twister::ring(k, at).to_vec()],
-                ..Out::default()
-            };
-        }
+        let knob = self.knob(k);
+        let engine = mixing.and_then(|m| self.engine_value(k, m));
         let state = self.knobs[usize::from(k)];
         let (lo, hi) = knob.does.range();
         let resting = state.turned.is_none_or(|t| now.duration_since(t) >= REST);
@@ -473,7 +646,7 @@ impl Twister {
             }
         }
 
-        let at = Self::ring_at(k, Some(next));
+        let at = self.ring_at(k, Some(next));
         let slot = &mut self.knobs[usize::from(k)];
         slot.value = next;
         slot.turned = Some(now);
@@ -499,7 +672,7 @@ impl Twister {
     /// The fine steps are set outright from the knob's own running place while it turns, as a
     /// level is (M-2), since a fast turn outruns what the engine has published.
     fn position(&mut self, k: u8, by: i8, mixing: Option<&Mixing>, now: Instant) -> Out {
-        let knob = LAYOUT[usize::from(k)];
+        let knob = self.knob(k);
         let Some(d) = mixing.map(|m| &m.decks[deck_index(knob.deck)]) else {
             return Out::default();
         };
@@ -509,9 +682,11 @@ impl Twister {
         }
         let state = self.knobs[usize::from(k)];
         let clicks = f64::from(by);
+        // A ghost knob (#608) moves the ghost whether the deck plays or not.
+        let on_ghost = d.playing || knob.does == Does::Ghost;
         let op = if state.held {
             let resting = state.turned.is_none_or(|t| now.duration_since(t) >= REST);
-            let here = if d.playing { d.ghost.or(d.at) } else { d.at };
+            let here = if on_ghost { d.ghost.or(d.at) } else { d.at };
             let from = if resting {
                 here.unwrap_or_default()
             } else {
@@ -521,7 +696,7 @@ impl Twister {
             let slot = &mut self.knobs[usize::from(k)];
             slot.value = to;
             slot.turned = Some(now);
-            if d.playing {
+            if on_ghost {
                 DeckOp::Ghost(Ghost::At(to))
             } else {
                 DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(to)))
@@ -530,7 +705,7 @@ impl Twister {
             // Relative, so nothing of the knob's own to keep: the next fine turn starts from
             // wherever the engine says this one landed.
             self.knobs[usize::from(k)].turned = None;
-            if d.playing {
+            if on_ghost {
                 DeckOp::Ghost(Ghost::By(clicks))
             } else {
                 DeckOp::Move(Unit::Beat, clicks)
@@ -542,10 +717,72 @@ impl Twister {
         }
     }
 
+    /// **Deck mode's knobs, a step a click** (#608). A loop halves or doubles, or moves by its
+    /// length; a phrase or a bar moves the ghost of a playing deck and a paused deck itself, as
+    /// a position does (E-1); a hot-cue knob chooses among its deck's cues. Three steps at most
+    /// a message, so a spin is a few halvings rather than the shortest loop at once.
+    fn step(&mut self, k: u8, by: i8, mixing: Option<&Mixing>, now: Instant) -> Out {
+        let knob = self.knob(k);
+        let Some(d) = mixing.map(|m| &m.decks[deck_index(knob.deck)]) else {
+            return Out::default();
+        };
+        if d.length.is_none() {
+            return Out::default();
+        }
+        let clicks = by.clamp(-3, 3);
+        let ops: Vec<DeckOp> = match knob.does {
+            Does::LoopLength => {
+                let op = if clicks > 0 {
+                    LoopOp::Double
+                } else {
+                    LoopOp::Half
+                };
+                (0..clicks.unsigned_abs())
+                    .map(|_| DeckOp::Loop(op))
+                    .collect()
+            }
+            Does::LoopMove => vec![DeckOp::Loop(LoopOp::Move(f64::from(clicks)))],
+            Does::Ghost => return self.position(k, by, mixing, now),
+            Does::Phrase | Does::Bar => {
+                let (unit, bars) = match knob.does {
+                    Does::Phrase => (Unit::Phrase, f64::from(d.phrase.max(1))),
+                    _ => (Unit::Bar, 1.0),
+                };
+                vec![if d.playing {
+                    // A bar is four beats; without a grid the ghost counts seconds, as a
+                    // beat's motion does there.
+                    DeckOp::Ghost(Ghost::By(f64::from(clicks) * bars * 4.0))
+                } else {
+                    DeckOp::Move(unit, f64::from(clicks))
+                }]
+            }
+            Does::HotCues => {
+                let cues = hot_cues(d);
+                if !cues.is_empty() {
+                    let slot = &mut self.knobs[usize::from(k)];
+                    let chosen = slot.chosen as i64 + i64::from(clicks);
+                    slot.chosen = chosen.clamp(0, cues.len() as i64 - 1) as usize;
+                }
+                let at = self.ring_for(k, mixing);
+                self.knobs[usize::from(k)].written = Some(at);
+                return Out {
+                    send: vec![twister::ring(k, at).to_vec()],
+                    ..Out::default()
+                };
+            }
+            _ => Vec::new(),
+        };
+        Out {
+            ops: ops.into_iter().map(|op| (knob.deck, op)).collect(),
+            ..Out::default()
+        }
+    }
+
     /// A push: headphones for a fader, 0 dB for a trim, a kill for a band, centre for a filter.
     fn push(&mut self, k: u8, mixing: Option<&Mixing>) -> Out {
-        let knob = LAYOUT[usize::from(k)];
-        let engine = mixing.and_then(|m| Self::engine_value(k, m));
+        let knob = self.knob(k);
+        let engine = mixing.and_then(|m| self.engine_value(k, m));
+        let deck = mixing.map(|m| &m.decks[deck_index(knob.deck)]);
         let (op, value) = match knob.does {
             Does::Fader => (Some(DeckOp::Pfl(Switch::Flip)), engine),
             Does::Trim => (Some(DeckOp::Trim(0.0)), Some(0.0)),
@@ -562,7 +799,26 @@ impl Twister {
                 };
                 (Some(DeckOp::Eq(Some(band), to as f32)), Some(to))
             }
-            Does::Tempo | Does::Position => (None, engine),
+            Does::Tempo | Does::Position | Does::LoopMove | Does::Bar => (None, engine),
+            // Deck mode (#608): a loop on or off — a bar's, if there is none yet — the ghost
+            // played or paused, a rehearsal, and the chosen hot cue gone to: by the ghost on a
+            // playing deck, so the room hears nothing jump, by the deck itself on a paused one.
+            Does::LoopLength => (Some(DeckOp::Loop(LoopOp::Toggle)), engine),
+            Does::Ghost => (Some(DeckOp::Ghost(Ghost::Play(Switch::Flip))), engine),
+            Does::Phrase => (Some(DeckOp::Rehearse(Switch::Flip)), engine),
+            Does::HotCues => {
+                let chosen = self.knobs[usize::from(k)].chosen;
+                let op = deck.and_then(|d| {
+                    let cues = hot_cues(d);
+                    let &(letter, at) = cues.get(chosen.min(cues.len().checked_sub(1)?))?;
+                    Some(if d.playing {
+                        DeckOp::Ghost(Ghost::At(at))
+                    } else {
+                        DeckOp::Recall(letter)
+                    })
+                });
+                (op, None)
+            }
         };
         // A push sets the value outright: the next turn counts from it, and the ring and
         // colour follow at the next refresh, from the engine.
@@ -1382,18 +1638,313 @@ mod tests {
         );
     }
 
+    /// A Twister switched to deck mode, as the left side's middle button does.
+    fn in_deck_mode(m: &Mixing) -> Twister {
+        let (mut t, _) = native(m);
+        t.input(
+            Input::Side {
+                button: 1,
+                down: true,
+            },
+            Some(m),
+            Instant::now(),
+        );
+        t
+    }
+
+    fn ops_of(t: &mut Twister, input: Input, m: &Mixing) -> Vec<DeckOp> {
+        t.input(input, Some(m), Instant::now())
+            .ops
+            .into_iter()
+            .map(|(_, op)| op)
+            .collect()
+    }
+
+    const D_LOOP_LENGTH: u8 = 0;
+    const D_LOOP_MOVE: u8 = 1;
+    const D_GHOST: u8 = 4;
+    const D_PHRASE: u8 = 5;
+    const D_HOT_CUES: u8 = 8;
+    const D_BAR: u8 = 9;
+
+    /// **A side button chooses the mode, and the knobs change job** — #608.
+    ///
+    /// The instrument is the first turn: before the press, the top-left knob is deck a's
+    /// fader; after it, deck a's loop length; after the mixer's button, the fader again.
+    #[test]
+    fn a_side_button_chooses_the_mode_and_the_knobs_change_job() {
+        let m = mixing(0.5, 1.0);
+        let (mut t, _) = native(&m);
+        let turn = Input::Turn { knob: 0, by: 1 };
+        assert!(matches!(ops_of(&mut t, turn, &m)[..], [DeckOp::Fader(_)]));
+
+        let pressed = t.input(
+            Input::Side {
+                button: 1,
+                down: true,
+            },
+            Some(&m),
+            Instant::now(),
+        );
+        assert!(
+            pressed
+                .send
+                .contains(&twister::ring_style(13, Ring::Centred)),
+            "deck mode's tempo knob was not drawn centred: {:?}",
+            pressed.send
+        );
+        assert!(
+            pressed
+                .send
+                .contains(&twister::colour(D_PHRASE, dim(PALETTE.decks[0]))),
+            "deck mode's knobs were not dimmed"
+        );
+        assert_eq!(ops_of(&mut t, turn, &m), vec![DeckOp::Loop(LoopOp::Double)]);
+        let again = t.input(
+            Input::Side {
+                button: 1,
+                down: true,
+            },
+            Some(&m),
+            Instant::now(),
+        );
+        assert!(
+            again.send.is_empty(),
+            "choosing the mode it was in redrew it"
+        );
+
+        t.input(
+            Input::Side {
+                button: 0,
+                down: true,
+            },
+            Some(&m),
+            Instant::now(),
+        );
+        assert!(matches!(ops_of(&mut t, turn, &m)[..], [DeckOp::Fader(_)]));
+        let free = t.input(
+            Input::Side {
+                button: 4,
+                down: true,
+            },
+            Some(&m),
+            Instant::now(),
+        );
+        assert_eq!(free, Out::default(), "a free button did something");
+    }
+
+    /// **The loop knobs** — a click halves or doubles, three at most a message; a push turns the
+    /// loop on or off; the other knob moves it by its length.
+    #[test]
+    fn deck_modes_loop_knobs_halve_double_toggle_and_move() {
+        let m = mixing(1.0, 1.0);
+        let mut t = in_deck_mode(&m);
+        let len = |by| Input::Turn {
+            knob: D_LOOP_LENGTH,
+            by,
+        };
+        assert_eq!(
+            ops_of(&mut t, len(2), &m),
+            vec![DeckOp::Loop(LoopOp::Double); 2]
+        );
+        assert_eq!(
+            ops_of(&mut t, len(-1), &m),
+            vec![DeckOp::Loop(LoopOp::Half)]
+        );
+        assert_eq!(
+            ops_of(&mut t, len(8), &m).len(),
+            3,
+            "a spin doubled more than three times"
+        );
+        let push = Input::Push {
+            knob: D_LOOP_LENGTH,
+            down: true,
+        };
+        assert_eq!(ops_of(&mut t, push, &m), vec![DeckOp::Loop(LoopOp::Toggle)]);
+        let moved = ops_of(
+            &mut t,
+            Input::Turn {
+                knob: D_LOOP_MOVE,
+                by: -1,
+            },
+            &m,
+        );
+        assert_eq!(moved, vec![DeckOp::Loop(LoopOp::Move(-1.0))]);
+    }
+
+    /// **The ghost knob moves the ghost on a paused deck too**, and a push plays it.
+    #[test]
+    fn deck_modes_ghost_knob_moves_the_ghost_whether_or_not_the_deck_plays() {
+        let mut m = mixing(1.0, 1.0);
+        m.decks[0].playing = false;
+        let mut t = in_deck_mode(&m);
+        let turned = ops_of(
+            &mut t,
+            Input::Turn {
+                knob: D_GHOST,
+                by: 2,
+            },
+            &m,
+        );
+        assert_eq!(turned, vec![DeckOp::Ghost(Ghost::By(2.0))]);
+        let pushed = ops_of(
+            &mut t,
+            Input::Push {
+                knob: D_GHOST,
+                down: true,
+            },
+            &m,
+        );
+        assert_eq!(pushed, vec![DeckOp::Ghost(Ghost::Play(Switch::Flip))]);
+    }
+
+    /// **Phrase and bar**: the ghost of a playing deck by the phrase's beats, a paused deck by
+    /// the phrase itself; a phrase knob's push rehearses.
+    #[test]
+    fn deck_modes_phrase_and_bar_move_the_ghost_or_the_deck() {
+        let mut m = mixing(1.0, 1.0);
+        m.decks[0].phrase = 16;
+        let mut t = in_deck_mode(&m);
+        let phrase = Input::Turn {
+            knob: D_PHRASE,
+            by: 1,
+        };
+        assert_eq!(
+            ops_of(&mut t, phrase, &m),
+            vec![DeckOp::Ghost(Ghost::By(64.0))]
+        );
+        let bar = Input::Turn {
+            knob: D_BAR,
+            by: -2,
+        };
+        assert_eq!(
+            ops_of(&mut t, bar, &m),
+            vec![DeckOp::Ghost(Ghost::By(-8.0))]
+        );
+
+        let mut paused = m.clone();
+        paused.decks[0].playing = false;
+        assert_eq!(
+            ops_of(&mut t, phrase, &paused),
+            vec![DeckOp::Move(Unit::Phrase, 1.0)]
+        );
+        assert_eq!(
+            ops_of(&mut t, bar, &paused),
+            vec![DeckOp::Move(Unit::Bar, -2.0)]
+        );
+        let pushed = ops_of(
+            &mut t,
+            Input::Push {
+                knob: D_PHRASE,
+                down: true,
+            },
+            &m,
+        );
+        assert_eq!(pushed, vec![DeckOp::Rehearse(Switch::Flip)]);
+    }
+
+    /// **The hot-cue knob chooses among the deck's cues by time, and a push goes there** — by
+    /// the ghost on a playing deck, by the deck itself on a paused one. Cue c is at 0:10 and a
+    /// at 1:00, so c comes first though a is the earlier letter.
+    #[test]
+    fn deck_modes_hot_cue_knob_chooses_by_time_and_goes_there() {
+        let mut m = mixing(1.0, 1.0);
+        m.decks[0].marks[0] = Some(60.0);
+        m.decks[0].marks[2] = Some(10.0);
+        let mut t = in_deck_mode(&m);
+        let push = Input::Push {
+            knob: D_HOT_CUES,
+            down: true,
+        };
+        assert_eq!(
+            ops_of(&mut t, push, &m),
+            vec![DeckOp::Ghost(Ghost::At(10.0))]
+        );
+
+        let chose = t.input(
+            Input::Turn {
+                knob: D_HOT_CUES,
+                by: 1,
+            },
+            Some(&m),
+            Instant::now(),
+        );
+        assert!(chose.ops.is_empty(), "choosing a cue moved something");
+        let ring = twister::ring_of(60.0 / 300.0, 0.0, 1.0);
+        assert_eq!(chose.send, vec![twister::ring(D_HOT_CUES, ring).to_vec()]);
+
+        let mut paused = m.clone();
+        paused.decks[0].playing = false;
+        assert_eq!(ops_of(&mut t, push, &paused), vec![DeckOp::Recall('a')]);
+        let past = t.input(
+            Input::Turn {
+                knob: D_HOT_CUES,
+                by: 3,
+            },
+            Some(&m),
+            Instant::now(),
+        );
+        assert_eq!(past.send, chose.send, "the choice went past the last cue");
+    }
+
+    /// **Deck mode's colours**: dim until something is going on — the loop's on the loop knobs
+    /// while the deck loops, the ghost's on the ghost, phrase and bar knobs while it has one.
+    #[test]
+    fn deck_modes_knobs_light_up_for_what_is_going_on() {
+        let m = mixing(1.0, 1.0);
+        let mut t = in_deck_mode(&m);
+        let now = Some(Instant::now());
+        let mut looping = m.clone();
+        looping.decks[0].looped = Some(gmuse_engine::audio::mixing::Loop {
+            from: 30.0,
+            to: 32.0,
+            on: true,
+        });
+        let shown = t.refresh(Some(&looping), now);
+        assert!(
+            shown.contains(&twister::colour(D_LOOP_LENGTH, PALETTE.looping)),
+            "{shown:?}"
+        );
+        assert!(shown.contains(&twister::colour(D_LOOP_MOVE, PALETTE.looping)));
+
+        let mut ghosted = looping.clone();
+        ghosted.decks[0].ghost = Some(40.0);
+        let shown = t.refresh(Some(&ghosted), now);
+        for k in [D_GHOST, D_PHRASE, D_BAR] {
+            assert!(
+                shown.contains(&twister::colour(k, PALETTE.ghost)),
+                "knob {k}: {shown:?}"
+            );
+        }
+    }
+
+    /// Deck mode is mirrored as the mixer is.
+    #[test]
+    fn deck_mode_is_mirrored_deck_a_left_and_b_right() {
+        for row in 0..4 {
+            for col in 0..4 {
+                let here = DECK[row * 4 + col];
+                let mirror = DECK[row * 4 + (3 - col)];
+                assert_eq!(here.deck, if col < 2 { DeckId::A } else { DeckId::B });
+                assert_eq!(here.does, mirror.does, "row {row} is not mirrored");
+            }
+        }
+        assert_eq!(DECK[0].does, Does::LoopLength);
+        assert_eq!(DECK[13].does, Does::Tempo);
+    }
+
     /// The layout is the design's: deck a on the left half, b on the right, mirrored.
     #[test]
     fn the_layout_is_mirrored_deck_a_left_and_b_right() {
         for row in 0..4 {
             for col in 0..4 {
-                let here = LAYOUT[row * 4 + col];
-                let mirror = LAYOUT[row * 4 + (3 - col)];
+                let here = MIXER[row * 4 + col];
+                let mirror = MIXER[row * 4 + (3 - col)];
                 assert_eq!(here.deck, if col < 2 { DeckId::A } else { DeckId::B });
                 assert_eq!(here.does, mirror.does, "row {row} is not mirrored");
             }
         }
-        assert_eq!(LAYOUT[0].does, Does::Fader);
-        assert_eq!(LAYOUT[13].does, Does::Filter);
+        assert_eq!(MIXER[0].does, Does::Fader);
+        assert_eq!(MIXER[13].does, Does::Filter);
     }
 }
