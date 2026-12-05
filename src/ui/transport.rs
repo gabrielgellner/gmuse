@@ -520,6 +520,8 @@ impl Transport for crate::audio::PlayerHandle {
                 grid: None,
                 trim_db,
                 recording: what.recording,
+                // Nor a kept phrase (#538), for the grid's reason: an attached engine has it.
+                phrase: None,
             },
             force,
         )

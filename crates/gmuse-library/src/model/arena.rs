@@ -166,6 +166,7 @@ mod tests {
             work: None,
             recorded: None,
             bpm: None,
+            phrase: None,
             length: Duration::from_secs(1),
             pinned: None,
         }

@@ -1372,6 +1372,7 @@ fn start_mix(player: &PlayerHandle, held: &Held, onto: crate::audio::deck::DeckI
                     grid: cue.grid,
                     trim_db: 20.0 * gain.max(1e-6).log10(),
                     recording: Some(cue.recording),
+                    phrase: cue.phrase,
                 },
             );
         }
@@ -2126,6 +2127,7 @@ mod tests {
             album_peak: None,
             tempo: None,
             grid: None,
+            phrase: None,
         }
     }
 

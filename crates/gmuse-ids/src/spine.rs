@@ -214,6 +214,10 @@ pub struct Recording {
     pub work: Option<Ref<Work>>,
     pub recorded: Option<PartialDate>,
     pub bpm: Option<Bpm>,
+    /// **What it phrases in, in bars**, from whoever ranks highest — #538. A deck loading it
+    /// starts at this rather than eight.
+    #[serde(default)]
+    pub phrase: Option<u8>,
     pub length: Duration,
     /// A human overruling the canonical-encoding policy. Empty almost always.
     pub pinned: Option<Ref<Encoding>>,
@@ -659,6 +663,7 @@ mod tests {
                 work: None,
                 recorded: None,
                 bpm: None,
+                phrase: None,
                 length: Duration::from_secs(400),
                 pinned: None,
             },
@@ -780,6 +785,7 @@ mod tests {
                     work: Some(Ref::to(work)),
                     recorded: None,
                     bpm: None,
+                    phrase: None,
                     length: Duration::from_secs(200),
                     pinned: None,
                 },

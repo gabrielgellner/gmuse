@@ -125,6 +125,9 @@ pub struct Buffer {
     /// **The trim it arrives with**, in dB — #452: its ReplayGain, so a quiet master and a
     /// loud one meet at the fader. Set on the deck when the buffer is, and not before.
     pub trim_db: f32,
+    /// **The phrase it arrives with**, in bars — #538: what the library keeps for it, or 0 for
+    /// [`PHRASE_BARS`]. Set on the deck when the buffer is, as the trim is.
+    pub phrase: u8,
     /// **Taking over from the player** (#453): when it lands it starts at the player's
     /// position, in the buffer that stops the player, rather than paused at its top.
     pub handover: bool,
@@ -474,6 +477,8 @@ pub struct Known {
     pub recording: Option<Recording>,
     /// In dB: the ReplayGain the copy carries, kept under its peak, or 0.
     pub trim_db: f32,
+    /// **What it phrases in, in bars**, as the library keeps it (#538): `:phrase keep` wrote it.
+    pub phrase: Option<u8>,
 }
 
 /// A recording's id, as the library names it.
@@ -526,6 +531,8 @@ pub enum LoadCmd {
         handover: bool,
         /// Which recording it is (#464).
         recording: Option<Recording>,
+        /// Its phrase in bars, as the library keeps it (#538), or 0 for the default.
+        phrase: u8,
     },
 }
 
@@ -584,6 +591,7 @@ pub(super) fn run(
                 trim_db,
                 handover,
                 recording,
+                phrase,
             }) => match super::decode::whole(&path) {
                 Ok((samples, rate)) => {
                     let glance = (
@@ -597,6 +605,7 @@ pub(super) fn run(
                         id: next_id,
                         grid,
                         trim_db,
+                        phrase,
                         handover,
                     });
                     next_id += 1;
@@ -867,8 +876,9 @@ impl Decks {
             // **And no jump waiting for a beat** (#522): it was the last track's.
             to.jump_done
                 .store(to.jump_seq.load(Ordering::Acquire), Ordering::Release);
-            // **The default phrase again** (#518): the last track's was a fact about it.
-            to.phrase_bars.store(0, Ordering::Relaxed);
+            // **This track's phrase** (#538), as the library keeps it — or the default again
+            // (#518): the last track's was a fact about it.
+            to.phrase_bars.store(buffer.phrase, Ordering::Relaxed);
             slot.playhead = 0.0;
             slot.held = None;
             slot.unlock();
@@ -1620,6 +1630,7 @@ mod tests {
             id,
             grid: None,
             trim_db: 0.0,
+            phrase: 0,
             handover: false,
         })
     }
@@ -1797,6 +1808,7 @@ mod tests {
             id,
             grid: None,
             trim_db: 0.0,
+            phrase: 0,
             handover: false,
         })
     }
@@ -2559,6 +2571,30 @@ mod tests {
         assert_eq!(said, -6.0206, "the load did not bring its trim");
     }
 
+    /// **A track lands at the phrase the library keeps for it** — #538: a buffer arriving with
+    /// sixteen sets the deck to sixteen, whatever `:phrase` had said of the track before it;
+    /// one arriving with nothing kept puts the default back. Read through `phrase()`, which is
+    /// what `{` and `}` move by.
+    #[test]
+    fn a_track_lands_at_the_phrase_kept_for_it() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        let a = &shared.decks[0];
+        a.phrase_bars.store(4, Ordering::Relaxed);
+        assert_eq!(a.phrase(), 4, "the fixture did not set the deck");
+        let mut kept = tone(440.0, 48_000, 4_800, 1);
+        kept.phrase = 16;
+        put(&mut handoff, DeckId::A, kept);
+        run(&mut rt, 2, 1);
+        assert_eq!(a.phrase(), 16, "the track did not land at its kept phrase");
+        put(&mut handoff, DeckId::A, tone(440.0, 48_000, 4_800, 2));
+        run(&mut rt, 2, 1);
+        assert_eq!(
+            a.phrase(),
+            PHRASE_BARS,
+            "a track with nothing kept kept the last one's"
+        );
+    }
+
     /// **A deck's strip works on the deck** — #452. A 60 Hz tone with the deck's low band
     /// killed must come out far below the same tone untouched; a 5 kHz tone through the same
     /// kill must not, so a quiet output is the band and not the deck going silent.
@@ -2925,6 +2961,7 @@ mod tests {
                 id: 1,
                 grid: None,
                 trim_db: 0.0,
+                phrase: 0,
                 handover: false,
             }),
         );

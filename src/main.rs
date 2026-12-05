@@ -4659,6 +4659,13 @@ fn run_engine(
                         grid: encoding.grid,
                         trim_db: gmuse::audio::deck::trim_for(&encoding.levels),
                         recording: Some(recording),
+                        // **And the phrase it is kept at** (#538), from whoever ranks highest.
+                        phrase: answer
+                            .library
+                            .spine
+                            .recordings
+                            .get(&recording)
+                            .and_then(|r| r.phrase),
                     };
                     let (tx, rx) = crossbeam_channel::bounded(1);
                     if !self.control.ask(gmuse::engine::control::Ask::LoadDeck {

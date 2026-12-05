@@ -60,6 +60,8 @@ pub struct Cue {
     pub tempo: Option<f64>,
     /// Where this copy's beats fall (#442), for a handover to a deck (#453).
     pub grid: Option<gmuse_ids::encoding::Grid>,
+    /// Its phrase in bars, as the library keeps it (#538), for the same handover.
+    pub phrase: Option<u8>,
 }
 
 /// How short the window may get before it is worth asking for more.

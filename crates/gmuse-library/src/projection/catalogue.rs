@@ -274,6 +274,9 @@ pub struct Catalogue {
         Id<Recording>,
         BTreeMap<crate::model::reference::Source, crate::model::spine::Bpm>,
     >,
+    /// **Every basis's phrase, in bars, per recording** — #538, kept as the tempos are;
+    /// [`Catalogue::phrase`] is the answer.
+    pub phrases: BTreeMap<Id<Recording>, BTreeMap<crate::model::reference::Source, u8>>,
     /// Cutoff and the analyser that found it, per encoding.
     pub measurements: BTreeMap<Id<Encoding>, Spectrum>,
     /// **Where each file's beats fall** — #442, per encoding.
@@ -1214,6 +1217,17 @@ pub(crate) fn apply_one(cat: &mut Catalogue, stamp: &Stamp, fact: &Fact) {
                 .or_default()
                 .insert(*basis, *bpm);
         }
+        // **As the tempo is** (#538): the latest per basis, the bases kept apart.
+        Fact::RecordingPhraseAsserted {
+            recording,
+            bars,
+            basis,
+        } => {
+            cat.phrases
+                .entry(cat.merges.resolve(*recording))
+                .or_default()
+                .insert(*basis, *bars);
+        }
     }
 }
 
@@ -1342,6 +1356,14 @@ impl Catalogue {
             .get(&self.merges.resolve(recording))?
             .last_key_value()
             .map(|(_, bpm)| *bpm)
+    }
+
+    /// **The phrase in bars, from whoever ranks highest** — #538, as [`Catalogue::tempo`].
+    pub fn phrase(&self, recording: Id<Recording>) -> Option<u8> {
+        self.phrases
+            .get(&self.merges.resolve(recording))?
+            .last_key_value()
+            .map(|(_, bars)| *bars)
     }
 }
 
@@ -1804,6 +1826,55 @@ mod merge_tests {
         // **Both kept**, so a reader can say who said what.
         assert_eq!(cat.tempos.get(&song).map(|t| t.len()), Some(2));
         assert_eq!(cat.tempo(rec(3)), None, "nobody said, so no tempo");
+    }
+
+    /// **A kept phrase is folded as the tempo is** — #538: a person's sixteen outranks an
+    /// analyser's eight said after it, the latest within one basis answers (a person keeping
+    /// thirty-two and then sixteen meant sixteen), and nobody saying is no phrase — the deck's
+    /// eight, not the library's. Through the built library too, which is what a load reads.
+    #[test]
+    fn a_kept_phrase_answers_by_rank_then_by_latest() {
+        use crate::model::reference::Source;
+        let (song, other) = (rec(1), rec(2));
+        let said = |recording, bars, basis| Fact::RecordingPhraseAsserted {
+            recording,
+            bars,
+            basis,
+        };
+        let cat = fold(&log([
+            Fact::RecordingCatalogued {
+                recording: song,
+                title: "Phrased".into(),
+                artist: Id::derived(b"someone"),
+            },
+            said(song, 16, Source::Manual),
+            said(song, 8, Source::Inferred),
+            said(other, 32, Source::Manual),
+            said(other, 16, Source::Manual),
+        ]));
+        assert_eq!(cat.phrase(song), Some(16), "an analyser outranked a person");
+        assert_eq!(
+            cat.phrase(other),
+            Some(16),
+            "the earlier of a person's two answered"
+        );
+        assert_eq!(
+            cat.phrases.get(&song).map(|p| p.len()),
+            Some(2),
+            "a basis was lost"
+        );
+        assert_eq!(
+            cat.phrase(rec(3)),
+            None,
+            "nobody said, and a phrase was found"
+        );
+        let library = crate::model::seam::Librarian::from_catalogue(&cat);
+        let built = |r| library.spine.recordings.get(&r).and_then(|r| r.phrase);
+        assert!(
+            library.spine.recordings.contains_key(&song),
+            "the fixture's recording is not in the built library"
+        );
+        assert_eq!(built(song), Some(16), "the built library lost the phrase");
     }
 
     /// **A tempo said of the loser is the winner's** — #138, as a rating is.

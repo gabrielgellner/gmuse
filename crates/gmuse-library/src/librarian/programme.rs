@@ -456,6 +456,12 @@ fn cues_for(
                     .and_then(|l| l.bpm)
                     .map(|b| f64::from(b.hundredths()) / 100.0),
                 grid: encoding.grid,
+                // **And what it phrases in** (#538), for a handover to a deck.
+                phrase: library
+                    .spine
+                    .recordings
+                    .get(&recording)
+                    .and_then(|r| r.phrase),
             })
         })
         .collect()
