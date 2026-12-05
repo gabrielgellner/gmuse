@@ -13,6 +13,7 @@ members = [
   "crates/gmuse-client",
   "crates/gmuse-engine",
   "crates/gmuse-mediakeys",
+  "crates/gmuse-midi",
   "crates/gmuse-stretch",
 ]
 
@@ -40,6 +41,7 @@ gmuse-proto = { path = "crates/gmuse-proto" }
 gmuse-client = { path = "crates/gmuse-client" }
 gmuse-engine = { path = "crates/gmuse-engine" }
 gmuse-mediakeys = { path = "crates/gmuse-mediakeys" }
+gmuse-midi = { path = "crates/gmuse-midi" }
 clap = { version = "4.6.6", features = ["derive", "env"] }
 cpal = "0.18.2"
 crossbeam-channel = "0.5.16"

@@ -179,6 +179,12 @@ pub struct Sounded {
 pub struct Facts {
     pub sample_rate: AtomicU32,
     pub stream_generation: AtomicU32,
+    /// **The mixing as last published on `params`** — #604. For a reader in this process
+    /// that wants the decks' values without a socket: a MIDI controller writing each knob's
+    /// ring from what the engine holds (`midi.md` M-2). A lock and not an atomic, because a
+    /// `Mixing` is not a word; it is taken only off the render step, when the control thread
+    /// publishes and when a knob is turned.
+    pub mixing: std::sync::Mutex<Option<Mixing>>,
 }
 
 /// A running control thread. Dropping it stops the player.
@@ -986,6 +992,9 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
         {
             if let Some(engine) = engine.get().and_then(|weak| weak.upgrade()) {
                 engine.publish(&mixer_event(&mixing));
+            }
+            if let Ok(mut said) = facts.mixing.lock() {
+                *said = Some(mixing.clone());
             }
             mixed = Some((mixing, std::time::Instant::now()));
         }

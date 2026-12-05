@@ -259,6 +259,22 @@ pub enum Command {
             value_parser = truthy,
         )]
         resume: Option<bool>,
+        /// Drive a Midi Fighter Twister, if one is plugged in (`docs/design/midi.md`).
+        ///
+        /// On by default: plugged in, it is set up for DJ mode with no configuration, and
+        /// found again when it comes back. `--midi=false` or `GMUSE_MIDI=0` leaves it alone.
+        ///
+        /// **Off with `--null-audio` unless asked for**, as `--resume` is: the test suite
+        /// starts dozens of engines nobody can hear, and none of them should take the
+        /// controller from the one that is playing.
+        #[arg(
+            long,
+            env = "GMUSE_MIDI",
+            num_args = 0..=1,
+            default_missing_value = "true",
+            value_parser = truthy,
+        )]
+        midi: Option<bool>,
     },
     /// Answer the media keys for the running engine — macOS only so far.
     ///

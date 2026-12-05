@@ -8,19 +8,21 @@ would follow.
 ## 1. What the Twister is, measured on the unit
 
 Sixteen endless encoders in a 4×4 grid, each with a push switch, an 11-LED ring and an RGB segment at six o'clock; three
-side buttons each side; four virtual banks. Measured on this unit on 2026-12-05, not taken from the manual, because the
-manual and this unit disagree (channels here are MIDI's 1–16; the manual counts from 0):
+side buttons each side; four virtual banks. Measured on this unit on 2026-12-05. The manual v1.01 and this unit
+disagree; v1.03 explains why, and agrees with the measurements (channels here are MIDI's 1–16; the manuals count from
+0):
 
 | What                       | Message                                                 | Measured                                                                      |
 | -------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | A knob turned (bank 1)     | CC 0–15, channel 1, absolute 0–127                      | One or two values per detent; banks 2–4 are CC 16–63 per the manual           |
 | Set a knob's ring          | CC 0–15, channel 1, value 0–127                         | Works, and **sets the knob's own value** — its next turn counts from there    |
-| Set a knob's colour        | **Note on**, channel 2, note 0–15, velocity 1–126 = hue | The manual's CC form does nothing here: colour follows the switch's MIDI type |
+| Set a knob's colour        | **Note on**, channel 2, note 0–15, velocity 1–126 = hue | v1.01's CC does nothing here; v1.03: colour follows the switch's own message  |
+| A knob pushed              | Note on/off, channel 2, note 0–15                       | This unit's preset; the factory's is CC 127/0 on channel 2, and both are read |
 | Animate its colour segment | CC 0–15, channel 3                                      | Value 50 flashes; the manual: 1–8 strobe, 9–16 pulse, 127 rainbow             |
 | Animate its ring           | CC 0–15, channel 6                                      | Value 50 flashes                                                              |
-| Change bank                | Note on, channel 4, notes 0–3                           | Per the manual; **not** sent casually, since it moves the hands' place        |
+| Change bank                | Note on, channel 4, notes 0–3                           | v1.03: the device announces its bank this way, and a host can force one       |
 
-The push switches and side buttons were not captured, and are the first thing to measure when this is built.
+The side buttons change bank (v1.03's default). Until a second mode exists (#608), a bank change is put back to bank 1.
 
 ## 2. The rules
 
@@ -62,6 +64,11 @@ looping — each shows on the knob that does it (§4). The UI's rule holds here 
 **M-5. The Twister is found by name and set up by default.** Plugged in, it is the layout below without any
 configuration; unplugged and plugged back, it is set up again — rings, colours and all. The layout is data, kept where
 key bindings are (`config.toml`, as command strings), so changing a knob is a line of config and not a rebuild.
+
+**gmuse owns the device** — decided 2026-12-05: the Twister's main use is this, so gmuse may write its saved
+configuration over SysEx on connecting (detent, indicator style, switch type; #605) rather than living with whatever
+preset it was left in. Until then it reads both forms a push can take, so a factory reset or a firmware update changes
+nothing.
 
 ## 3. The layout
 
@@ -122,7 +129,6 @@ as `params`, is written to the rings and colours when it changes, at most at the
 
 ## 7. Open
 
-- **The push switches send notes or CCs, on which channel?** Colour following notes says notes; measure before binding.
 - **Hue numbers for the theme's colours.** The Twister's 1–126 is a hue wheel; mapping a theme colour to the nearest
   needs a small table, measured on the unit.
 - **Two controllers at once** — a second Twister, or the Twister beside a jog controller. The layout is per device by
