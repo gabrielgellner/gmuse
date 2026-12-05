@@ -109,6 +109,9 @@ pub struct Deck {
     /// **Waiting for the other deck's beat to start** — #445.
     #[serde(default)]
     pub armed: bool,
+    /// **Waiting to land** — #623: armed with a phrase of the other deck to meet.
+    #[serde(default)]
+    pub landing: bool,
     /// **Which recording it holds** — #464, for a view to name from its own library.
     #[serde(default)]
     pub recording: Option<super::deck::Recording>,
@@ -330,6 +333,7 @@ mod tests {
             sync: false,
             keylock: false,
             armed: false,
+            landing: false,
             recording: None,
             marks: Default::default(),
             trim: 0.0,

@@ -116,7 +116,9 @@ by itself (PH-5): a wrong one presented as fact is worse than none. Its own desi
 1. **Where a deck is** (§3): `bar n/last`, the phrase as pips, `→ out` and `→ end`, and the ghost's distance and room
    (§4's first line). Text on lines that exist.
 2. **Where a moment lands** (§4): the landing readout for a ghost against the other deck, and runway against runway.
-3. **Land it** (§5): the scheduled start onto the other deck's next phrase, with a cue or a named mark as the anchor.
+3. **Land it** (§5; built, #623): `gl` and `:deck b land [mark]` — the target worked out from the published mixing and
+   handed to the render step with the deck armed, which starts it on that beat, or a phrase on if it has passed; the
+   deck synced to do it. Not yet a Twister push.
 4. **A phrase more, a phrase less** (§5): phrase-quantized loop and jump of the runway, and the Twister's runway knob.
 5. **Seeing it** (§6): phrase bands, both grids on the in-time panel, the runway tinted.
 6. **Later** (§7): sections found as hints.

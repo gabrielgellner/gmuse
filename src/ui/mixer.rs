@@ -266,8 +266,12 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
             }
             Strip::Deck(d) => {
                 let deck = mixing.decks[d.index()];
-                let (glyph, said, loaded) =
+                let (glyph, mut said, loaded) =
                     head_line(deck.playing, deck.armed, deck.at.zip(deck.length));
+                // **Landing, not just waiting** (#623): its start is a phrase of the other deck.
+                if deck.landing && !deck.playing {
+                    said = said.replace("waiting for the beat", "landing on the other's phrase");
+                }
                 // **And where its ghost is** (#514), beside where the room is, with its own
                 // play state: it has its own transport.
                 // Its ghost has a line of its own, under the beat line (#621).

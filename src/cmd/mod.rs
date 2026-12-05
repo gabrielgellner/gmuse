@@ -235,6 +235,9 @@ pub enum DeckVerb {
     Loop(gmuse_engine::instruction::LoopOp),
     /// **Rehearse against this deck's ghost** — #532: `rehearse`, `rehearse on`, `rehearse off`.
     Rehearse(Option<bool>),
+    /// **Land it** — #623: `land` starts the deck so its cue meets the other deck's next phrase,
+    /// `land d` so its hot cue d does.
+    Land(Option<char>),
     /// **The ghost** — #514: `ghost` on or off, `ghost on`, `ghost off`, `ghost 5:20` there,
     /// `ghost +8` moved as a jog moves; and its own transport, `ghost play`, `pause`,
     /// `toggle` and `cue`.

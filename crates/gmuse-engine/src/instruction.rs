@@ -171,6 +171,9 @@ pub enum DeckOp {
     /// held out of the room, the ghost with a strip of its own; off puts the other deck back on
     /// its cue, paused.
     Rehearse(Switch),
+    /// **Land it** — #623, `phrasing.md` PH-3: start the deck so its cue, or the named hot cue,
+    /// meets the other deck's next phrase.
+    Land(Option<char>),
 }
 
 /// **What to do to a deck's loop** — #574.

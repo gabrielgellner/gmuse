@@ -18,6 +18,7 @@ track with no grid a beat is a second and a bar four, and the editor says `no be
     gh               the focused deck's ghost in — focused — or away
     gr               rehearse against it: the other deck out of the room, or back
     gm               keep the ghost's lined-up place as hot cue o, mix out
+    gl               land it: start the deck so its cue meets the other deck's next phrase
 
 **Transport mode while mixing is deck mode.** Listening, transport mode's letters are the player's; mixing, the player
 is silent, so the same letters move **the focused deck** — bare, without `<leader>a` in front — and view 4 shows that
@@ -37,6 +38,12 @@ the ghost's**: `x` plays it, `c` cues it, the motions move it. A fader or an EQ 
     x                the focused deck: pause or play
     space            the same
     c                its cue
+
+**`gl` lands the focused deck** on the other one: it starts it, synced, on the beat that puts its cue on the other
+deck's next phrase — waiting as a synced start waits, and the strip says `landing on the other's phrase`. To land a
+moment further in, a drop say, mark it and name it: `:deck b land d` starts deck b so its hot cue `d` meets that phrase,
+which is what the ghost's `lands on` line shows before you do it. Refused, saying why, when the other deck is not
+playing, a deck has no grid, or the mark is before the cue.
 
 ## A track is a buffer
 

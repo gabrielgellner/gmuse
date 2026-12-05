@@ -1026,6 +1026,15 @@ pub enum DeckRefused {
     /// and doing that to a deck that is playing with its fader up would cut it out of a mix.
     #[error("deck {} is in the room — bring its fader down or pause it to rehearse", .0.label())]
     Audible(deck::DeckId),
+    /// **Nothing to land on** (#623): the other deck is not moving, so it has no next phrase.
+    #[error("deck {} is not playing — there is no phrase of it to land on", .0.label())]
+    NotPlaying(deck::DeckId),
+    /// A mark before the cue cannot be reached by playing on from it.
+    #[error("deck {}'s mark {} is before its cue — cue the deck before it", .0.label(), .1)]
+    BehindCue(deck::DeckId, char),
+    /// At half or double the other's tempo a beat of one is not a beat of the other.
+    #[error("deck {} is at half or double deck {}'s tempo — a landing needs them as they are", .0.label(), .1.label())]
+    HalfOrDouble(deck::DeckId, deck::DeckId),
 }
 
 impl PlayerHandle {
@@ -1368,6 +1377,7 @@ impl PlayerHandle {
             DeckOp::KeyLock(Switch::Flip) => {
                 return self.set_deck_keylock(deck, !self.deck_keylock(deck));
             }
+            DeckOp::Land(mark) => return self.deck_land(deck, mark),
             DeckOp::Sync(Switch::On) => return self.set_deck_sync(deck, true),
             DeckOp::Sync(Switch::Off) => return self.set_deck_sync(deck, false),
             DeckOp::Sync(Switch::Flip) => return self.set_deck_sync(deck, !self.deck_sync(deck)),
@@ -2084,6 +2094,8 @@ impl PlayerHandle {
     /// so a cue set on a beat lands on a beat. Pausing cancels the wait.
     pub fn deck_play(&self, deck: deck::DeckId, play: bool) {
         let d = self.deck(deck);
+        // A start asked for now is not a landing asked for before it (#623).
+        d.land_at.store(f64::NAN.to_bits(), Ordering::Relaxed);
         if !play {
             d.armed.store(false, Ordering::Relaxed);
             d.playing.store(false, Ordering::Relaxed);
@@ -2092,6 +2104,80 @@ impl PlayerHandle {
         } else {
             d.playing.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// **Land the deck** — #623, `phrasing.md` §5, PH-3: start it so its cue, or its hot cue
+    /// `mark`, meets the other deck's next phrase.
+    ///
+    /// The other deck's beat to start on is worked out here, from where the other deck is — its
+    /// ghost while that plays, as sync's leader is (#531) — and handed to the render step with
+    /// the deck armed, as a synced start is (#445): the render step starts it on that frame,
+    /// sample-accurately, never a key pressed at the moment. The deck is synced to do it, since
+    /// a landing counted in beats needs the two beating together. The next phrase far enough
+    /// off for the deck to play from its cue to its mark first; if the beat has passed by the
+    /// time the render step looks, a phrase later.
+    pub fn deck_land(&self, deck: deck::DeckId, mark: Option<char>) -> Result<(), DeckRefused> {
+        let other = deck::DeckId::ALL[1 - deck.index()];
+        let mixing = self.mixing();
+        let (x, y) = (&mixing.decks[deck.index()], &mixing.decks[other.index()]);
+        if x.length.is_none() {
+            return Err(DeckRefused::Empty(deck));
+        }
+        let gx = x.grid.ok_or(DeckRefused::NoGrid(deck))?;
+        let gy = y.grid.ok_or(DeckRefused::NoGrid(other))?;
+        let their_at = if y.ghost_playing {
+            y.ghost
+        } else {
+            y.at.filter(|_| y.playing)
+        }
+        .ok_or(DeckRefused::NotPlaying(other))?;
+        let follow = sync::follow(y.rate, &gy, &gx).ok_or(DeckRefused::OutOfReach(deck, other))?;
+        if follow.ratio != 1.0 {
+            return Err(DeckRefused::HalfOrDouble(deck, other));
+        }
+        let cue = x.at.unwrap_or(0.0);
+        let anchor = match mark {
+            None => cue,
+            Some(m) => {
+                let slot = usize::from(
+                    u8::try_from(m)
+                        .ok()
+                        .and_then(|b| b.checked_sub(b'a'))
+                        .ok_or(DeckRefused::NotAMark(m))?,
+                );
+                let at = x
+                    .marks
+                    .get(slot)
+                    .ok_or(DeckRefused::NotAMark(m))?
+                    .ok_or(DeckRefused::NoMark(deck, m))?;
+                f64::from(at)
+            }
+        };
+        if anchor + 1e-6 < cue {
+            return Err(DeckRefused::BehindCue(deck, mark.unwrap_or('?')));
+        }
+        // Beats from the cue to the mark: as many of the other deck's, synced.
+        let ahead = gx.beats_at(anchor) - gx.beats_at(cue);
+        let every = f64::from(y.phrase.max(1)) * 4.0;
+        let phase = f64::from(gy.bar_phase);
+        // A beat's grace, so the start is not already behind by the time the render step reads it.
+        let earliest = gy.beats_at(their_at) + ahead + 1.0;
+        let phrase = phase + ((earliest - phase) / every).ceil() * every;
+        let d = self.deck(deck);
+        self.set_deck_sync(deck, true)?;
+        d.playing.store(false, Ordering::Relaxed);
+        d.land_every.store(every.to_bits(), Ordering::Relaxed);
+        d.land_at
+            .store((phrase - ahead).to_bits(), Ordering::Relaxed);
+        d.armed.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Whether a deck is waiting to land (#623).
+    pub fn deck_landing(&self, deck: deck::DeckId) -> bool {
+        let d = self.deck(deck);
+        d.armed.load(Ordering::Relaxed)
+            && f64::from_bits(d.land_at.load(Ordering::Relaxed)).is_finite()
     }
 
     /// **Which target the deck keys move** — #516, `deck-navigation.md` N-3. Focus on a ghost
@@ -2875,6 +2961,7 @@ impl PlayerHandle {
                 sync: self.deck_sync(d),
                 keylock: self.deck_keylock(d),
                 armed: self.deck_armed(d),
+                landing: self.deck_landing(d),
                 recording: self.deck_recording(d),
                 marks: self.deck_marks(d),
                 trim: self.deck_trim(d),
@@ -5271,6 +5358,104 @@ pub(crate) mod tests {
         );
         player.set_volume(1.1);
         assert!(player.volume() > 1.0, "the player lost its headroom");
+    }
+
+    /// **Landing works out the other deck's beat, and refuses what it cannot land** — #623.
+    ///
+    /// Both decks at 120 with their 1 on their first frame, deck b cued on its top and its hot cue
+    /// d four beats in (2 s). Refused while a is paused, for a mark not there, and for one before
+    /// the cue. Then with a playing: b is armed, synced and landing, and its start beat on a's
+    /// grid plus the four beats to d is a phrase of a's — eight bars, 32 beats — still ahead.
+    #[test]
+    fn landing_works_out_the_other_decks_beat_and_refuses_what_it_cannot() {
+        use crate::instruction::DeckOp;
+        use deck::{DeckId, DeckNews, Grid};
+        let dir = std::env::temp_dir().join(format!("gmuse-land-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 60);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let load = |deck: DeckId| {
+            let grid = Some(Grid {
+                bpm_milli: 120_000,
+                first_beat_us: 0,
+                bar_phase: 0,
+                analyser: 1,
+            });
+            player
+                .load_deck(
+                    deck,
+                    track.clone(),
+                    deck::Known {
+                        grid,
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "never loaded");
+                if let Ok(PlayerEvent::Deck {
+                    deck: d,
+                    news: DeckNews::Loaded { .. },
+                }) = player.events().recv_timeout(Duration::from_millis(100))
+                    && d == deck
+                {
+                    break;
+                }
+            }
+        };
+        load(DeckId::A);
+        load(DeckId::B);
+        player.set_deck_mark_at(DeckId::B, 'd', 2.0).unwrap();
+        let land = |mark| player.deck_do(DeckId::B, DeckOp::Land(mark));
+
+        assert_eq!(land(Some('d')), Err(DeckRefused::NotPlaying(DeckId::A)));
+        player.deck_do(DeckId::A, DeckOp::Play).unwrap();
+        assert_eq!(land(Some('z')), Err(DeckRefused::NoMark(DeckId::B, 'z')));
+
+        assert_eq!(land(Some('d')), Ok(()));
+        let b = player.deck(DeckId::B);
+        let start = f64::from_bits(b.land_at.load(Ordering::Relaxed));
+        assert!(
+            b.armed.load(Ordering::Relaxed) && player.deck_sync(DeckId::B),
+            "not armed and synced"
+        );
+        assert!(
+            player.mixing().decks[1].landing,
+            "the mixing does not say it is landing"
+        );
+        let a_now = player.mixing().decks[0].at.unwrap() * 2.0;
+        assert!(
+            ((start + 4.0) / 32.0 - ((start + 4.0) / 32.0).round()).abs() < 1e-9,
+            "d does not meet a phrase of a's: start {start}"
+        );
+        assert!(
+            start + 4.0 > a_now,
+            "the phrase it meets is behind a, at beat {a_now}"
+        );
+
+        // A cue past the mark cannot reach it by playing on.
+        player.deck_do(DeckId::B, DeckOp::Play).unwrap();
+        player.deck_do(DeckId::B, DeckOp::Pause).unwrap();
+        player
+            .deck_do(
+                DeckId::B,
+                DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(3))),
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while player.mixing().decks[1].at.is_none_or(|at| at < 2.5) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the seek never landed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(land(Some('d')), Err(DeckRefused::BehindCue(DeckId::B, 'd')));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **Sync is refused where it cannot be kept, and off leaves the speed it had** — #444.

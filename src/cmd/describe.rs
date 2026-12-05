@@ -181,6 +181,14 @@ pub fn describe(cmd: &Command) -> String {
                 DeckVerb::Loop(gmuse_engine::instruction::LoopOp::Bars(n)) => {
                     format!("deck {d} round {n} bars from the bar it is in")
                 }
+                DeckVerb::Land(None) => {
+                    format!("start deck {d} so its cue meets the other deck's next phrase")
+                }
+                DeckVerb::Land(Some(mark)) => {
+                    format!(
+                        "start deck {d} so its hot cue {mark} meets the other deck's next phrase"
+                    )
+                }
                 DeckVerb::Rehearse(_) => {
                     format!("rehearse against deck {d}'s ghost, the other deck out of the room")
                 }

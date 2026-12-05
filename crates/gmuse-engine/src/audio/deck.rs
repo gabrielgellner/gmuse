@@ -188,6 +188,13 @@ pub struct DeckShared {
     /// **Waiting for the other deck's beat to start** (#445). The handle sets it; the render
     /// step clears it and sets `playing` on the frame the beat falls on.
     pub armed: AtomicBool,
+    /// **The other deck's beat to start on, landing** — #623, `phrasing.md` PH-3: `f64` bits in
+    /// the other deck's grid, NaN for none. Set with `armed` by `deck_land`; the render step
+    /// starts on it as on a synced start's beat, and if it has passed by then, on the same place
+    /// [`Self::land_every`] beats on — a phrase — so the landing still lands.
+    pub land_at: AtomicU64,
+    /// The other deck's phrase in beats, for a landing that has to wait for the next.
+    pub land_every: AtomicU64,
     /// **The trim** (#452): as a linear gain for the render step, and in dB as it was set.
     /// The render step writes both when a track arrives with its own.
     pub trim: AtomicU32,
@@ -326,6 +333,8 @@ impl DeckShared {
             keylock: AtomicBool::new(false),
             synced_rate: AtomicU64::new(1.0f64.to_bits()),
             armed: AtomicBool::new(false),
+            land_at: AtomicU64::new(f64::NAN.to_bits()),
+            land_every: AtomicU64::new(0.0f64.to_bits()),
             trim: AtomicU32::new(1.0f32.to_bits()),
             trim_db: AtomicU32::new(0.0f32.to_bits()),
             eq_low: AtomicU32::new(1.0f32.to_bits()),
@@ -977,6 +986,7 @@ impl Decks {
             // A new track arrives paused, at its start, with no cue.
             to.playing.store(false, Ordering::Relaxed);
             to.armed.store(false, Ordering::Relaxed);
+            to.land_at.store(f64::NAN.to_bits(), Ordering::Relaxed);
             to.cue.store(0.0f64.to_bits(), Ordering::Relaxed);
             // **And no ghost** (#514): it was a place in the track this replaces.
             to.ghost.store(false, Ordering::Relaxed);
@@ -1121,6 +1131,9 @@ impl Decks {
             let from = match starts[i] {
                 Some(at) => {
                     shared[i].armed.store(false, Ordering::Relaxed);
+                    shared[i]
+                        .land_at
+                        .store(f64::NAN.to_bits(), Ordering::Relaxed);
                     shared[i].playing.store(true, Ordering::Relaxed);
                     scratch[..at * BUS].fill(0.0);
                     at * BUS
@@ -1364,6 +1377,18 @@ impl Decks {
         let mut next = now.ceil();
         if let Some(place) = place {
             next += (place - (next - their_phase).rem_euclid(4.0)).rem_euclid(4.0);
+        }
+        // **Landing: the beat it was given** (#623, PH-3), worked out by `deck_land` so the
+        // deck's mark meets the other deck's phrase — or, past it by now, the same place a
+        // phrase on, so it still meets one.
+        let land = f64::from_bits(shared[i].land_at.load(Ordering::Relaxed));
+        if land.is_finite() {
+            let every = f64::from_bits(shared[i].land_every.load(Ordering::Relaxed));
+            next = if land >= now || every <= 0.0 {
+                land
+            } else {
+                land + ((now - land) / every).ceil() * every
+            };
         }
         if next >= then {
             return None;
@@ -2765,6 +2790,81 @@ mod tests {
         assert!(
             (began - beat as f64).abs() < 1e-6,
             "deck b began at frame {began}, not {beat}"
+        );
+    }
+
+    /// **A landing deck starts on the beat it was given** — #623, PH-3. Deck a at 120 plays from
+    /// its top, its first beat 0.3 s in; deck b is armed to land with a's beat 9 as its start:
+    /// 0.3 + 9 × 0.5 = 4.8 s, frame 230,400 — past several of a's beats a plain synced start
+    /// would have taken. Still waiting just before; begun exactly there after. The instrument
+    /// is the plain synced start beside it, which takes a's first beat: so the landing's frame
+    /// is the target's doing.
+    #[test]
+    fn a_landing_deck_starts_on_the_beat_it_was_given() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, measured(120.0, 0.3, 8, 1));
+        put(&mut handoff, DeckId::B, measured(120.0, 0.0, 8, 2));
+        run(&mut rt, 2, 1);
+        let (a, b) = (&shared.decks[0], &shared.decks[1]);
+        b.sync.store(true, Ordering::Relaxed);
+        a.playing.store(true, Ordering::Relaxed);
+        b.land_at.store(9.0f64.to_bits(), Ordering::Relaxed);
+        b.land_every.store(32.0f64.to_bits(), Ordering::Relaxed);
+        b.armed.store(true, Ordering::Relaxed);
+        // Frames counted from when a began, as the synced-start test above counts them.
+        let start = (4.8 * f64::from(DEVICE)) as usize;
+        run(&mut rt, 2, start / PERIOD);
+        assert!(
+            b.armed.load(Ordering::Relaxed) && !b.playing.load(Ordering::Relaxed),
+            "deck b started before the beat it was given — a synced start's first beat?"
+        );
+        run(&mut rt, 2, 4);
+        assert!(b.playing.load(Ordering::Relaxed), "deck b never started");
+        let elapsed = (start / PERIOD + 4) * PERIOD;
+        let began = elapsed as f64 - b.playhead();
+        assert!(
+            (began - start as f64).abs() < 1e-6,
+            "deck b began at frame {began}, not {start}"
+        );
+        assert!(
+            f64::from_bits(b.land_at.load(Ordering::Relaxed)).is_nan(),
+            "a landing that has landed is still waiting"
+        );
+    }
+
+    /// **A landing whose beat has passed waits a phrase more** — #623. Deck a plays from 2 s
+    /// (its beat 3.4); deck b is given a's beat 1, long gone, with a phrase of 8 beats: it must
+    /// come in on beat 9 — 4.8 s — and not at once.
+    #[test]
+    fn a_landing_whose_beat_has_passed_waits_a_phrase_more() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, measured(120.0, 0.3, 8, 1));
+        put(&mut handoff, DeckId::B, measured(120.0, 0.0, 8, 2));
+        run(&mut rt, 2, 1);
+        let (a, b) = (&shared.decks[0], &shared.decks[1]);
+        // From 2 s in: run a alone there first.
+        a.playing.store(true, Ordering::Relaxed);
+        let to = (2.0 * f64::from(DEVICE)) as usize / PERIOD;
+        run(&mut rt, 2, to);
+        b.sync.store(true, Ordering::Relaxed);
+        b.land_at.store(1.0f64.to_bits(), Ordering::Relaxed);
+        b.land_every.store(8.0f64.to_bits(), Ordering::Relaxed);
+        b.armed.store(true, Ordering::Relaxed);
+        let armed_at = to * PERIOD;
+        run(&mut rt, 2, 4);
+        assert!(
+            !b.playing.load(Ordering::Relaxed),
+            "a landing whose beat had passed started at once"
+        );
+        let start = (4.8 * f64::from(DEVICE)) as usize;
+        run(&mut rt, 2, (start - armed_at) / PERIOD);
+        run(&mut rt, 2, 4);
+        assert!(b.playing.load(Ordering::Relaxed), "deck b never started");
+        let elapsed = armed_at + (4 + (start - armed_at) / PERIOD + 4) * PERIOD;
+        let began = elapsed as f64 - b.playhead();
+        assert!(
+            (began - start as f64).abs() < 1e-6,
+            "deck b began at frame {began}, not {start}"
         );
     }
 
