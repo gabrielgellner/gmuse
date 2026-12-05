@@ -683,9 +683,9 @@ impl Twister {
             return at.map_or(0, |v| twister::ring_of(v, 0.0, 1.0));
         }
         let value = mixing.and_then(|m| self.engine_value(k, m));
-        match (knob.does, value) {
-            // A loop that is off, or none: an empty ring, not a middle one.
-            (Does::LoopLength | Does::LoopMove, None) => 0,
+        match (knob.does.ring(), value) {
+            // Nothing to show on a bar — no track, no loop: an empty ring, not a half one.
+            (Ring::Bar, None) => 0,
             _ => self.ring_at(k, value),
         }
     }
@@ -2227,6 +2227,27 @@ mod tests {
         assert!(
             lines.iter().any(|l| l.contains("a fader"))
                 && lines.iter().any(|l| l.contains("b hot cues"))
+        );
+    }
+
+    /// **A position knob on an empty deck shows an empty ring**, not a half one — seen on the
+    /// unit: with nothing loaded the ring sat at its middle as though half the track had played.
+    #[test]
+    fn a_bar_with_nothing_to_show_is_empty() {
+        let m = mixing(1.0, 1.0);
+        assert!(
+            m.decks[1].length.is_none(),
+            "the fixture's deck b has a track"
+        );
+        let (_t, out) = native(&m);
+        assert!(
+            out.send.contains(&twister::ring(15, 0).to_vec()),
+            "b position: {:?}",
+            out.send
+        );
+        assert!(
+            out.send.contains(&twister::ring(7, 64).to_vec()),
+            "a centred knob at rest is at its middle"
         );
     }
 

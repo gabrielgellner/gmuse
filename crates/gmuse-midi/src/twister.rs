@@ -120,7 +120,10 @@ pub enum Ring {
     /// A bar from the left: a level that starts at nothing — a fader, a place in a track.
     Bar,
     /// A bar out from 12 o'clock either way, with the detent LED lit at the centre: a value
-    /// whose middle is its rest — a trim, a band, a filter, a tempo.
+    /// whose middle is its rest — a trim, a band, a filter, a tempo. **A bar with its detent
+    /// on**, as the firmware draws it (`display_driver.c`, `build_indicator_pattern`): native
+    /// mode's "spread bar" is something else, a width growing both ways from 12 o'clock with
+    /// the value, and read on the unit as a range rather than a centre (2026-12-05).
     Centred,
 }
 
@@ -128,7 +131,7 @@ pub enum Ring {
 pub fn ring_style(knob: u8, ring: Ring) -> Vec<u8> {
     let (kind, detent) = match ring {
         Ring::Bar => (1, 0),
-        Ring::Centred => (3, 1),
+        Ring::Centred => (1, 1),
     };
     // The detent LED's colour is a crossfade red (0) to blue (127); the middle reads as white.
     native(&[0x01, 0x00, knob.min(KNOBS - 1), kind, detent, 64])
@@ -259,6 +262,13 @@ mod tests {
             ring(4, 200),
             [0xB0, 4, 127],
             "a value past the top is the top"
+        );
+        // A centred knob is a bar with its detent — type 1, detent 1 — not type 3's spread.
+        assert_eq!(
+            ring_style(0, Ring::Centred),
+            vec![
+                0xF0, 0x00, 0x01, 0x79, 0x06, 0x01, 0x00, 0x00, 0x01, 0x01, 64, 0xF7
+            ]
         );
     }
 
