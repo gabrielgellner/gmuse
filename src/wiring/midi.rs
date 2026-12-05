@@ -240,6 +240,16 @@ impl Twister {
         vec![twister::identity_request()]
     }
 
+    /// **What to send on the way out** (#611): native mode off, so the device is its saved
+    /// preset again at once rather than showing the last colours, its knobs sending clicks to
+    /// nothing, until somebody unplugs it. Nothing for a device that was never put in it.
+    pub fn leave(&mut self) -> Vec<Vec<u8>> {
+        if !std::mem::take(&mut self.native) {
+            return Vec::new();
+        }
+        vec![twister::native_mode(false)]
+    }
+
     /// **Native mode, and every knob set up from the engine** (M-2, M-4, M-5).
     fn setup(&mut self, mixing: Option<&Mixing>) -> Vec<Vec<u8>> {
         self.native = true;
@@ -478,17 +488,36 @@ impl Twister {
 const REFRESH: Duration = Duration::from_millis(50);
 
 /// **The thread that holds the Twister** — found by name, set up on arrival, found again
-/// after it goes (M-5). Runs for the life of the engine.
-pub fn start(
-    control: Arc<Control>,
-    palette: Palette,
-) -> std::io::Result<std::thread::JoinHandle<()>> {
-    std::thread::Builder::new()
+/// after it goes (M-5). Runs until [`Midi::stop`].
+pub fn start(control: Arc<Control>, palette: Palette) -> std::io::Result<Midi> {
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    let thread = std::thread::Builder::new()
         .name("gmuse-midi".into())
-        .spawn(move || hold(&control, palette))
+        .spawn(move || hold(&control, palette, &stopping))?;
+    Ok(Midi { stop, thread })
 }
 
-fn hold(control: &Control, palette: Palette) {
+/// The running controller thread, to be stopped on the way out (#611).
+pub struct Midi {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Midi {
+    /// **Stop, leaving the device as it was found** — native mode off (#611). Waits at most
+    /// `within`: a thread wedged in a MIDI call does not get to hold the engine's shutdown
+    /// open, and the device is then left as before this existed.
+    pub fn stop(self, within: Duration) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        let until = Instant::now() + within;
+        while !self.thread.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn hold(control: &Control, palette: Palette, stopping: &std::sync::atomic::AtomicBool) {
     let facts = control.facts();
     let mixing = || facts.mixing.lock().ok().and_then(|m| m.clone());
     let mut port: Option<gmuse_midi::Port> = None;
@@ -500,6 +529,12 @@ fn hold(control: &Control, palette: Palette) {
         }
     };
     loop {
+        if stopping.load(std::sync::atomic::Ordering::Acquire) {
+            if let Some(open) = port.as_mut() {
+                send(open, twister.leave());
+            }
+            return;
+        }
         let Some(open) = port.as_mut() else {
             if gmuse_midi::Port::present(twister::NAME) {
                 match gmuse_midi::Port::open(twister::NAME) {
@@ -979,6 +1014,38 @@ mod tests {
             DeckOp::Ghost(Ghost::At(to)) => assert!((to - 30.02).abs() < 1e-9, "{to}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// **On the way out, native mode off — once, and only if it was put on** — #611.
+    ///
+    /// The instrument is the old firmware's half: a device never put in native mode is sent
+    /// nothing, so "off" is the native mode's doing and not something every leave sends.
+    #[test]
+    fn leaving_turns_native_mode_off_once_and_only_if_it_was_on() {
+        let m = mixing(1.0, 1.0);
+        let (mut t, _) = native(&m);
+        assert_eq!(t.leave(), vec![twister::native_mode(false)]);
+        assert!(t.leave().is_empty(), "native mode was turned off twice");
+        let turned = t.input(
+            Input::Turn {
+                knob: A_FADER,
+                by: 2,
+            },
+            Some(&m),
+            Instant::now(),
+        );
+        assert_eq!(
+            turned,
+            Out::default(),
+            "a knob moved a deck after the Twister was let go"
+        );
+
+        let mut old = Twister::new(PALETTE);
+        old.input(Input::Firmware(20191002), Some(&m), Instant::now());
+        assert!(
+            old.leave().is_empty(),
+            "old firmware was sent native mode off"
+        );
     }
 
     /// The layout is the design's: deck a on the left half, b on the right, mirrored.
