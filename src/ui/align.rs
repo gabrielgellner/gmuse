@@ -238,7 +238,7 @@ pub struct Where {
 /// So **a deck is anchored beside the other when the other plays** — the same column number, so
 /// the same fraction, held for as long as both play since both move by one clock — and on the
 /// view's clock only when it is alone. A deck keeps its anchor while it moves on as it was due
-/// to, a column of the view's time a column, within [`JUMP`]; it is anchored again when it is
+/// to, a column of the view's time a column, within [`JUMP`], or does not move at all; it is anchored again when it is
 /// moved (a seek, a nudge), its rate changes, or it starts. A paused deck keeps its anchor
 /// wherever it is moved, since nothing scrolls.
 pub fn place(
@@ -256,8 +256,13 @@ pub fn place(
         if !now.playing {
             return Some(was.anchor);
         }
+        // **Moved on as due, or not moved at all.** A playhead that stands still while playing —
+        // at the end of the track, or a snapshot not yet extrapolated — has not jumped, and
+        // anchoring it again every frame would repaint its tiles every frame for nothing.
+        let column = was.anchor.column(now.at);
         let due = was.column + (room - was.room) / per_column;
-        (was.playing && (was.anchor.column(now.at) - due).abs() <= JUMP).then_some(was.anchor)
+        let kept = (column - due).abs() <= JUMP || (column - was.column).abs() <= JUMP;
+        (was.playing && kept).then_some(was.anchor)
     };
     let mut anchors = [holds(before[0], decks[0]), holds(before[1], decks[1])];
     for i in 0..2 {
@@ -766,6 +771,15 @@ mod tests {
             anchor(wobble),
             anchor(first),
             "a millisecond's wobble lost it"
+        );
+        // **A playhead standing still is not a jump** — the end of a track, or a snapshot not yet
+        // extrapolated; GitHub's slower runner found this as a strip test whose two frames were
+        // far enough apart to call it one, and anchored the deck again every frame.
+        let stalled = place(first, [playing(30.0, 1.0), None], 100.5, per_column);
+        assert_eq!(
+            anchor(stalled),
+            anchor(first),
+            "a playhead standing still lost it"
         );
         let seek = place(first, [playing(31.5, 1.0), None], 100.5, per_column);
         assert_ne!(anchor(seek), anchor(first), "a seek kept it");
