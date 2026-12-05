@@ -60,6 +60,8 @@ pub struct Client {
     /// treated the same way by [`Subscribers::clients`]: a connection that names no session
     /// counts for itself, which is what it did before there was a session to name.
     session: Mutex<String>,
+    /// **The reader is done; what is queued is still owed** — #379. Set by [`Self::finish`].
+    finishing: AtomicBool,
 }
 
 impl Client {
@@ -74,6 +76,7 @@ impl Client {
             hangup: Mutex::new(None),
             // Filled by the handshake; a socket that never greets never counts as a client.
             session: Mutex::new(String::new()),
+            finishing: AtomicBool::new(false),
         }
     }
 
@@ -163,7 +166,8 @@ impl Client {
         queued
     }
 
-    /// Wait for something to send. `None` once the client is gone.
+    /// Wait for something to send. `None` once the client is gone, or once it is
+    /// finishing and nothing is left.
     pub fn next(&self) -> Option<Outgoing> {
         let mut outbox = self.outbox.lock().expect("outbox");
         loop {
@@ -173,8 +177,33 @@ impl Client {
             if let Some(item) = outbox.pop() {
                 return Some(item);
             }
+            if self.finishing.load(Ordering::Acquire) {
+                return None;
+            }
             outbox = self.ready.wait(outbox).expect("outbox");
         }
+    }
+
+    /// **Send what is owed, then end** — #379.
+    ///
+    /// For the reader having finished, which is not the client having gone: a refused
+    /// `hello` ends the connection, and so does a client that asks and then stops sending,
+    /// and both are owed the answers already queued. The end of a connection called
+    /// [`Self::close`] for this, which empties the queue — right for a client that has gone
+    /// or is being hung up on, and wrong here: a refused `hello` was never answered, and
+    /// the client waited out its handshake bound with the reason thrown away.
+    pub fn finish(&self) {
+        self.finishing.store(true, Ordering::Release);
+        self.ready.notify_all();
+    }
+
+    /// **End the connection, once what was owed has been written** — #379.
+    ///
+    /// Shut down, not only closed: [`Subscribers`] keeps this client until its next
+    /// publish, and with it the hang-up handle, so the socket can stay open after both
+    /// of this connection's threads have finished.
+    pub fn end(&self) {
+        self.hang_up();
     }
 
     /// How many events this client has been too slow to receive.
