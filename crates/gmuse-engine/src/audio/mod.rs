@@ -1378,6 +1378,7 @@ impl PlayerHandle {
                 return self.set_deck_keylock(deck, !self.deck_keylock(deck));
             }
             DeckOp::Land(mark) => return self.deck_land(deck, mark),
+            DeckOp::Runway(phrases) => return self.deck_runway(deck, phrases),
             DeckOp::Sync(Switch::On) => return self.set_deck_sync(deck, true),
             DeckOp::Sync(Switch::Off) => return self.set_deck_sync(deck, false),
             DeckOp::Sync(Switch::Flip) => return self.set_deck_sync(deck, !self.deck_sync(deck)),
@@ -2170,6 +2171,25 @@ impl PlayerHandle {
         d.land_at
             .store((phrase - ahead).to_bits(), Ordering::Relaxed);
         d.armed.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// **The runway a phrase longer or shorter** — #624, `phrasing.md` PH-4. A jump of whole
+    /// phrases, back for longer and on for shorter, posted as a motion is (#522) to be made on
+    /// the deck's next phrase boundary: so `+1` hears the phrase it is in once more and comes
+    /// out on the boundary it went back from, and `-1` goes from the end of this phrase to the
+    /// start of the one after next. Two before the boundary add up, as two motions do. A paused
+    /// deck moves at once, as a motion does there.
+    pub fn deck_runway(&self, deck: deck::DeckId, phrases: i32) -> Result<(), DeckRefused> {
+        if !self.deck_loaded(deck) {
+            return Err(DeckRefused::Empty(deck));
+        }
+        let grid = self.deck_grid(deck).ok_or(DeckRefused::NoGrid(deck))?;
+        let d = self.deck(deck);
+        let beats = u32::from(d.phrase().max(1)) * 4;
+        let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+        let by = -f64::from(phrases) * f64::from(beats) * grid.period() * rate;
+        d.jump_on_the_beat(by, beats);
         Ok(())
     }
 
@@ -5358,6 +5378,82 @@ pub(crate) mod tests {
         );
         player.set_volume(1.1);
         assert!(player.volume() > 1.0, "the player lost its headroom");
+    }
+
+    /// **The runway posts whole phrases back for longer and on for shorter** — #624. A deck at
+    /// 120 with eight-bar phrases: `+2` is 32 s back, posted to wait for 32 beats; `-1` beside
+    /// it on a second track is 16 s on. Refused on an empty deck and on one with no grid — the
+    /// instrument for both being that the deck with a grid is not refused.
+    #[test]
+    fn the_runway_posts_whole_phrases_on_the_phrase() {
+        use crate::instruction::DeckOp;
+        use deck::{DeckId, DeckNews, Grid};
+        let dir = std::env::temp_dir().join(format!("gmuse-runway-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 60);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let load = |deck: DeckId, grid: Option<Grid>| {
+            player
+                .load_deck(
+                    deck,
+                    track.clone(),
+                    deck::Known {
+                        grid,
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "never loaded");
+                if let Ok(PlayerEvent::Deck {
+                    deck: d,
+                    news: DeckNews::Loaded { .. },
+                }) = player.events().recv_timeout(Duration::from_millis(100))
+                    && d == deck
+                {
+                    break;
+                }
+            }
+        };
+        let runway = |deck, n| player.deck_do(deck, DeckOp::Runway(n));
+        assert_eq!(runway(DeckId::B, 1), Err(DeckRefused::Empty(DeckId::B)));
+        load(
+            DeckId::A,
+            Some(Grid {
+                bpm_milli: 120_000,
+                first_beat_us: 0,
+                bar_phase: 0,
+                analyser: 1,
+            }),
+        );
+        load(DeckId::B, None);
+        assert_eq!(runway(DeckId::B, 1), Err(DeckRefused::NoGrid(DeckId::B)));
+        let posted = |deck: DeckId| {
+            let d = player.deck(deck);
+            (
+                f64::from_bits(d.jump_by.load(Ordering::Relaxed)) / 48_000.0,
+                d.jump_unit.load(Ordering::Relaxed),
+            )
+        };
+        assert_eq!(runway(DeckId::A, 2), Ok(()));
+        let (by, unit) = posted(DeckId::A);
+        assert!((by + 32.0).abs() < 1e-9, "+2 posted {by} s, not -32");
+        assert_eq!(unit, 32, "a runway waits for the phrase");
+        // Paused, the render step makes it at once and marks it done: posted afresh.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let d = player.deck(DeckId::A);
+        while d.jump_seq.load(Ordering::Acquire) != d.jump_done.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline, "never made");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(runway(DeckId::A, -1), Ok(()));
+        let (by, _) = posted(DeckId::A);
+        assert!((by - 16.0).abs() < 1e-9, "-1 posted {by} s, not 16");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **Landing works out the other deck's beat, and refuses what it cannot land** — #623.

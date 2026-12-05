@@ -181,6 +181,15 @@ pub fn describe(cmd: &Command) -> String {
                 DeckVerb::Loop(gmuse_engine::instruction::LoopOp::Bars(n)) => {
                     format!("deck {d} round {n} bars from the bar it is in")
                 }
+                DeckVerb::Runway(n) if *n > 0 => {
+                    format!("deck {d}'s runway {n} phrase(s) longer: the phrase it is in again")
+                }
+                DeckVerb::Runway(n) => {
+                    format!(
+                        "deck {d}'s runway {} phrase(s) shorter: the next skipped",
+                        -n
+                    )
+                }
                 DeckVerb::Land(None) => {
                     format!("start deck {d} so its cue meets the other deck's next phrase")
                 }

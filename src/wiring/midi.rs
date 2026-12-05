@@ -50,6 +50,10 @@ pub enum Does {
     Bar,
     /// A click steps through the deck's hot cues; a push goes to the one chosen.
     HotCues,
+    /// **The runway** (#624, `phrasing.md` PH-4): a click a phrase more or less before the
+    /// deck's out, made on its next phrase boundary; its ring the phrases left; a push lands
+    /// the deck on the other's next phrase (#623).
+    Runway,
 }
 
 /// **Which layout the knobs have** (#608): a side button chooses one each.
@@ -122,7 +126,7 @@ impl Layouts {
 
 /// **Every knob's job by name**, one table for both directions: what `config.toml` says and
 /// what `:midi` shows are the same words.
-const NAMES: [(Does, &str); 14] = [
+const NAMES: [(Does, &str); 15] = [
     (Does::Fader, "fader"),
     (Does::Trim, "trim"),
     (Does::Band(Band::High), "high"),
@@ -137,6 +141,7 @@ const NAMES: [(Does, &str); 14] = [
     (Does::Phrase, "phrase"),
     (Does::Bar, "bar"),
     (Does::HotCues, "hot cues"),
+    (Does::Runway, "runway"),
 ];
 
 impl Knob {
@@ -275,10 +280,11 @@ pub const MIXER: [Knob; 16] = {
 };
 
 /// **Deck mode's layout** (#608), mirrored as the mixer's is: loops on the top row, the ghost
-/// and phrases under them, hot cues and bars, and position and tempo at the bottom.
+/// and phrases under them, hot cues and bars, and position and the runway at the bottom — the
+/// runway where tempo was (#624), since the mixer has tempo and deck mode is for fitting a mix.
 pub const DECK: [Knob; 16] = {
     use DeckId::{A, B};
-    use Does::{Bar, Ghost, HotCues, LoopLength, LoopMove, Phrase, Position, Tempo};
+    use Does::{Bar, Ghost, HotCues, LoopLength, LoopMove, Phrase, Position, Runway};
     [
         knob(A, LoopLength),
         knob(A, LoopMove),
@@ -293,11 +299,14 @@ pub const DECK: [Knob; 16] = {
         knob(B, Bar),
         knob(B, HotCues),
         knob(A, Position),
-        knob(A, Tempo),
-        knob(B, Tempo),
+        knob(A, Runway),
+        knob(B, Runway),
         knob(B, Position),
     ]
 };
+
+/// **A runway ring's full sweep, in phrases** (#624): eight, past which it reads full.
+const RUNWAY_PHRASES: f64 = 8.0;
 
 /// A loop's length on its ring, as twos' powers of a beat: a thirty-second (`loops.md`'s
 /// shortest) to 256, sixty-four bars.
@@ -316,6 +325,7 @@ impl Does {
             | Does::Bar
             | Does::HotCues => (0.0, 1.0),
             Does::LoopLength => (LOOP_SHORTEST, LOOP_LONGEST),
+            Does::Runway => (0.0, RUNWAY_PHRASES),
             Does::Trim => (
                 f64::from(gmuse_engine::audio::deck::TRIM_DB.0),
                 f64::from(gmuse_engine::audio::deck::TRIM_DB.1),
@@ -372,6 +382,16 @@ impl Does {
             }
             // Which cue is chosen is the knob's, not the engine's: see [`Twister::ring_for`].
             Does::HotCues => return None,
+            // **Phrases to the out** (`phrasing.md` §3's `→ out`): hot cue o, or the end.
+            Does::Runway => {
+                let grid = d.grid?;
+                let at = d.at?;
+                let out = d.marks[usize::from(b'o' - b'a')]
+                    .map(f64::from)
+                    .or(d.length)?;
+                let phrase = f64::from(d.phrase.max(1)) * 4.0;
+                ((grid.beats_at(out) - grid.beats_at(at)) / phrase).clamp(0.0, RUNWAY_PHRASES)
+            }
         })
     }
 
@@ -718,6 +738,8 @@ impl Twister {
             Does::LoopLength | Does::LoopMove if looping => self.palette.looping,
             Does::Ghost | Does::Phrase | Does::Bar if d.ghost.is_some() => self.palette.ghost,
             Does::HotCues if !hot_cues(d).is_empty() => full,
+            // Lit while the deck waits to land, as its push asked.
+            Does::Runway if d.landing => full,
             _ => base,
         }
     }
@@ -929,6 +951,7 @@ impl Twister {
             }
             Does::LoopMove => vec![DeckOp::Loop(LoopOp::Move(f64::from(clicks)))],
             Does::Ghost => return self.position(k, by, mixing, now),
+            Does::Runway => vec![DeckOp::Runway(i32::from(clicks))],
             Does::Phrase | Does::Bar => {
                 let (unit, bars) = match knob.does {
                     Does::Phrase => (Unit::Phrase, f64::from(d.phrase.max(1))),
@@ -992,6 +1015,7 @@ impl Twister {
             Does::LoopLength => (Some(DeckOp::Loop(LoopOp::Toggle)), engine),
             Does::Ghost => (Some(DeckOp::Ghost(Ghost::Play(Switch::Flip))), engine),
             Does::Phrase => (Some(DeckOp::Rehearse(Switch::Flip)), engine),
+            Does::Runway => (Some(DeckOp::Land(None)), engine),
             Does::HotCues => {
                 let chosen = self.knobs[usize::from(k)].chosen;
                 let op = deck.and_then(|d| {
@@ -1882,6 +1906,7 @@ mod tests {
     const D_PHRASE: u8 = 5;
     const D_HOT_CUES: u8 = 8;
     const D_BAR: u8 = 9;
+    const D_RUNWAY: u8 = 13;
 
     /// **A side button chooses the mode, and the knobs change job** — #608.
     ///
@@ -1903,10 +1928,8 @@ mod tests {
             Instant::now(),
         );
         assert!(
-            pressed
-                .send
-                .contains(&twister::ring_style(13, Ring::Centred)),
-            "deck mode's tempo knob was not drawn centred: {:?}",
+            pressed.send.contains(&twister::ring_style(13, Ring::Bar)),
+            "knob 13, the mixer's centred filter, was not redrawn as deck mode's runway bar: {:?}",
             pressed.send
         );
         assert!(
@@ -2059,6 +2082,52 @@ mod tests {
         assert_eq!(pushed, vec![DeckOp::Rehearse(Switch::Flip)]);
     }
 
+    /// **The runway knob**: a click a phrase more or less, a push lands the deck, and the ring
+    /// the phrases to the out — or the end, while there is none. Deck a at 120 with eight-bar
+    /// phrases (16 s each), at 0:30: its out at 1:02 is two phrases off, a quarter of the
+    /// ring's eight; with no out, the end at 4:00 is past eight phrases and the ring is full.
+    #[test]
+    fn deck_modes_runway_knob_steps_phrases_lands_and_shows_the_runway() {
+        let mut m = mixing(1.0, 1.0);
+        let d = &mut m.decks[0];
+        d.length = Some(240.0);
+        d.at = Some(30.0);
+        d.playing = true;
+        d.grid = Some(gmuse_engine::audio::deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        let mut t = in_deck_mode(&m);
+        assert_eq!(t.knob(D_RUNWAY).does, Does::Runway);
+        let turn = |by| Input::Turn { knob: D_RUNWAY, by };
+        assert_eq!(ops_of(&mut t, turn(1), &m), vec![DeckOp::Runway(1)]);
+        assert_eq!(ops_of(&mut t, turn(-5), &m), vec![DeckOp::Runway(-3)]);
+        let pushed = ops_of(
+            &mut t,
+            Input::Push {
+                knob: D_RUNWAY,
+                down: true,
+            },
+            &m,
+        );
+        assert_eq!(pushed, vec![DeckOp::Land(None)]);
+
+        assert_eq!(
+            t.ring_for(D_RUNWAY, Some(&m)),
+            twister::TOP,
+            "no out: the end, full"
+        );
+        m.decks[0].marks[usize::from(b'o' - b'a')] = Some(62.0);
+        assert_eq!(
+            t.ring_for(D_RUNWAY, Some(&m)),
+            twister::ring_of(2.0, 0.0, 8.0),
+            "the out two phrases off"
+        );
+        assert!(twister::ring_of(2.0, 0.0, 8.0) < twister::TOP / 2);
+    }
+
     /// **The hot-cue knob chooses among the deck's cues by time, and a push goes there** — by
     /// the ghost on a playing deck, by the deck itself on a paused one. Cue c is at 0:10 and a
     /// at 1:00, so c comes first though a is the earlier letter.
@@ -2146,7 +2215,7 @@ mod tests {
             }
         }
         assert_eq!(DECK[0].does, Does::LoopLength);
-        assert_eq!(DECK[13].does, Does::Tempo);
+        assert_eq!(DECK[13].does, Does::Runway);
     }
 
     /// **Every knob's job by name, both ways** — what `config.toml` says and what `:midi`
@@ -2155,7 +2224,7 @@ mod tests {
     fn every_knob_reads_back_as_its_name() {
         assert_eq!(
             NAMES.len(),
-            14,
+            15,
             "a job without a name cannot be bound or shown"
         );
         let mut seen = 0;
@@ -2166,7 +2235,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 28);
+        assert_eq!(seen, 30);
         assert_eq!(
             Knob::parse("  B   Loop   Move "),
             Ok(Knob {

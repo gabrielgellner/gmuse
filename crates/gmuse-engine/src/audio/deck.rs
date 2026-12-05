@@ -2390,6 +2390,47 @@ mod tests {
         buffer
     }
 
+    /// **A runway's jump waits for the phrase** — #624, PH-4. A deck at 120 with its 1 on its
+    /// first frame: a phrase of eight bars is 32 beats, 16 s, 768,000 frames. Played from 5 s
+    /// with a phrase back posted on a phrase's unit, it plays on through the bars at 6, 8 … 14
+    /// s — where a phrase's motion (#522) would already have gone — and is made in the period
+    /// holding 16 s, after which the playhead is as far past 0 as the frames past 16 s: the
+    /// phrase heard again, from its 1.
+    #[test]
+    fn a_runways_jump_waits_for_the_phrase() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, measured(120.0, 0.0, 40, 1));
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        a.seek(240_000.0);
+        run(&mut rt, 2, 1);
+        a.playing.store(true, Ordering::Relaxed);
+        let start = a.playhead();
+        assert_eq!(start, 240_000.0);
+        a.jump_on_the_beat(-768_000.0, 32);
+        let boundary = 768_000.0;
+        let mut made_in = None;
+        for k in 0..1100 {
+            run(&mut rt, 2, 1);
+            let played_to = start + ((k + 1) * PERIOD) as f64;
+            let made = a.jump_seq.load(Ordering::Acquire) == a.jump_done.load(Ordering::Acquire);
+            if played_to <= boundary {
+                assert!(!made, "jumped at {played_to}, before the phrase's end");
+            } else if made_in.is_none() {
+                assert!(made, "the phrase ended in period {k} and no jump");
+                made_in = Some(k);
+            }
+        }
+        assert!(made_in.is_some(), "never reached the boundary");
+        let played_to = start + (1100 * PERIOD) as f64;
+        assert!(
+            (a.playhead() - (played_to - boundary)).abs() < 1e-6,
+            "playhead {} after the jump, not {}",
+            a.playhead(),
+            played_to - boundary
+        );
+    }
+
     /// **A motion waits for its beat, then jumps** — #522. A deck at 120 on a 48 kHz device: a
     /// beat every 24,000 frames. Played from beat 2.5 (60,000) with four beats posted for the
     /// next beat, it plays on unjumped while beat 3 (72,000) is still to come; in the period

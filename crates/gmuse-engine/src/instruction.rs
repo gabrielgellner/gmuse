@@ -174,6 +174,11 @@ pub enum DeckOp {
     /// **Land it** — #623, `phrasing.md` PH-3: start the deck so its cue, or the named hot cue,
     /// meets the other deck's next phrase.
     Land(Option<char>),
+    /// **A phrase more, a phrase less** — #624, `phrasing.md` PH-4: `+1` plays the phrase the
+    /// deck is in once more, `-1` skips the next, each made on the deck's next phrase boundary,
+    /// so the runway to its out is that many phrases longer or shorter and its phrases stay on
+    /// the grid they were on.
+    Runway(i32),
 }
 
 /// **What to do to a deck's loop** — #574.

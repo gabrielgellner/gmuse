@@ -334,8 +334,10 @@ centre. Held while turned, a tempo or a position moves finely. A position knob o
 fast a knob goes further, and a knob with a centre sticks there for a moment, so 0 dB is easy to land on. The rings show
 what the decks hold, so a change from the keyboard moves the knob too.
 
-**The left side's middle button is deck mode** — loops, the ghost, phrases, bars and hot cues — and its top button is
-the mixer again. In deck mode the knobs are dimmed, lighting up for a loop or a ghost.
+**The left side's middle button is deck mode** — loops, the ghost, phrases, bars, hot cues and the runway — and its top
+button is the mixer again. In deck mode the knobs are dimmed, lighting up for a loop or a ghost. The bottom row's middle
+knobs are each deck's runway: a click is a phrase more or less before its out, made on the next phrase, the ring is the
+phrases left, and a push lands the deck on the other's next phrase.
 
 **Any knob can be rebound** in `config.toml`, numbered 1 to 16 left to right and top to bottom:
 

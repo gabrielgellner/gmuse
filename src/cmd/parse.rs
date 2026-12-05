@@ -936,6 +936,14 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         "loop" => DeckVerb::Loop(loop_spec(arg)?),
         "rehearse" => DeckVerb::Rehearse(rehearse_spec(arg)?),
         "land" => DeckVerb::Land(letter_spec(arg)?),
+        "runway" => DeckVerb::Runway(
+            arg.trim()
+                .trim_start_matches('+')
+                .parse::<i32>()
+                .ok()
+                .filter(|n| *n != 0 && n.abs() <= 64)
+                .ok_or(ParseError::Bad(arg.into(), "runway and phrases: +1, -1"))?,
+        ),
         "older" => bare(DeckVerb::Older)?,
         // **The ghost** (#514): a switch, a time, or a signed number of steps — the sign is
         // what tells `ghost +8` (move it) from `ghost 8` (eight seconds in).
@@ -1665,6 +1673,7 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Go(address) => format!("go {}", address.label()),
                 DeckVerb::Back => "back".into(),
                 DeckVerb::Older => "older".into(),
+                DeckVerb::Runway(n) => format!("runway {n:+}"),
                 DeckVerb::Land(None) => "land".into(),
                 DeckVerb::Land(Some(mark)) => format!("land {mark}"),
                 DeckVerb::Rehearse(None) => "rehearse".into(),
@@ -1973,6 +1982,22 @@ mod tests {
                 Command::Deck(DeckId::B, DeckVerb::Load { force: true }),
             ),
             ("deck a play", Command::Deck(DeckId::A, DeckVerb::Play)),
+            (
+                "deck a runway +1",
+                Command::Deck(DeckId::A, DeckVerb::Runway(1)),
+            ),
+            (
+                "deck b runway -2",
+                Command::Deck(DeckId::B, DeckVerb::Runway(-2)),
+            ),
+            (
+                "deck b land",
+                Command::Deck(DeckId::B, DeckVerb::Land(None)),
+            ),
+            (
+                "deck b land d",
+                Command::Deck(DeckId::B, DeckVerb::Land(Some('d'))),
+            ),
             ("deck b pause", Command::Deck(DeckId::B, DeckVerb::Pause)),
             ("deck a toggle", Command::Deck(DeckId::A, DeckVerb::Toggle)),
             ("deck b cue", Command::Deck(DeckId::B, DeckVerb::Cue)),
