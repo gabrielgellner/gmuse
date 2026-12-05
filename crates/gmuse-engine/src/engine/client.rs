@@ -193,6 +193,12 @@ impl Client {
     /// or is being hung up on, and wrong here: a refused `hello` was never answered, and
     /// the client waited out its handshake bound with the reason thrown away.
     pub fn finish(&self) {
+        // **Under the outbox lock**, as `close` is. The writer checks this flag holding that
+        // lock and then waits; set without it, the signal could land between the check and
+        // the wait and be lost, and the writer would sleep for ever with the connection
+        // thread joining it. A window of a few instructions — a test of 20,000 staggered
+        // rounds never hit it on this machine, so this rests on the reasoning, not a test.
+        let _held = self.outbox.lock().expect("outbox");
         self.finishing.store(true, Ordering::Release);
         self.ready.notify_all();
     }
