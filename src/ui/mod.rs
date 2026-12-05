@@ -10835,8 +10835,9 @@ fn highlight(theme: &theme::Theme, focused: bool) -> Style {
     })
 }
 
+// `pub(crate)` for `a_mixing`, which the MIDI wiring's tests read a deck from (#604).
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     // A test builds the thing production picks through `holding::of`.
     use crate::fixture::Tagged as Track;

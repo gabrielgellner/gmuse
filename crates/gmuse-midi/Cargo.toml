@@ -1,0 +1,19 @@
+[package]
+name = "gmuse-midi"
+version = "0.3.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "A MIDI controller's messages, and a port to it found by name"
+repository = "https://github.com/gabrielgellner/gmuse"
+
+# **The controller's half, kept apart** — `docs/design/midi.md`. What a Midi Fighter
+# Twister sends and how it is told what to show, as pure functions, and a port to it
+# found by name. It names no engine type: what a knob *does* is the engine's wiring,
+# and keeping it out of here is what lets a second controller be a second module rather
+# than a change to this one.
+[dependencies]
+# **Recorded in §13's Decision Log** (2026-12-05), and chosen already by the engine
+# architecture's §9.1. CoreMIDI on macOS, ALSA on Linux, with its `unsafe` on its side.
+midir = "0.11.1"
+crossbeam-channel = "0.5.16"
+thiserror = "2.0.20"

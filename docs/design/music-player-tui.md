@@ -7034,3 +7034,11 @@ Read these for the audio plumbing. None of them implement cmus's library model �
     Signalsmith Stretch. Level 1 because the fastest level already takes a cell down fifty-fold or more.
   - **Not the other options #554 listed**: capping the line's rate makes it step; RGB instead of RGBA saves a quarter; a
     shorter line saves rows. Compression saves more than all three and costs nothing to see.
+
+- **2026-12-05** **midir, for a MIDI controller (#604).** `midir` 0.11.1 (MIT), in a crate of its own, `gmuse-midi`,
+  which names no engine type: what a Midi Fighter Twister sends and how it is told what to show, and a port found by
+  name. The engine architecture's §9.1 had already chosen it — CoreMIDI on macOS, ALSA on Linux, its `unsafe` on its own
+  side — and nothing else was weighed again: the alternative is `coremidi` directly, which is macOS only and no smaller.
+  The controller runs in the engine process, on its own thread, because performance input never uses the socket (§9.1);
+  `--midi=false` leaves the device alone, and an engine started with `--null-audio` does not take it unless asked.
+  `docs/design/midi.md`.

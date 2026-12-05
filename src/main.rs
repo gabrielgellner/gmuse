@@ -164,12 +164,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         null_audio,
         media_keys,
         resume,
+        midi,
     }) = &args.command
     {
         // **One answer from three spellings, resolved here** so nothing below reads a
         // flag: the global `--no-resume` wins, then what was said to `engine`, and an
         // engine that was told nothing resumes unless it is a null one.
         let resume = !args.no_resume && resume.unwrap_or(!*null_audio);
+        let midi = midi.unwrap_or(!*null_audio);
         // The same flags a local player takes: `gmuse --device ua-101 engine` now means
         // something (#241).
         return run_engine(
@@ -177,6 +179,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             *null_audio,
             *media_keys,
             resume,
+            midi,
             args.player_config(),
         );
     }
@@ -3256,6 +3259,8 @@ fn run_engine(
     media_keys: bool,
     // Whether to come back where it was, and keep saying where it is.
     resume: bool,
+    // Whether to drive a MIDI controller (`midi.md`).
+    midi: bool,
     // **What device to open, and to reopen** — #241. The engine hardcoded
     // `PlayerConfig::default`-shaped values, so `--device` could not reach it at all
     // and "honour the intent that opened the first stream" had no intent to honour.
@@ -4981,6 +4986,13 @@ fn run_engine(
     // **After the socket is bound, so the adapter connects once and does not poll.**
     if media_keys && !null_audio && cfg!(target_os = "macos") {
         spawn_media_keys();
+    }
+
+    // **The Twister, in this process** — `midi.md` §5, the architecture's §9.1:
+    // performance input never uses the socket. Detached: it waits for the device for as
+    // long as the engine runs, and goes with the process.
+    if midi && let Err(e) = gmuse::wiring::midi::start(Arc::clone(&control)) {
+        eprintln!("gmuse engine: MIDI not started: {e}");
     }
 
     // **Say what is held, when asked for at build time** — #255.
