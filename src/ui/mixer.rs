@@ -341,6 +341,12 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                 lines.push(beat_line(theme, &mixing.decks[d.index()]));
                 lines.push(phrase_line(theme, &mixing.decks[d.index()]));
                 lines.push(ghost_line(theme, &mixing.decks[d.index()]));
+                // **Where its ghost would land on the other deck, and the plan** (#622,
+                // `phrasing.md` §4): two rows, there whether or not they say anything, as the
+                // ghost's own is, so the waveform under them never moves.
+                let (land, plan) = landing_lines(theme, &mixing, d.index());
+                lines.push(land);
+                lines.push(plan);
                 let jogging = all
                     .get(selected)
                     .is_some_and(|(s, k)| *s == strip && *k == Knob::Deck(d, DeckKnob::Position))
@@ -926,6 +932,126 @@ fn phrase_line(theme: &theme::Theme, deck: &crate::audio::mixing::Deck) -> Line<
     Line::from(spans)
 }
 
+/// A deck's beats where it is, as the bar it is in counts them from its 1.
+fn bar_beats(grid: &crate::audio::deck::Grid, at: f64) -> f64 {
+    grid.beats_at(at) - f64::from(grid.bar_phase)
+}
+
+/// **Where deck `x`'s ghost would land on deck `y`, in `y`'s beats from its 1** — #622, PH-2.
+///
+/// If `x` were started now from its playhead: with sync, as the synced start does it (#445),
+/// on `y`'s next beat at the same place in the bar as `x`'s cue (#509), or the next beat with
+/// `sync_bars` off; without sync, now. From there `y` goes on as many beats as `x` takes to
+/// reach its ghost, scaled by the two decks' tempos as they play — equal when synced. `y`'s
+/// ghost stands in for `y` while it plays, as sync's leader does (#531). Nothing unless both
+/// have grids, `x` a ghost, and `y` is moving.
+pub(super) fn landing(
+    x: &crate::audio::mixing::Deck,
+    y: &crate::audio::mixing::Deck,
+    sync_bars: bool,
+) -> Option<f64> {
+    let (gx, gy) = (x.grid?, y.grid?);
+    let ghost = x.ghost?;
+    let cue = x.at?;
+    let y_at = if y.ghost_playing {
+        y.ghost
+    } else {
+        y.at.filter(|_| y.playing)
+    }?;
+    let here = bar_beats(&gy, y_at);
+    let start = if x.sync {
+        let next = here.ceil();
+        if sync_bars {
+            // The next beat of y's at the same place in the bar as x's cue.
+            let place = bar_beats(&gx, cue).round().rem_euclid(4.0);
+            next + (place - next.rem_euclid(4.0)).rem_euclid(4.0)
+        } else {
+            next
+        }
+    } else {
+        here
+    };
+    let tempo = |g: &crate::audio::deck::Grid, rate: f64| g.bpm() * rate;
+    let ratio = tempo(&gy, y.rate) / tempo(&gx, x.rate).max(f64::MIN_POSITIVE);
+    Some(start + (gx.beats_at(ghost) - gx.beats_at(cue)) * ratio)
+}
+
+/// **A landing as it reads** — `lands on b: bar 96 · phrase 12, on its 1 ✓`, or how far it is
+/// from the nearest phrase start: `bar 94.3 · 1 bar 2 beats before phrase 12`.
+pub(super) fn landing_said(beats: f64, phrase: u8, other: char) -> String {
+    let per = f64::from(phrase.max(1)) * 4.0;
+    let whole = (beats + 1e-6).floor();
+    let (bar, beat) = (
+        whole.div_euclid(4.0) as i64 + 1,
+        whole.rem_euclid(4.0) as i64 + 1,
+    );
+    // The nearest phrase start, and how far from it in whole beats.
+    let before = (beats / per).ceil() * per;
+    let after = (beats / per).floor() * per;
+    let (start, ahead) = if before - beats <= beats - after {
+        (before, before - beats)
+    } else {
+        (after, beats - after)
+    };
+    let number = (start / per).round() as i64 + 1;
+    let off = (ahead + 1e-6).floor() as i64;
+    if off == 0 {
+        return format!("lands on {other}: bar {bar} · phrase {number}, on its 1 ✓");
+    }
+    let side = if start > beats { "before" } else { "after" };
+    format!(
+        "lands on {other}: bar {bar}.{beat} · {} {side} phrase {number}",
+        span(off, phrase)
+    )
+}
+
+/// **The plan, for landing on the other deck's out** — #622, `phrasing.md` §4: with `y`'s mix
+/// out `o` ahead, how much later to start `x` so its ghost lands there, or how far short `y`
+/// is — the runway to loop. Nothing without an out.
+pub(super) fn plan_said(
+    landing: f64,
+    y: &crate::audio::mixing::Deck,
+    other: char,
+) -> Option<String> {
+    let grid = y.grid?;
+    let slot = usize::from(gmuse_engine::audio::MIX_OUT as u8 - b'a');
+    let out = f64::from((*y.marks.get(slot)?)?);
+    let to_out = bar_beats(&grid, out) - landing;
+    let beats = (to_out.abs() + 1e-6).floor() as i64 * to_out.signum() as i64;
+    Some(match beats {
+        0 => format!("on {other}'s out ✓"),
+        b if b > 0 => format!("for {other}'s out: start {} later", span(b, y.phrase)),
+        b => format!(
+            "for {other}'s out: {} short — loop {other}",
+            span(b, y.phrase)
+        ),
+    })
+}
+
+/// **The landing and the plan, as lines** for deck `x`'s strip: empty unless its ghost and
+/// the other deck say something.
+fn landing_lines(
+    theme: &theme::Theme,
+    mixing: &crate::audio::mixing::Mixing,
+    x: usize,
+) -> (Line<'static>, Line<'static>) {
+    let y = 1 - x;
+    let other = if y == 0 { 'a' } else { 'b' };
+    let text = theme.get(theme::Role::StatusText);
+    let dim = theme.get(theme::Role::StatusDim);
+    let Some(at) = landing(&mixing.decks[x], &mixing.decks[y], mixing.sync_bars) else {
+        return (Line::default(), Line::default());
+    };
+    let land = Line::from(Span::styled(
+        format!("  {}", landing_said(at, mixing.decks[y].phrase, other)),
+        text,
+    ));
+    let plan = plan_said(at, &mixing.decks[y], other)
+        .map(|p| Line::from(Span::styled(format!("  {p}"), dim)))
+        .unwrap_or_default();
+    (land, plan)
+}
+
 /// **Where a deck's ghost is, and its room, as a line** — #514, #621 (`phrasing.md` §4):
 /// `ghost ⏸ 3:12  +5 ph 4 bars · → end 3 ph`. Its own line, there whether or not the deck has
 /// a ghost so nothing under it moves when one comes: on the time line, with a deck's distance
@@ -1098,6 +1224,90 @@ mod tests {
             ghost_reach(&deck).as_deref(),
             Some("−4 bars · → end 18 ph 4 bars")
         );
+    }
+
+    /// Two decks at 120 for #622: `y`, deck a, playing from beat 60 (30 s, bar 16's 1); `x`,
+    /// deck b, cued on a 1 at beat 20 (10 s) with its ghost `ahead` beats on, synced. Phrases of
+    /// eight bars, so a's phrases start every 32 beats: 64, 96, 128.
+    fn landing_pair(ahead: f64) -> (crate::audio::mixing::Deck, crate::audio::mixing::Deck) {
+        let mut y = at_120();
+        y.at = Some(30.0);
+        y.playing = true;
+        y.ghost = None;
+        y.ghost_playing = false;
+        let mut x = at_120();
+        x.at = Some(10.0);
+        x.playing = false;
+        x.sync = true;
+        x.ghost = Some(10.0 + ahead * 0.5);
+        (x, y)
+    }
+
+    /// **Where a ghost would land on the other deck** — #622, PH-2. A ghost 36 beats past its
+    /// cue, started 1 on 1 from a's beat 60, lands on beat 96: phrase 4's 1. A beat later on
+    /// a's side, the synced start waits for the next 1, 64, and it lands a bar after phrase 4.
+    /// The instrument is the tempo: with a at 124 the same ghost lands further on a, so the
+    /// landing is a's beats and not b's restated.
+    #[test]
+    fn a_ghost_lands_where_the_other_deck_will_be() {
+        let (x, y) = landing_pair(36.0);
+        let at = landing(&x, &y, true).expect("a landing");
+        assert!((at - 96.0).abs() < 1e-6, "{at}");
+        assert_eq!(
+            landing_said(at, 8, 'a'),
+            "lands on a: bar 25 · phrase 4, on its 1 ✓"
+        );
+
+        let (x, mut y) = landing_pair(36.0);
+        y.at = Some(30.3);
+        let at = landing(&x, &y, true).expect("a landing");
+        assert!(
+            (at - 100.0).abs() < 1e-6,
+            "the synced start did not wait for a's 1: {at}"
+        );
+        assert_eq!(
+            landing_said(at, 8, 'a'),
+            "lands on a: bar 26.1 · 1 bar after phrase 4"
+        );
+
+        let (x, mut y) = landing_pair(36.0);
+        y.grid.as_mut().unwrap().bpm_milli = 124_000;
+        let at = landing(&x, &y, true).expect("a landing");
+        // At 124, 30 s is a's beat 62; the synced start waits for its next 1, 64, and a goes
+        // on 36 of b's beats scaled to its tempo.
+        assert!((at - (64.0 + 36.0 * 124.0 / 120.0)).abs() < 1e-6, "{at}");
+
+        let (x, mut y) = landing_pair(36.0);
+        y.playing = false;
+        assert_eq!(
+            landing(&x, &y, true),
+            None,
+            "a stopped deck has nowhere to land"
+        );
+        y.ghost = Some(50.0);
+        y.ghost_playing = true;
+        assert!(
+            landing(&x, &y, true).is_some_and(|at| at >= 100.0),
+            "a's playing ghost"
+        );
+    }
+
+    /// **The plan for landing on the other deck's out** — #622. a's out at beat 128: a landing
+    /// on 96 starts a phrase later; on 130, two beats short; on 128, there.
+    #[test]
+    fn the_plan_says_how_to_land_on_the_other_decks_out() {
+        let (_, mut y) = landing_pair(36.0);
+        assert_eq!(plan_said(96.0, &y, 'a'), None, "no out, no plan");
+        y.marks[usize::from(b'o' - b'a')] = Some(64.0);
+        assert_eq!(
+            plan_said(96.0, &y, 'a').as_deref(),
+            Some("for a's out: start 1 ph later")
+        );
+        assert_eq!(
+            plan_said(130.0, &y, 'a').as_deref(),
+            Some("for a's out: 2 beats short — loop a")
+        );
+        assert_eq!(plan_said(128.0, &y, 'a').as_deref(), Some("on a's out ✓"));
     }
 
     /// **A phrase line at every phrase's 1** — #530. At 120 a phrase of eight bars is 16 s; with
