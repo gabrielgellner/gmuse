@@ -179,7 +179,7 @@ pub struct Sounded {
 pub struct Facts {
     pub sample_rate: AtomicU32,
     pub stream_generation: AtomicU32,
-    /// **The mixing as last published on `params`** — #604. For a reader in this process
+    /// **The mixing as of the last tick** — #604. For a reader in this process
     /// that wants the decks' values without a socket: a MIDI controller writing each knob's
     /// ring from what the engine holds (`midi.md` M-2). A lock and not an atomic, because a
     /// `Mixing` is not a word; it is taken only off the render step, when the control thread
@@ -986,15 +986,18 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
         // **And every other knob** — #419, the same shape: read on the tick, published
         // when it is news. A deck's playhead moving as predicted is not.
         let mixing = mixing_of(player, held.tempo);
+        // **Every tick, not only what is news** (#605): a playhead moving as predicted is not
+        // published, and a controller's position ring that read only what was published stood
+        // still while its deck moved under it.
+        if let Ok(mut said) = facts.mixing.lock() {
+            *said = Some(mixing.clone());
+        }
         if mixed
             .as_ref()
             .is_none_or(|(said, when)| Mixing::worth_saying(said, when.elapsed(), &mixing))
         {
             if let Some(engine) = engine.get().and_then(|weak| weak.upgrade()) {
                 engine.publish(&mixer_event(&mixing));
-            }
-            if let Ok(mut said) = facts.mixing.lock() {
-                *said = Some(mixing.clone());
             }
             mixed = Some((mixing, std::time::Instant::now()));
         }
