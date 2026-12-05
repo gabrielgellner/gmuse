@@ -4991,14 +4991,16 @@ fn run_engine(
     // **The Twister, in this process** — `midi.md` §5, the architecture's §9.1:
     // performance input never uses the socket. Detached: it waits for the device for as
     // long as the engine runs, and goes with the process.
-    if midi
-        && let Err(e) = gmuse::wiring::midi::start(
+    let midi = if midi {
+        gmuse::wiring::midi::start(
             Arc::clone(&control),
             gmuse::wiring::midi::Palette::of(&loaded.theme),
         )
-    {
-        eprintln!("gmuse engine: MIDI not started: {e}");
-    }
+        .map_err(|e| eprintln!("gmuse engine: MIDI not started: {e}"))
+        .ok()
+    } else {
+        None
+    };
 
     // **Say what is held, when asked for at build time** — #255.
     //
@@ -5046,6 +5048,10 @@ fn run_engine(
         remember_where(&control, path, &mut remembered);
     }
     eprintln!("gmuse engine: stopping");
+    // **The controller back to its own preset** (#611), before anything else goes.
+    if let Some(midi) = midi {
+        midi.stop(std::time::Duration::from_secs(1));
+    }
     // Let the `stopping` notice reach the views that asked for it before the
     // process goes. Bounded: a view that stopped reading does not get to hold
     // the shutdown open.
