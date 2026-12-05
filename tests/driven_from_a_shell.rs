@@ -302,7 +302,7 @@ fn events_prints_a_transcript_of_what_the_engine_published() {
     let engine = start("events");
 
     let mut events = Command::new(binary())
-        .args(["events", "--topics", "engine", "--count", "1"])
+        .args(["events", "--topics", "engine"])
         .env("GMUSE_SOCKET", &engine.socket)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -324,24 +324,47 @@ fn events_prints_a_transcript_of_what_the_engine_published() {
     // **Read on a thread with a deadline.** A blocking read against an engine
     // that published nothing is a hung test rather than a failing one, and a
     // hung test is worse — it takes the whole suite with it.
+    //
+    // **Until the shutdown, not the first line** — #359. This took `--count 1`
+    // and expected that one event to be the shutdown, but the engine publishes
+    // on this topic for its own reasons too — its startup scan reports here —
+    // and on a loaded machine that arrived after the subscription and before
+    // the shutdown: 7 of 24 stressed runs failed on `stopping: null`, an
+    // ordering the engine never promised.
     let mut out = BufReader::new(events.stdout.take().expect("stdout"));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
-        let _ = out.read_line(&mut line);
-        let _ = tx.send(line);
+        while out.read_line(&mut line).is_ok_and(|n| n > 0) {
+            if tx.send(std::mem::take(&mut line)).is_err() {
+                break;
+            }
+        }
     });
-    let printed = rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("gmuse events printed nothing within ten seconds");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut printed = Vec::new();
+    let mut stopping = None;
+    while stopping.is_none() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let Ok(line) = rx.recv_timeout(left) else {
+            break;
+        };
+        let value: serde_json::Value = serde_json::from_str(line.trim())
+            .unwrap_or_else(|e| panic!("stdout was not NDJSON: {e}\n{line}"));
+        // Every line, not only the one looked for: a transcript of the topic asked.
+        assert_eq!(value["topic"], "engine", "{line}");
+        if value["stopping"] == true {
+            stopping = Some(value.clone());
+        }
+        printed.push(value);
+    }
 
     let _ = events.kill();
     let _ = events.wait();
 
-    let value: serde_json::Value = serde_json::from_str(printed.trim())
-        .unwrap_or_else(|e| panic!("stdout was not NDJSON: {e}\n{printed}"));
-    assert_eq!(value["topic"], "engine");
-    assert_eq!(value["stopping"], true);
+    let value = stopping.unwrap_or_else(|| {
+        panic!("gmuse events never printed the shutdown within ten seconds; it printed {printed:?}")
+    });
     assert_eq!(value["reason"], "engine.shutdown");
 }
 
@@ -3533,21 +3556,28 @@ fn the_meters_reach_a_subscriber_and_stop_when_it_unsubscribes() {
         )
         .expect("play");
 
-    // **A client asking all the while**, because every request wakes the control loop, and
+    // **Clients asking all the while**, because every request wakes the control loop, and
     // a loop woken that often would publish that often without the 30 Hz floor on a window.
-    let spam = Client::connect(&engine.socket, "spam", "0").expect("connect");
+    //
+    // **Four of them, not one** — #359. One client waits out each round trip before asking
+    // again, and on a loaded machine that capped it at 35–58 requests a second: under the
+    // 60 the instrument below needs, so the test failed for want of load it could make
+    // rather than for anything the engine did. Four connections ask in parallel.
     let asking = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let asker = {
-        let asking = std::sync::Arc::clone(&asking);
-        std::thread::spawn(move || {
-            let mut asked = 0usize;
-            while asking.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = spam.call("playback.get", None);
-                asked += 1;
-            }
-            asked
+    let askers: Vec<_> = (0..4)
+        .map(|n| {
+            let spam = Client::connect(&engine.socket, &format!("spam{n}"), "0").expect("connect");
+            let asking = std::sync::Arc::clone(&asking);
+            std::thread::spawn(move || {
+                let mut asked = 0usize;
+                while asking.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = spam.call("playback.get", None);
+                    asked += 1;
+                }
+                asked
+            })
         })
-    };
+        .collect();
 
     let window = Duration::from_millis(600);
     let started = std::time::Instant::now();
@@ -3565,7 +3595,10 @@ fn the_meters_reach_a_subscriber_and_stop_when_it_unsubscribes() {
         }
     }
     asking.store(false, std::sync::atomic::Ordering::Relaxed);
-    let asked = asker.join().expect("asker");
+    let asked: usize = askers
+        .into_iter()
+        .map(|asker| asker.join().expect("asker"))
+        .sum();
     // **More wakes than the meters' own thirty a second** is all the instrument needs: a
     // loaded machine answers fewer requests, and any rate past the floor tests the floor.
     assert!(
