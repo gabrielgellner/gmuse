@@ -73,6 +73,7 @@ pub const VERBS: &[&str] = &[
     "other",
     "visual",
     "phrase-pick",
+    "loop",
     "deck",
     "split",
     "sweep",
@@ -281,6 +282,9 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "zoom" => Command::Zoom(zoom_spec(rest)?),
         "follow" => Command::Follow(follow_spec(rest)?),
         // **The focused deck's phrase** (#518): `:phrase 16`, as heard.
+        // **The focused deck's loop** (#575): `:loop 4`, `:loop`, `:loop off` — `deck focused
+        // loop` without the words, as `:phrase` is.
+        "loop" => Command::FocusedDeck(crate::cmd::DeckVerb::Loop(loop_spec(rest)?)),
         "phrase" => match keep_spec(rest)? {
             Some(bars) => Command::PhraseKeep(bars),
             None => Command::FocusedDeck(crate::cmd::DeckVerb::Phrase(phrase_spec(rest)?)),
@@ -1188,12 +1192,16 @@ fn speed_spec(rest: &str) -> Result<f64, ParseError> {
 /// `loop from 1:04 to 1:12`, `loop on`, `loop off`, `loop toggle` — #574.
 fn loop_spec(rest: &str) -> Result<gmuse_engine::instruction::LoopOp, ParseError> {
     use gmuse_engine::instruction::LoopOp;
-    const SAY: &str = "loop from a time to a time, or on, off or toggle";
+    const SAY: &str = "loop and a number of bars, from a time to a time, or on, off or toggle";
     let words: Vec<&str> = rest.split_whitespace().collect();
     Ok(match words.as_slice() {
         ["on"] => LoopOp::On,
         ["off"] => LoopOp::Off,
         ["toggle"] | [] => LoopOp::Toggle,
+        // **A number is bars from the bar the deck is in** (#575, L-5): `loop 4`.
+        [n] if n.parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0) => {
+            LoopOp::Bars(n.parse().unwrap_or(1.0))
+        }
         ["from", from, "to", to] => {
             let at = |t: &str| clock(t).ok_or_else(|| ParseError::Bad(t.into(), SAY));
             LoopOp::Range(at(from)?, at(to)?)
@@ -1637,6 +1645,7 @@ pub fn format(cmd: &Command) -> String {
                     gmuse_engine::instruction::LoopOp::Range(from, to) => {
                         format!("loop from {from} to {to}")
                     }
+                    gmuse_engine::instruction::LoopOp::Bars(n) => format!("loop {n}"),
                 },
             };
             format!("deck {} {said}", deck.label())

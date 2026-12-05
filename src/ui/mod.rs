@@ -4174,6 +4174,15 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         (Command::Deck(deck, crate::cmd::DeckVerb::Move(unit, by)), Some(n)) => {
             Command::Deck(deck, crate::cmd::DeckVerb::Move(unit, by * n.max(1) as f64))
         }
+        // **`4L` is four bars** (#575): a count makes a loop, where bare `L` turns one off and on.
+        (
+            Command::FocusedDeck(crate::cmd::DeckVerb::Loop(
+                gmuse_engine::instruction::LoopOp::Toggle,
+            )),
+            Some(n),
+        ) => Command::FocusedDeck(crate::cmd::DeckVerb::Loop(
+            gmuse_engine::instruction::LoopOp::Bars(n.max(1) as f64),
+        )),
         // **`33G` is bar 33, and so is `33gg`** (#519), as vim's go to a line.
         (
             Command::FocusedDeck(crate::cmd::DeckVerb::Go(
@@ -4185,6 +4194,29 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
             gmuse_engine::instruction::Address::Bar(n as i64),
         )),
         (cmd, _) => cmd,
+    };
+    // **`L` in visual mode loops the selection** (#575, L-6), and leaves visual mode: the
+    // selection's ends, from where `v` was pressed to where the target is now.
+    let cmd = match cmd {
+        Command::FocusedDeck(crate::cmd::DeckVerb::Loop(
+            gmuse_engine::instruction::LoopOp::Toggle,
+        )) if ui.visual.is_some() => {
+            let selected = ui.visual.take().and_then(|(on, anchor)| {
+                let mixing = ctx.player.and_then(|p| p.mixing())?;
+                let d = mixing.decks[on.deck().index()];
+                let here = if on.ghost() { d.ghost } else { d.at }?;
+                Some((anchor.min(here), anchor.max(here)))
+            });
+            match selected {
+                Some((from, to)) => Command::FocusedDeck(crate::cmd::DeckVerb::Loop(
+                    gmuse_engine::instruction::LoopOp::Range(from, to),
+                )),
+                None => Command::FocusedDeck(crate::cmd::DeckVerb::Loop(
+                    gmuse_engine::instruction::LoopOp::Toggle,
+                )),
+            }
+        }
+        cmd => cmd,
     };
 
     // **In the mixer a motion keeps to its strip** — #496. The strips stand side by side, so
@@ -17270,6 +17302,51 @@ mod tests {
                 DeckKnob::Phrase
             )))
         );
+    }
+
+    /// **`L` loops, `4L` four bars, and in visual mode the selection** — #575. The keys send
+    /// the deck verb, as the line does: `L` is `loop toggle` (off and on, or a bar from here,
+    /// the engine's to say), a count is bars, and with a selection up it is the selection's
+    /// ends — 30 s where `v` was pressed to 34 s where the deck is now — and visual mode ends.
+    /// `:loop off` on the line reaches the focused deck too.
+    #[test]
+    fn l_loops_and_4l_four_bars_and_in_visual_mode_the_selection() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        *noted.3.lock().unwrap() = Some(mixing);
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        follow_the_meters(&mut ui, &ctx);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        let sent = |noted: &Noted, before: usize| noted.asked()[before..].to_vec();
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "L");
+        assert_eq!(sent(&noted, before), ["deck focused loop toggle"]);
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "4 L");
+        assert_eq!(sent(&noted, before), ["deck focused loop 4"]);
+
+        press(&mut ui, &ctx, "v");
+        assert!(ui.visual.is_some(), "v began no selection");
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].at = Some(34.0);
+        let before = noted.asked().len();
+        press(&mut ui, &ctx, "L");
+        assert_eq!(sent(&noted, before), ["deck focused loop from 30 to 34"]);
+        assert!(ui.visual.is_none(), "L left visual mode up");
+
+        let before = noted.asked().len();
+        execute(
+            &mut ui,
+            &ctx,
+            crate::cmd::parse::command("loop off").unwrap(),
+        );
+        assert_eq!(sent(&noted, before), ["deck focused loop off"]);
     }
 
     /// **`v` selects from where the deck is to where the motions take it** — #537. Deck a at

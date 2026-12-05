@@ -91,8 +91,22 @@ ghost keeps its own list, and loading a track starts it again.
 
 **`v` is vim's visual mode**: it marks where the focused deck is, and as the motions move it the stretch between is the
 selection — shaded in the editor, its start, end and length in bars in the rows under it, the badge reading `VISUAL a`.
-`escape` drops it and stays in deck mode. What a selection does is still to come: a loop over it first, and a ghost
-looping it to rehearse one passage. For now it is a way to measure a stretch by eye and by bars.
+`escape` drops it and stays in deck mode. `L` loops it (below).
+
+## Loops
+
+    L                a loop of the bar you are in — or, looping, off; off, on again
+    4L               a loop of four bars, from the bar you are in
+    :loop off        the loop off, kept for `L` to bring back
+
+**`L` loops from the bar you are in**, counted in bars as the motions are: `L` a bar, `4L` four, each from the downbeat
+of the bar the deck is in. On a playing deck **nothing moves when you make one** — the playhead is already inside it, so
+the music goes on to the loop's end and comes round to its start, on the beat, for as long as the loop is on. `L` again
+turns it off and the deck plays on through; `L` once more is a reloop. **In visual mode `L` loops the selection.**
+
+A loop turned on from past its end goes back to it on the next beat, keeping the phase; from before its start the deck
+plays into it. A paused deck is put at the start. A loop is the deck's until the next load. A ghost's loop of its own is
+still to come (#578), so on a playing deck — where `v` and the motions are the ghost's — focus the deck first (`tab`).
 
 ## On a playing deck, the ghost moves
 

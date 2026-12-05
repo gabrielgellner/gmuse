@@ -174,9 +174,13 @@ pub enum DeckOp {
 pub enum LoopOp {
     /// From and to, in seconds of the track: snapped to the deck's grid, and on.
     Range(f64, f64),
+    /// **So many bars from the bar the deck is in** (#575, L-5): from that bar's downbeat, so a
+    /// loop made on a playing deck has its playhead inside it already, and nothing moves.
+    Bars(f64),
     On,
     Off,
-    /// Off if it is on, on again if it is off (`loops.md` L-7).
+    /// Off if it is on, on again if it is off (`loops.md` L-7) — and a bar from here if there is
+    /// no loop yet, so a bare `L` always does something.
     Toggle,
 }
 

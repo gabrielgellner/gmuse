@@ -1410,24 +1410,62 @@ impl PlayerHandle {
         let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
         let length = self.deck_duration(deck).map_or(0.0, |l| l.as_secs_f64());
         let kept = d.looped();
-        match op {
+        let grid = self.deck_grid(deck);
+        let bars = |n: f64| {
+            let at = d.place().unwrap_or_default();
+            let (from, to) = loop_of_bars(grid.as_ref(), at, n, length);
+            (from * rate, to * rate)
+        };
+        let (from, to, on) = match op {
             LoopOp::Range(from, to) => {
-                let (from, to) = loop_on_grid(self.deck_grid(deck).as_ref(), from, to, length);
-                d.post_loop(from * rate, to * rate, true);
+                let (from, to) = loop_on_grid(grid.as_ref(), from, to, length);
+                (from * rate, to * rate, true)
             }
-            LoopOp::Off => {
-                if let Some((from, to, _)) = kept {
-                    d.post_loop(from, to, false);
+            LoopOp::Bars(n) => {
+                let (from, to) = bars(n);
+                (from, to, true)
+            }
+            LoopOp::Off => match kept {
+                Some((from, to, _)) => (from, to, false),
+                None => return Ok(()),
+            },
+            LoopOp::On => match kept {
+                Some((from, to, _)) => (from, to, true),
+                None => return Err(DeckRefused::NoLoop(deck)),
+            },
+            LoopOp::Toggle => match kept {
+                Some((from, to, on)) => (from, to, !on),
+                None => {
+                    let (from, to) = bars(1.0);
+                    (from, to, true)
                 }
-            }
-            LoopOp::On | LoopOp::Toggle => {
-                let Some((from, to, on)) = kept else {
-                    return Err(DeckRefused::NoLoop(deck));
-                };
-                d.post_loop(from, to, op == LoopOp::On || !on);
-            }
+            },
+        };
+        d.post_loop(from, to, on);
+        if on {
+            self.go_to_the_loop(deck, from / rate, to / rate);
         }
         Ok(())
+    }
+
+    /// **A loop turned on away from its stretch** — #575, `loops.md` L-8. Playing, from before
+    /// the in the deck plays into it, and from past the out it goes back whole laps on the next
+    /// beat, so it lands in the loop at the phase it had; paused, it is put at the in.
+    fn go_to_the_loop(&self, deck: deck::DeckId, from: f64, to: f64) {
+        let d = self.deck(deck);
+        let Some(at) = d.place() else {
+            return;
+        };
+        let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+        if self.deck_playing(deck) {
+            let at = at + d.jump_waiting();
+            if at >= to {
+                let laps = ((at - from) / (to - from)).floor();
+                d.jump_on_the_beat(-laps * (to - from) * rate, 1);
+            }
+        } else if !(from..to).contains(&at) {
+            d.seek(from * rate);
+        }
     }
 
     /// **Where a motion from `from` lands**, in seconds — #518, deck-navigation N-1. With a
@@ -2836,6 +2874,28 @@ pub fn window_peaks(
         .collect()
 }
 
+/// **`n` bars from the bar `at` is in** — #575, `loops.md` L-5: from that bar's downbeat,
+/// counted from the grid's first downbeat as the bars are; a bar of four seconds with no grid.
+/// A fraction of a bar is a fraction of its beats. Kept inside the track.
+fn loop_of_bars(grid: Option<&deck::Grid>, at: f64, n: f64, length: f64) -> (f64, f64) {
+    let n = n.max(1.0 / 128.0);
+    let (from, to) = match grid {
+        Some(grid) => {
+            let phase = f64::from(grid.bar_phase);
+            let bar = ((grid.beats_at(at) - phase) / 4.0 + 1e-9).floor();
+            let first = bar * 4.0 + phase;
+            let beat = |b: f64| grid.beat(0) + b * grid.period();
+            (beat(first), beat(first + 4.0 * n))
+        }
+        None => {
+            let from = (at / 4.0 + 1e-9).floor() * 4.0;
+            (from, from + 4.0 * n)
+        }
+    };
+    let end = if length > 0.0 { length } else { f64::INFINITY };
+    (from.max(0.0), to.min(end))
+}
+
 /// **A loop's ends on the grid** — #574, `loops.md` L-3: each end to its nearest beat, the
 /// pair the right way round, at least a beat long, and inside the track. With no grid a beat
 /// is a second, as the motions take it.
@@ -3339,6 +3399,107 @@ pub(crate) mod tests {
             "past the end"
         );
         assert_eq!(window_peaks(&peaks, 10, 0.0, 3.0, 700).len(), 700);
+    }
+
+    /// **A loop of bars is from the bar the deck is in, and a loop turned on away is gone to** —
+    /// #575, `loops.md` L-5 to L-8. At 120 a bar is two seconds: paused at 5.3 s, in bar 3
+    /// (4 s to 6 s), two bars is 4 s to 8 s and the playhead stays where it was. With no loop a
+    /// bare toggle is a bar from here. A loop turned on away from a paused deck puts it at the in;
+    /// one turned on behind a playing deck brings it back into the loop on a beat.
+    #[test]
+    fn a_loop_of_bars_is_from_the_bar_it_is_in_and_a_loop_away_is_gone_to() {
+        use crate::instruction::{DeckOp, LoopOp};
+        use deck::{DeckId, DeckNews, Grid, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-bars-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 20);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let a = DeckId::A;
+        player
+            .load_deck(
+                a,
+                track.clone(),
+                Known {
+                    grid: Some(Grid {
+                        bpm_milli: 120_000,
+                        first_beat_us: 0,
+                        bar_phase: 0,
+                        analyser: 1,
+                    }),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        let said = || {
+            player.mixing().decks[0]
+                .looped
+                .map(|l| (l.from, l.to, l.on))
+        };
+        let place = || player.deck(a).place().unwrap();
+        let close = |got: f64, want: f64, what: &str| {
+            assert!((got - want).abs() < 1e-6, "{what}: {got}, not {want}")
+        };
+
+        player.deck_do(a, DeckOp::Loop(LoopOp::Toggle)).unwrap();
+        assert_eq!(
+            said(),
+            Some((0.0, 2.0, true)),
+            "a bare toggle with no loop is not a bar"
+        );
+
+        player
+            .deck_do(
+                a,
+                DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(5.3))),
+            )
+            .unwrap();
+        close(place(), 5.3, "the fixture's seek");
+        player.deck_do(a, DeckOp::Loop(LoopOp::Bars(2.0))).unwrap();
+        assert_eq!(
+            said(),
+            Some((4.0, 8.0, true)),
+            "not two bars from the bar it is in"
+        );
+        close(place(), 5.3, "making a loop moved the playhead");
+
+        player
+            .deck_do(a, DeckOp::Loop(LoopOp::Range(10.0, 12.0)))
+            .unwrap();
+        close(place(), 10.0, "a paused deck was not put at the in");
+
+        player.deck_do(a, DeckOp::Loop(LoopOp::Off)).unwrap();
+        player
+            .deck_do(
+                a,
+                DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(15.3))),
+            )
+            .unwrap();
+        player.deck_do(a, DeckOp::Play).unwrap();
+        player.deck_do(a, DeckOp::Loop(LoopOp::On)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !(10.0..12.0).contains(&place()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a playing deck past the loop never came back to it: at {}",
+                place()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **A loop is set on the grid, kept while off, and gone with the track** — #574, `loops.md`
