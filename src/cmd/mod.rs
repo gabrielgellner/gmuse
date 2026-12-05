@@ -238,6 +238,9 @@ pub enum DeckVerb {
     /// **Land it** — #623: `land` starts the deck so its cue meets the other deck's next phrase,
     /// `land d` so its hot cue d does.
     Land(Option<char>),
+    /// **A phrase more, a phrase less** — #624: `runway +1` plays the phrase the deck is in once
+    /// more, `runway -1` skips the next, on the deck's next phrase boundary.
+    Runway(i32),
     /// **The ghost** — #514: `ghost` on or off, `ghost on`, `ghost off`, `ghost 5:20` there,
     /// `ghost +8` moved as a jog moves; and its own transport, `ghost play`, `pause`,
     /// `toggle` and `cue`.

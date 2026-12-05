@@ -118,8 +118,11 @@ by itself (PH-5): a wrong one presented as fact is worse than none. Its own desi
 2. **Where a moment lands** (§4): the landing readout for a ghost against the other deck, and runway against runway.
 3. **Land it** (§5; built, #623): `gl` and `:deck b land [mark]` — the target worked out from the published mixing and
    handed to the render step with the deck armed, which starts it on that beat, or a phrase on if it has passed; the
-   deck synced to do it. Not yet a Twister push.
-4. **A phrase more, a phrase less** (§5): phrase-quantized loop and jump of the runway, and the Twister's runway knob.
+   deck synced to do it. The Twister's push is the runway knob's (#624).
+4. **A phrase more, a phrase less** (§5; built, #624): `:deck a runway +1` a phrase back and `-1` a phrase on, each
+   posted as a motion (#522) to wait for the deck's next phrase boundary rather than its bar — so `+1` is the phrase it
+   is in heard once more, which is the loop for one pass the proposal named, without a loop to let go of. The Twister's
+   runway knob in deck mode's bottom row, where tempo was.
 5. **Seeing it** (§6): phrase bands, both grids on the in-time panel, the runway tinted.
 6. **Later** (§7): sections found as hints.
 

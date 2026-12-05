@@ -120,6 +120,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                     DeckVerb::Loop(op) => DeckOp::Loop(*op),
                     DeckVerb::Rehearse(to) => DeckOp::Rehearse(switch(*to)),
                     DeckVerb::Land(mark) => DeckOp::Land(*mark),
+                    DeckVerb::Runway(n) => DeckOp::Runway(*n),
                     DeckVerb::Ghost(spec) => DeckOp::Ghost(match spec {
                         crate::cmd::GhostSpec::Switch(to) => {
                             gmuse_engine::instruction::Ghost::Switch(switch(*to))

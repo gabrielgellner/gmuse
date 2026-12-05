@@ -45,6 +45,11 @@ moment further in, a drop say, mark it and name it: `:deck b land d` starts deck
 which is what the ghost's `lands on` line shows before you do it. Refused, saying why, when the other deck is not
 playing, a deck has no grid, or the mark is before the cue.
 
+**The runway, a phrase at a time.** `:deck a runway +1` plays the phrase deck a is in once more — it goes back a phrase
+at the next phrase boundary — so its out is a phrase further off; `:deck a runway -1` skips the next phrase. Both wait
+for the boundary, so the phrases stay where the other deck's are, and two before it add up. On the Twister it is the
+runway knob in deck mode.
+
 ## A track is a buffer
 
     h / l            a beat back / on

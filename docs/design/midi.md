@@ -108,15 +108,16 @@ itself, focus it, as for a key.
 ### Deck mode (#608)
 
 **A side button each**: the left side's top button is the mixer above, its middle button deck mode — loops, ghosts,
-phrases and hot cues, for setting up the next mix. A press redraws every knob, its ring style and colour; the other four
-buttons are free. Mirrored as the mixer is:
+phrases, hot cues and the runway, for setting up the next mix. Tempo is the mixer's alone: deck mode's bottom row had it
+until the runway took its place (#624). A press redraws every knob, its ring style and colour; the other four buttons
+are free. Mirrored as the mixer is:
 
 |       | col 1      | col 2    | col 3    | col 4      |
 | ----- | ---------- | -------- | -------- | ---------- |
 | row 1 | a loop     | a loop ↔ | b loop ↔ | b loop     |
 | row 2 | a ghost    | a phrase | b phrase | b ghost    |
 | row 3 | a hot cues | a bar    | b bar    | b hot cues |
-| row 4 | a position | a tempo  | b tempo  | b position |
+| row 4 | a position | a runway | b runway | b position |
 
 | Knob     | Turned                                                                    | Pushed                              |
 | -------- | ------------------------------------------------------------------------- | ----------------------------------- |
@@ -126,12 +127,14 @@ buttons are free. Mirrored as the mixer is:
 | phrase   | a phrase a click: the ghost of a playing deck, a paused deck itself       | rehearse on or off                  |
 | bar      | a bar a click, likewise                                                   |                                     |
 | hot cues | chooses among the deck's cues, earliest first; the ring shows where it is | goes there: by the ghost if playing |
+| runway   | a phrase more or less before the out, on the next phrase (#624)           | lands the deck (#623)               |
 
 A step knob takes three steps a message at most, so a spin is a few halvings rather than the shortest loop at once. **A
 hot cue's push on a playing deck moves the ghost**, as a phrase or a bar does, so nothing the room hears jumps; on a
 paused deck it moves the deck. In deck mode every knob is its deck's colour dimmed, so the mode is seen at a glance, and
 lights up for what is going on: the loop's colour on the loop knobs while the deck loops, the ghost's on the ghost,
-phrase and bar knobs while it has one.
+phrase and bar knobs while it has one, the deck's own on the runway knob while it waits to land. **The runway's ring is
+the phrases left to the out** — hot cue `o`, or the end while there is none — full at eight or more.
 
 ## 4. What the knobs show
 
