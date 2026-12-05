@@ -1565,6 +1565,11 @@ pub enum Stop {
 /// hair early would draw the column before, and then two at once on the next frame.
 const STEP_MARGIN: Duration = Duration::from_millis(2);
 
+/// **Synchronized output's begin and end** (DEC private mode 2026): what is written between them
+/// is shown at once, when the end arrives.
+const BEGIN_FRAME: &str = "\x1b[?2026h";
+const END_FRAME: &str = "\x1b[?2026l";
+
 /// A frame slower than this earns a line in the log — #291.
 ///
 /// The tick is 200 ms, so 8 ms is where a frame stops being free at that rate.
@@ -1643,6 +1648,26 @@ where
     Ok(())
 }
 
+/// **One frame, shown whole or not at all** — synchronized output, which kitty and most
+/// terminals honour and the rest ignore. A placeholder run says its column only in its first
+/// cell (#567) and the terminal works the rest out from the left, so a frame shown half-written —
+/// a moving line's cell rewritten, the run to its right not yet — drew that run from the wrong
+/// column for a frame: thin bars flickering right of the playhead, as the author saw. Inside one
+/// update, the text and the images it places land together.
+fn frame<B>(terminal: &mut Terminal<B>, ui: &Ui, ctx: &Context<'_>) -> io::Result<()>
+where
+    B: ratatui::backend::Backend<Error = io::Error> + io::Write,
+{
+    write!(terminal.backend_mut(), "{BEGIN_FRAME}")?;
+    terminal.draw(|frame| draw(frame, ui, ctx))?;
+    // **The images the frame placed, sent if the terminal has not got them** — #426.
+    if ui.graphics && ui.pictures.borrow().pending() {
+        ui.pictures.borrow_mut().send(terminal.backend_mut())?;
+    }
+    write!(terminal.backend_mut(), "{END_FRAME}")?;
+    io::Write::flush(terminal.backend_mut())
+}
+
 pub fn run<B>(terminal: &mut Terminal<B>, ui: &mut Ui, ctx: &Context<'_>) -> io::Result<Stop>
 where
     // **And written to directly**, for the images a frame placed (#426): they go to the
@@ -1669,12 +1694,7 @@ where
             ui.cell = waveform::Cell::of_window(size.columns, size.rows, size.width, size.height);
         }
         ui.next_step.set(None);
-        terminal.draw(|frame| draw(frame, ui, ctx))?;
-        // **The images the frame placed, sent if the terminal has not got them** — #426. The
-        // placeholders are already on screen; the terminal fills them in when the image lands.
-        if ui.graphics && ui.pictures.borrow().pending() {
-            ui.pictures.borrow_mut().send(terminal.backend_mut())?;
-        }
+        frame(terminal, ui, ctx)?;
         let drew = began.elapsed();
         let page = ui.page_cost.take();
         if drew >= SLOW_FRAME {
@@ -17465,6 +17485,69 @@ mod tests {
         let before = noted.asked().len();
         press(&mut ui, &ctx, "L");
         assert_eq!(noted.asked()[before..], ["deck focused loop from 30 to 38"]);
+    }
+
+    /// **A frame is written whole, inside one synchronized update** — the flicker the author saw
+    /// right of the playhead. One frame of deck mode with images, into memory: it begins with
+    /// the update's begin and ends with its end, and the placeholders and the images it placed are
+    /// between them. Counted first that the frame placed some, so "inside" is not of nothing.
+    #[test]
+    fn a_frame_is_written_whole_inside_one_synchronized_update() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        *noted.3.lock().unwrap() = Some(mixing);
+        noted.5.lock().unwrap()[0] = Some((0..2000).map(|i| (i * 7 % 255) as u8).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        ui.graphics = true;
+        follow_the_meters(&mut ui, &ctx);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        // **A writer the test keeps a handle on**: the backend owns what it writes to.
+        #[derive(Clone, Default)]
+        struct Tape(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+        impl io::Write for Tape {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let tape = Tape::default();
+        let backend = ratatui::backend::CrosstermBackend::new(tape.clone());
+        let mut terminal = Terminal::with_options(
+            backend,
+            ratatui::TerminalOptions {
+                viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 130, 34)),
+            },
+        )
+        .unwrap();
+        frame(&mut terminal, &ui, &ctx).unwrap();
+        let out = tape.0.borrow().clone();
+        let placeholder = graphics::PLACEHOLDER.to_string().into_bytes();
+        let count = |what: &[u8]| out.windows(what.len()).filter(|w| *w == what).count();
+        assert!(
+            count(&placeholder) > 100,
+            "the frame placed no images to be inside of"
+        );
+        assert!(count(b"\x1b_G") > 0, "the frame sent no images");
+        assert!(
+            out.starts_with(BEGIN_FRAME.as_bytes()),
+            "the frame does not begin an update"
+        );
+        assert!(
+            out.ends_with(END_FRAME.as_bytes()),
+            "the frame does not end its update"
+        );
+        assert_eq!(count(BEGIN_FRAME.as_bytes()), 1);
+        assert_eq!(count(END_FRAME.as_bytes()), 1);
     }
 
     /// **In the editor each moving line keeps its own image** — #578. Deck a at 22 s with its
