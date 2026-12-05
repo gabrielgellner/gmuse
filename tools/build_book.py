@@ -285,6 +285,13 @@ INTERACTION = [
                 split=True,
             ),
             Doc(
+                file="midi.md",
+                title="A MIDI controller",
+                standing="**Proposal, not built.** The Midi Fighter Twister set up by default for DJ mode: "
+                "knobs as deck verbs, rings that are the parameter, colours from the theme.",
+                split=True,
+            ),
+            Doc(
                 file="performance-log.md",
                 title="A mix as data",
                 standing="**Proposal, not built.** The performance log: every move a mix made, resolved "
