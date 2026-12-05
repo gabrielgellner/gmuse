@@ -935,6 +935,7 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         "back" => bare(DeckVerb::Back)?,
         "loop" => DeckVerb::Loop(loop_spec(arg)?),
         "rehearse" => DeckVerb::Rehearse(rehearse_spec(arg)?),
+        "land" => DeckVerb::Land(letter_spec(arg)?),
         "older" => bare(DeckVerb::Older)?,
         // **The ghost** (#514): a switch, a time, or a signed number of steps — the sign is
         // what tells `ghost +8` (move it) from `ghost 8` (eight seconds in).
@@ -1664,6 +1665,8 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Go(address) => format!("go {}", address.label()),
                 DeckVerb::Back => "back".into(),
                 DeckVerb::Older => "older".into(),
+                DeckVerb::Land(None) => "land".into(),
+                DeckVerb::Land(Some(mark)) => format!("land {mark}"),
                 DeckVerb::Rehearse(None) => "rehearse".into(),
                 DeckVerb::Rehearse(Some(true)) => "rehearse on".into(),
                 DeckVerb::Rehearse(Some(false)) => "rehearse off".into(),
