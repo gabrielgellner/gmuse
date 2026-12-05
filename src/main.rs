@@ -426,9 +426,23 @@ fn stale_cache(args: &gmuse::cli::Cli) -> Option<std::path::PathBuf> {
 /// gmuse's back and wrong for files gmuse itself moved: an import renames
 /// every file it places, and the player went on opening the old names and
 /// showing nothing at all for the copies the cache had never seen.
-/// The library root a retirement moves beneath.
-fn root_of(roots: &[std::path::PathBuf]) -> std::path::PathBuf {
-    roots.first().cloned().unwrap_or_default()
+/// **The root a file is placed or retired beneath — and there has to be one** (#231, #513).
+///
+/// This was `roots.first().cloned().unwrap_or_default()`, and an empty path is
+/// the working directory: `import --write` with no root configured moved files
+/// out of the folder they were in and into `./{file_under}/{album}/…` under
+/// wherever it was run — a git checkout, twice, once nearly committed. The log
+/// then recorded the new place, so nothing reported a file as missing; it was
+/// simply somewhere nobody meant. A move needs somewhere it is going, so having
+/// nowhere is a refusal that says how to name one, not a default.
+fn storage_root(
+    roots: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    roots.first().cloned().ok_or_else(|| {
+        "no library root to move files beneath: name one with `-L <dir>`, \
+         `GMUSE_LIBRARY`, or `library = [\"…\"]` in config.toml"
+            .into()
+    })
 }
 
 fn drop_cache(path: Option<&std::path::Path>) {
@@ -821,7 +835,7 @@ fn run_library(
             // **Where every device says it holds each copy.** Identity is
             // the audio, so two paths can be one encoding — and retiring the
             // one you meant would retire the one you did not.
-            let departed = root_of(roots).join(gmuse::operations::scan::DEPARTED);
+            let departed = storage_root(roots)?.join(gmuse::operations::scan::DEPARTED);
             // **Elsewhere means somewhere that is not going.** The guard below
             // asks whether these bytes survive this retirement, and the files
             // being retired are not an answer to that — every one of them is
@@ -865,7 +879,7 @@ fn run_library(
                 }
             }
 
-            let root = root_of(roots);
+            let root = storage_root(roots)?;
             let done = gmuse::operations::storage::retire(
                 &root,
                 &retiring.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>(),
@@ -1958,6 +1972,13 @@ fn run_library(
             into,
             unidentified,
         } => {
+            // **Refused before anything is read.** Placing would refuse too, and
+            // nothing would land — the facts are held until the end — but only
+            // after every file was read and looked up, and a report saying how
+            // many facts were new had been printed for an import that wrote none.
+            if *write {
+                storage_root(roots)?;
+            }
             let (mut log, _) = gmuse::model::instance::Instance::open(
                 &loaded.data_dir,
                 device,
@@ -2116,7 +2137,7 @@ fn run_library(
                 // long, a collision. Such a file is catalogued and left where
                 // it is, because the library's contents must not depend on
                 // path lengths.
-                let root = roots.first().cloned().unwrap_or_default();
+                let root = storage_root(roots)?;
                 let mut placed = gmuse::model::seam::Librarian::from_catalogue(&log.catalogue());
                 placed.here(device);
                 let taken: Vec<_> = report
@@ -2213,7 +2234,7 @@ fn run_library(
             let mut library =
                 gmuse::model::seam::Librarian::from_catalogue(&library_log.catalogue());
             library.here(device);
-            let root = roots.first().cloned().unwrap_or_default();
+            let root = storage_root(roots)?;
             let plan = gmuse::operations::storage::plan(&library, &root);
 
             for (_, from, to) in &plan.moves {

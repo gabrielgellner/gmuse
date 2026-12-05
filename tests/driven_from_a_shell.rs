@@ -878,24 +878,22 @@ fn start_with_a_track(name: &str) -> (Engine, String) {
     write_wav(&second, 22_050);
 
     let imported = Command::new(binary())
-        .args([
-            "--no-config",
-            "shelf",
-            "import",
-            "--unidentified",
-            "--write",
-        ])
+        .arg("--no-config")
+        // **The scratch directory is the library root, named.** `import
+        // --write` *places* a file — moves it into `{file_under}/{album}/{track}
+        // {title}` beneath the root — and with `--no-config` there is no
+        // configured one. That used to mean the working directory (#231), and
+        // the suite left `Unknown Artist/tone.wav` in the repository on every
+        // `just ci` until this ran from the scratch directory; now an import
+        // with no root refuses (#513), so the root is said rather than implied.
+        // Still run from the scratch directory, so a regression spills there
+        // and not into the checkout.
+        .arg("-L")
+        .arg(&dir)
+        .args(["shelf", "import", "--unidentified", "--write"])
         .arg(&track)
         .arg(&second)
         .env("XDG_DATA_HOME", dir.join("xdg"))
-        // **Run it from the scratch directory, not from the repository.**
-        //
-        // `import --write` *places* a file — moves it into
-        // `{file_under}/{album}/{track} {title}` — and with `--no-config` there
-        // is no configured storage root, so the tree is rooted at the working
-        // directory (#231). Without this the suite left `Unknown Artist/tone.wav`
-        // in the repo on every `just ci`, and the first time it did I committed
-        // it.
         .current_dir(&dir)
         .output()
         .expect("run shelf import");
@@ -953,6 +951,118 @@ fn start_with_a_track(name: &str) -> (Engine, String) {
         std::thread::sleep(Duration::from_millis(25));
     }
     (Engine { child, dir, socket }, recording)
+}
+
+/// **A move with no library root to move beneath is refused, and moves nothing** — #513, #231.
+///
+/// `import --write` and `render --write` place files beneath the first library root, and
+/// with none configured that root was an empty path — the working directory. An import run
+/// from a git checkout moved its files out of where they were and into the checkout, and the
+/// log recorded the new place, so nothing ever said a file was missing.
+///
+/// The instrument is the same import with a root named: it does move the file and catalogue
+/// it. Without that, "the file is still there and nothing was catalogued" would pass just as
+/// well on a fixture the import could never take.
+#[test]
+fn a_move_with_no_library_root_is_refused_and_moves_nothing() {
+    let dir = std::env::temp_dir().join(format!("gmuse-513-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("lib")).expect("scratch");
+    std::fs::create_dir_all(dir.join("xdg")).expect("scratch");
+    let track = dir.join("lib").join("tone.wav");
+    write_wav(&track, 44_100);
+
+    let shelf = |root: Option<&std::path::Path>, args: &[&str]| {
+        let mut command = Command::new(binary());
+        command.arg("--no-config");
+        if let Some(root) = root {
+            command.arg("-L").arg(root);
+        }
+        command
+            .arg("shelf")
+            .args(args)
+            .env("XDG_DATA_HOME", dir.join("xdg"))
+            // Nothing to hand facts to: this test is about where files go, not the engine.
+            .env("GMUSE_SOCKET", dir.join("no-engine.sock"))
+            .env_remove("GMUSE_LIBRARY")
+            // Run from the scratch directory, so a regression places into it and the
+            // assertion below sees it — rather than into whatever directory ran the suite.
+            .current_dir(&dir)
+            .output()
+            .expect("run gmuse shelf")
+    };
+    let catalogued = || {
+        std::fs::read_dir(dir.join("xdg").join("gmuse"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+                    .any(|text| text.contains("RecordingIdentified"))
+            })
+            .unwrap_or(false)
+    };
+    let importing = [
+        "import",
+        "--unidentified",
+        "--write",
+        track.to_str().expect("a utf-8 scratch path"),
+    ];
+
+    let refused = shelf(None, &importing);
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success(),
+        "an import with no root was accepted: {said}"
+    );
+    assert!(
+        said.contains("no library root"),
+        "the refusal does not say why: {said}"
+    );
+    assert!(
+        said.contains("-L"),
+        "the refusal does not say how to name one: {said}"
+    );
+    // Before the files are read and looked up, not after: a report of new facts for an
+    // import that wrote none is the refusal arriving late.
+    assert!(
+        !said.contains("new fact"),
+        "the import read its files before refusing: {said}"
+    );
+    assert!(track.exists(), "the file was moved from where it was");
+    assert!(
+        !dir.join("Unknown Artist").exists(),
+        "a file was placed under the working directory"
+    );
+    assert!(
+        !catalogued(),
+        "the refused import catalogued a recording anyway"
+    );
+
+    let rendering = shelf(None, &["render", "--write"]);
+    assert!(
+        !rendering.status.success()
+            && String::from_utf8_lossy(&rendering.stderr).contains("no library root"),
+        "a render with no root was not refused: {}",
+        String::from_utf8_lossy(&rendering.stderr)
+    );
+
+    // ===== the instrument: the same import, with a root =====
+    let placed = shelf(Some(&dir), &importing);
+    assert!(
+        placed.status.success(),
+        "with a root named the import still failed: {}",
+        String::from_utf8_lossy(&placed.stderr)
+    );
+    assert!(
+        !track.exists(),
+        "with a root named, the import did not move the file"
+    );
+    assert!(
+        catalogued(),
+        "with a root named, the import catalogued nothing"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// **A writing subcommand hands its facts to the engine rather than appending beside
@@ -2096,7 +2206,11 @@ fn an_engine_that_never_answers_fails_the_import_rather_than_hanging() {
 
     let importing = |dir: &std::path::Path, socket: &std::path::Path| {
         Command::new(binary())
-            .args(["--no-config", "shelf", "import", "--write"])
+            // A root named, or the import refuses before it reaches the hand-over (#513).
+            .arg("--no-config")
+            .arg("-L")
+            .arg(dir)
+            .args(["shelf", "import", "--write"])
             .arg(dir.join("lib").join("tone.wav"))
             .env("GMUSE_SOCKET", socket)
             .env("XDG_DATA_HOME", dir.join("xdg"))
