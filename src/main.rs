@@ -4991,7 +4991,12 @@ fn run_engine(
     // **The Twister, in this process** — `midi.md` §5, the architecture's §9.1:
     // performance input never uses the socket. Detached: it waits for the device for as
     // long as the engine runs, and goes with the process.
-    if midi && let Err(e) = gmuse::wiring::midi::start(Arc::clone(&control)) {
+    if midi
+        && let Err(e) = gmuse::wiring::midi::start(
+            Arc::clone(&control),
+            gmuse::wiring::midi::Palette::of(&loaded.theme),
+        )
+    {
         eprintln!("gmuse engine: MIDI not started: {e}");
     }
 

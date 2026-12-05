@@ -85,6 +85,11 @@ pub enum Role {
     /// runs in, whose background is what is read.
     Fader,
     FaderTrack,
+    /// **Each deck's own colour, on a controller** — #605, `midi.md` M-4: the Twister's knobs
+    /// say whose they are by colour, and the theme says which colours, so the controller and
+    /// the screen are dressed by one file.
+    DeckA,
+    DeckB,
     /// **A track the library knows about and holds no file for** — #155.
     ///
     /// Its own role rather than a reuse of [`Role::Gutter`]'s grey, because
@@ -135,6 +140,8 @@ impl Role {
             Role::Loop => "loop",
             Role::Fader => "fader",
             Role::FaderTrack => "fader_track",
+            Role::DeckA => "deck_a",
+            Role::DeckB => "deck_b",
         }
     }
 
@@ -182,6 +189,8 @@ impl Role {
         Role::Loop,
         Role::Fader,
         Role::FaderTrack,
+        Role::DeckA,
+        Role::DeckB,
     ];
 }
 
@@ -397,6 +406,10 @@ impl Default for Theme {
                 Role::Loop => Style::default().fg(Color::Cyan),
                 Role::Fader => Style::default().fg(Color::Gray),
                 Role::FaderTrack => Style::default().bg(Color::Black),
+                // Frappé's blue and peach: apart from each other and from the ghost's pink and
+                // the loop's teal, which a deck's knob also shows.
+                Role::DeckA => Style::default().fg(Color::Blue),
+                Role::DeckB => Style::default().fg(Color::LightRed),
             };
             styles.insert(role, style);
         }
