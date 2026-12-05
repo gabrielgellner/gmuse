@@ -92,6 +92,16 @@ impl Does {
         }
     }
 
+    /// **The value a centred knob rests at** — 0 dB, a band at unity, the filter off, tempo
+    /// 1.0 — which a turn sticks at for a moment (#613). A bar has none.
+    fn rest(self) -> Option<f64> {
+        match self {
+            Does::Trim | Does::Filter => Some(0.0),
+            Does::Band(_) | Does::Tempo => Some(1.0),
+            Does::Fader | Does::Position => None,
+        }
+    }
+
     /// How the ring draws it (M-4): from nothing, or out from a middle that is its rest.
     fn ring(self) -> Ring {
         match self {
@@ -212,6 +222,47 @@ const TEMPO_FINE: f64 = 0.0002;
 /// could show; turned, a click is a beat — a second on a deck with no grid.
 const POSITION_FINE: f64 = 0.010;
 
+/// **How quickly a knob's speed forgets a click** (#613): its speed is how many clicks came in
+/// about the last this long, each counting less as it ages. Taken from vimtracker's wheel
+/// (`vt-tui/src/input/wheel.rs`, `feel::SPEED_TIME`), where a smoothed speed rather than the gap
+/// between two ticks is what keeps a turn's step from jittering.
+const SPEED_TIME: Duration = Duration::from_millis(100);
+
+/// **At or below this speed, a careful turn**: a click is a click — about twenty-five a second,
+/// and a lone message of two clicks, which a brisk single turn sends, is still careful.
+const SLOW: f64 = 2.5;
+
+/// **At or above it, a sweep**: a click is worth [`MOST`]. About 120 a second — a hard spin; the
+/// unit sends two and three clicks a message when spun. Between the two a click's worth rises
+/// along a curve, slowly at first, so a brisk turn stays close to a click a click and only a
+/// spin goes far. Tuned by hand on 2026-12-05: sixty a second and six at the top was a bit fast,
+/// eighty and four in a straight line still reached big moves too soon.
+const FAST: f64 = 12.0;
+
+/// What a click is worth in a sweep: four, so a fast turn crosses a level's whole range in about
+/// thirty clicks rather than 127. Tuned by hand from a first six.
+const MOST: f64 = 4.0;
+
+/// **How many clicks a centred knob sticks at its rest** (#613) once a turn reaches it, before
+/// the same turn goes on past — a soft detent, so landing on 0 dB is easy and leaving it takes
+/// intent. After a pause the knob leaves its rest freely: the detent catches arriving, not going.
+const DETENT_CLICKS: u8 = 3;
+
+/// A knob's speed after a message of `by` clicks, `since` the one before.
+fn speed_after(speed: f64, since: Option<Duration>, by: i8) -> f64 {
+    let kept = since.map_or(0.0, |dt| {
+        speed * (-dt.as_secs_f64() / SPEED_TIME.as_secs_f64()).exp()
+    });
+    kept + f64::from(by.unsigned_abs())
+}
+
+/// What one click is worth at `speed`: one at [`SLOW`] and below, [`MOST`] at [`FAST`] and above,
+/// and between, the square of how far along it is — eased in, so the middle stays gentle.
+fn worth(speed: f64) -> f64 {
+    let along = ((speed - SLOW) / (FAST - SLOW)).clamp(0.0, 1.0);
+    1.0 + along * along * (MOST - 1.0)
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 struct State {
     /// What was last written to the ring.
@@ -225,6 +276,10 @@ struct State {
     killed_from: Option<f64>,
     /// Whether the knob is pushed in now: turned so, a tempo or a position is fine (M-3).
     held: bool,
+    /// Clicks in about the last [`SPEED_TIME`] (#613).
+    speed: f64,
+    /// Clicks left to absorb at a centred knob's rest (#613).
+    stuck: u8,
 }
 
 /// What an input asks of the engine and of the device.
@@ -398,13 +453,33 @@ impl Twister {
             (true, Some(engine)) => engine,
             _ => state.value,
         };
-        let next = (from + f64::from(by) * knob.does.click(state.held)).clamp(lo, hi);
+        // **Faster is further** (#613), except held, which stays the precise mode (M-3).
+        let speed = speed_after(state.speed, state.turned.map(|t| now.duration_since(t)), by);
+        let worth = if state.held { 1.0 } else { worth(speed) };
+        let mut next = (from + f64::from(by) * knob.does.click(state.held) * worth).clamp(lo, hi);
+
+        // **A soft detent at the rest** (#613): a turn that reaches or crosses it stops there,
+        // and the next clicks of the same turn are absorbed. A pause lets it go.
+        let mut stuck = if resting { 0 } else { state.stuck };
+        if !state.held
+            && let Some(rest) = knob.does.rest()
+        {
+            if stuck > 0 {
+                stuck = stuck.saturating_sub(by.unsigned_abs());
+                next = rest;
+            } else if from != rest && (next - rest) * (from - rest) <= 0.0 {
+                next = rest;
+                stuck = DETENT_CLICKS;
+            }
+        }
 
         let at = Self::ring_at(k, Some(next));
         let slot = &mut self.knobs[usize::from(k)];
         slot.value = next;
         slot.turned = Some(now);
         slot.written = Some(at);
+        slot.speed = speed;
+        slot.stuck = stuck;
         Out {
             ops: knob
                 .does
@@ -688,8 +763,8 @@ mod tests {
         );
     }
 
-    /// **A turn is a step from the engine's value** — 0.5 and three clicks on is 0.5 plus three
-    /// steps, and its ring is written to where that lies.
+    /// **A turn is a step from the engine's value** — 0.5 and two clicks on, a careful turn, is
+    /// 0.5 plus two steps, and its ring is written to where that lies.
     #[test]
     fn a_turn_steps_from_the_engines_value() {
         let m = mixing(0.5, 1.0);
@@ -697,19 +772,19 @@ mod tests {
         let out = t.input(
             Input::Turn {
                 knob: A_FADER,
-                by: 3,
+                by: 2,
             },
             Some(&m),
             Instant::now(),
         );
         let to = fader_to(&out).expect("a turn of the fader moves the fader");
         assert!(
-            (f64::from(to) - (0.5 + 3.0 / 127.0)).abs() < 1e-6,
+            (f64::from(to) - (0.5 + 2.0 / 127.0)).abs() < 1e-6,
             "went to {to}"
         );
         assert_eq!(
             out.send,
-            vec![twister::ring(A_FADER, twister::ring_of(0.5 + 3.0 / 127.0, 0.0, 1.0)).to_vec()]
+            vec![twister::ring(A_FADER, twister::ring_of(0.5 + 2.0 / 127.0, 0.0, 1.0)).to_vec()]
         );
     }
 
@@ -722,7 +797,7 @@ mod tests {
         t.input(
             Input::Turn {
                 knob: A_FADER,
-                by: 4,
+                by: 1,
             },
             Some(&stale),
             now,
@@ -730,14 +805,14 @@ mod tests {
         let second = t.input(
             Input::Turn {
                 knob: A_FADER,
-                by: 4,
+                by: 1,
             },
             Some(&stale),
-            now + Duration::from_millis(20),
+            now + Duration::from_millis(150),
         );
         let to = f64::from(fader_to(&second).expect("moved"));
         assert!(
-            (to - (0.5 + 8.0 / 127.0)).abs() < 1e-6,
+            (to - (0.5 + 2.0 / 127.0)).abs() < 1e-6,
             "the second turn counted from the stale value: {to}"
         );
 
@@ -1083,6 +1158,227 @@ mod tests {
             vivid([90, 90, 90]),
             [90, 90, 90],
             "a grey has no hue to give"
+        );
+    }
+
+    const A_TRIM: u8 = 4;
+
+    fn trim_to(out: &Out) -> Option<f32> {
+        out.ops.iter().find_map(|(deck, op)| match (deck, op) {
+            (DeckId::A, DeckOp::Trim(db)) => Some(*db),
+            _ => None,
+        })
+    }
+
+    /// The fixture with deck a's trim at `db`.
+    fn trimmed(db: f32) -> Mixing {
+        let mut m = mixing(1.0, 1.0);
+        m.decks[0].trim = db;
+        m
+    }
+
+    /// **Faster is further, and slow and held stay a click a click** — #613.
+    ///
+    /// A careful turn, a click every 150 ms, moves the fader a click each. A spin, two clicks
+    /// every 10 ms, soon moves it six times that. The instrument is the held spin: the same
+    /// spin pushed in is never accelerated, so the growth is the speed's doing.
+    #[test]
+    fn a_spin_goes_further_than_a_careful_turn_and_held_never_does() {
+        let unit = 1.0 / 127.0;
+        let m = mixing(0.0, 1.0);
+        let start = Instant::now();
+
+        let (mut t, _) = native(&m);
+        let mut at = 0.0;
+        for n in 0..5u32 {
+            let out = t.input(
+                Input::Turn {
+                    knob: A_FADER,
+                    by: 1,
+                },
+                Some(&m),
+                start + Duration::from_millis(150) * n,
+            );
+            let to = f64::from(fader_to(&out).expect("moved"));
+            assert!(
+                (to - at - unit).abs() < 1e-6,
+                "a careful click moved {}",
+                to - at
+            );
+            at = to;
+        }
+
+        let spin = |held: bool| {
+            let (mut t, _) = native(&m);
+            if held {
+                t.input(
+                    Input::Push {
+                        knob: A_FADER,
+                        down: true,
+                    },
+                    Some(&m),
+                    start,
+                );
+            }
+            let mut last = (0.0, 0.0);
+            for n in 0..10u32 {
+                let out = t.input(
+                    Input::Turn {
+                        knob: A_FADER,
+                        by: 2,
+                    },
+                    Some(&m),
+                    start + Duration::from_millis(10) * n,
+                );
+                let to = f64::from(fader_to(&out).expect("moved"));
+                last = (last.1, to);
+            }
+            (last.1 - last.0) / (2.0 * unit)
+        };
+        let fast = spin(false);
+        assert!(
+            (fast - MOST).abs() < 1e-3,
+            "a spin's click was worth {fast}"
+        );
+        let held = spin(true);
+        assert!(
+            (held - 1.0).abs() < 1e-3,
+            "a held spin was accelerated: {held}"
+        );
+    }
+
+    /// **A centred knob sticks at its rest** — #613. Trim at two clicks above 0 dB, turned down
+    /// a click every 150 ms: the second click lands on 0 dB, the next three stay there, and
+    /// the one after goes on below. Plain arithmetic would be below zero at the third.
+    #[test]
+    fn a_centred_knob_sticks_at_its_rest_for_a_few_clicks() {
+        let unit = 24.0 / 127.0;
+        let m = trimmed(2.0 * unit as f32);
+        let (mut t, _) = native(&m);
+        let start = Instant::now();
+        let trims: Vec<f64> = (0..6u32)
+            .map(|n| {
+                let out = t.input(
+                    Input::Turn {
+                        knob: A_TRIM,
+                        by: -1,
+                    },
+                    Some(&m),
+                    start + Duration::from_millis(150) * n,
+                );
+                f64::from(trim_to(&out).expect("moved"))
+            })
+            .collect();
+        assert!((trims[0] - unit).abs() < 1e-5, "{trims:?}");
+        assert_eq!(
+            &trims[1..5],
+            &[0.0; 4],
+            "it did not stick at 0 dB: {trims:?}"
+        );
+        assert!(
+            (trims[5] + unit).abs() < 1e-5,
+            "it never went past: {trims:?}"
+        );
+    }
+
+    /// **A fast turn across the rest stops on it** — however far a click is worth — and the
+    /// next message's clicks are absorbed there before the turn goes on. From +1 dB, spun down
+    /// three clicks a message: one message lands short of zero, the next would cross it by
+    /// more than 3 dB and stops on it instead, the next is held there.
+    #[test]
+    fn a_fast_turn_across_the_rest_stops_on_it() {
+        let m = trimmed(1.0);
+        let (mut t, _) = native(&m);
+        let start = Instant::now();
+        let trims: Vec<f64> = (0..4u32)
+            .map(|n| {
+                let out = t.input(
+                    Input::Turn {
+                        knob: A_TRIM,
+                        by: -3,
+                    },
+                    Some(&m),
+                    start + Duration::from_millis(10) * n,
+                );
+                f64::from(trim_to(&out).expect("moved"))
+            })
+            .collect();
+        assert!(
+            trims[0] > 0.0,
+            "the first message already reached the rest: {trims:?}"
+        );
+        assert_eq!(
+            &trims[1..3],
+            &[0.0, 0.0],
+            "a fast turn went past 0 dB: {trims:?}"
+        );
+        assert!(trims[3] < 0.0, "the turn never went on: {trims:?}");
+    }
+
+    /// **After a pause, leaving the rest is free** — the detent catches arriving, not going.
+    ///
+    /// The first turn, from one click above 0 dB, lands on the rest and sets the detent; the
+    /// instrument is that it did. A second later the knob turns up again and must leave at once.
+    #[test]
+    fn after_a_pause_a_knob_leaves_its_rest_at_once() {
+        let unit = 24.0 / 127.0;
+        let at_rest = trimmed(0.0);
+        let (mut t, _) = native(&at_rest);
+        let start = Instant::now();
+        let landed = t.input(
+            Input::Turn {
+                knob: A_TRIM,
+                by: -1,
+            },
+            Some(&trimmed(unit as f32)),
+            start,
+        );
+        assert_eq!(
+            trim_to(&landed),
+            Some(0.0),
+            "the first turn did not land on the rest"
+        );
+        let later = t.input(
+            Input::Turn {
+                knob: A_TRIM,
+                by: 1,
+            },
+            Some(&at_rest),
+            start + Duration::from_secs(1),
+        );
+        let to = f64::from(trim_to(&later).expect("moved"));
+        assert!(
+            to > 0.0,
+            "a turn from rest after a pause was held at 0 dB: {to}"
+        );
+    }
+
+    /// A bar has no rest: a fader passes its middle with nothing in the way.
+    #[test]
+    fn a_fader_has_no_detent() {
+        assert_eq!(Does::Fader.rest(), None);
+        let m = mixing(0.5 + 1.0 / 127.0, 1.0);
+        let (mut t, _) = native(&m);
+        let start = Instant::now();
+        let a = t.input(
+            Input::Turn {
+                knob: A_FADER,
+                by: -1,
+            },
+            Some(&m),
+            start,
+        );
+        let b = t.input(
+            Input::Turn {
+                knob: A_FADER,
+                by: -1,
+            },
+            Some(&m),
+            start + Duration::from_millis(150),
+        );
+        assert!(
+            fader_to(&b).expect("moved") < fader_to(&a).expect("moved"),
+            "a fader stuck"
         );
     }
 
