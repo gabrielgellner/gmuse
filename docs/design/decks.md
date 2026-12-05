@@ -421,6 +421,12 @@ the real position heard while you hear another in the cue.
    decided with the author 2026-12-05: `gm` (`deck a ghost keep`) keeps the ghost's **cue point** — where it was lined
    up, not where it has played on to — as hot cue **`o`**, always, for "out"; every beat line of the deck says
    `out in 12.2` (bars and beats, whole beats counted) while `o` is ahead, or the time with no grid.
+
+- **Key lock for the ghost** (#534): a stretcher of its own, made beside the deck's, used while the deck is key-locked
+  and the ghost plays — read through its loop, restarted on a move or a change of key lock. **Measured** in the running
+  engine on the silent device: the ghost's costs what the deck's does, **about 3.2% of a core** (0.60–0.65% without,
+  3.75–3.80% with; the deck's own, 0.60% to 3.80%), and only while a ghost plays on a key-locked deck.
+
 5. Later, and not promised (#535): the rehearsal's moves recorded into the performance log (§8 step 7) and played back
    live.
 
