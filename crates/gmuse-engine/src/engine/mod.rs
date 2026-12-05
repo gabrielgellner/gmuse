@@ -469,10 +469,13 @@ fn converse(
     for worker in workers {
         let _ = worker.join();
     }
-    conn.close();
+    // **Finish, then close** — #379. `close` empties the queue, so calling it first
+    // threw away exactly the answers the comment above says must be written.
+    conn.finish();
     if let Ok(writer) = writer {
         let _ = writer.join();
     }
+    conn.end();
 }
 
 /// Whether a line is the connection's own business rather than the engine's.
@@ -891,6 +894,59 @@ mod over_a_real_socket {
         assert!(path.exists());
         drop(engine);
         assert!(!path.exists(), "a stopped engine leaves no socket");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A refused `hello` reaches the client as a refusal, and then the connection ends** —
+    /// #379.
+    ///
+    /// A version mismatch ends the connection (§7.3). The refusal was queued and then thrown
+    /// away by the `close` that ended it, and the socket was left open behind a client handle
+    /// the subscriber list still held — so the client got neither the reason nor an
+    /// end-of-file, and waited out its handshake bound. The instrument for the reply is the
+    /// line count, and for the ending the time the read took.
+    #[test]
+    fn a_refused_hello_is_answered_before_the_connection_ends() {
+        let dir = scratch("refused");
+        let path = dir.join(socket::SOCKET);
+        let engine = serve(&path, Identity::new(48_000, vec![]), Arc::new(Bare)).unwrap();
+
+        let mut stream = UnixStream::connect(&path).unwrap();
+        writeln!(
+            stream,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":"gmuse/9"}}}}"#
+        )
+        .unwrap();
+        stream.flush().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let asked = std::time::Instant::now();
+
+        let lines: Vec<String> = BufReader::new(stream)
+            .lines()
+            .map_while(Result::ok)
+            .collect();
+        // Ended by the engine, not by the read timeout.
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(4),
+            "the connection was not ended after the refusal; the read timed out: {lines:?}"
+        );
+        assert_eq!(
+            lines.len(),
+            1,
+            "the connection ended with nothing said: {lines:?}"
+        );
+        let reply: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(reply["error"]["code"], code::INVALID_PARAMS, "{reply}");
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("gmuse/9")),
+            "the refusal does not say why: {reply}"
+        );
+
+        drop(engine);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
