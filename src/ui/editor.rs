@@ -607,25 +607,36 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
                 },
             )
         };
-        let mut cells: Vec<(usize, Vec<waveform::Line>)> = Vec::with_capacity(2);
-        for (column, mark) in d
+        // **Each line keeps its own image** (#578): the playhead's cell is always `PAGE_ID + 1`
+        // and the ghost's `+ 2`, one image for both where they share a cell. Handed out left to
+        // right, the two ids swapped lines whenever a looping ghost passed the playhead, and for
+        // a frame each cell showed the other line's picture until its own arrived — a flicker.
+        let mut cells: Vec<(usize, Vec<waveform::Line>, u32)> = Vec::with_capacity(2);
+        for (column, mark, id) in d
             .ghost
             .and_then(screen_px)
             .map(|x| line_of(theme::Role::Ghost, x))
+            .map(|(c, l)| (c, l, PAGE_ID + 2))
             .into_iter()
-            .chain(screen_px(at).map(|x| line_of(theme::Role::Playhead, x)))
+            .chain(
+                screen_px(at)
+                    .map(|x| line_of(theme::Role::Playhead, x))
+                    .map(|(c, l)| (c, l, PAGE_ID + 1)),
+            )
         {
-            match cells.iter_mut().find(|(c, _)| *c == column) {
-                Some((_, marks)) => marks.push(mark),
-                None => cells.push((column, vec![mark])),
+            match cells.iter_mut().find(|(c, ..)| *c == column) {
+                Some((_, marks, shared)) => {
+                    marks.push(mark);
+                    *shared = PAGE_ID + 1;
+                }
+                None => cells.push((column, vec![mark], id)),
             }
         }
-        cells.sort_by_key(|(column, _)| *column);
-        let ids = [PAGE_ID + 1, PAGE_ID + 2];
         let mut overrides: Vec<(usize, u32)> = Vec::with_capacity(2);
         {
             let mut pictures = ui.pictures.borrow_mut();
-            for ((column, marks), id) in cells.iter().zip(ids) {
+            for (column, marks, id) in &cells {
+                let id = *id;
                 let (k, page_column) = shown[*column];
                 let Some((_, key, picture, _)) = drawn.iter().find(|(p, ..)| *p == k) else {
                     continue;

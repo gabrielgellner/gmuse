@@ -17417,6 +17417,64 @@ mod tests {
         assert_eq!(noted.asked()[before..], ["deck focused loop from 30 to 38"]);
     }
 
+    /// **In the editor each moving line keeps its own image** — #578. Deck a at 22 s with its
+    /// ghost at 20 s, left of it, and then at 24 s, right of it: the playhead's cell is
+    /// `PAGE_ID + 1` both times, and the ghost's `+ 2`. Handed out left to right, the ids
+    /// swapped lines as a looping ghost passed the playhead, and each cell showed the other's
+    /// picture for a frame. Counted first that both cells are on screen.
+    #[test]
+    fn in_the_editor_each_moving_line_keeps_its_own_image() {
+        let store = fixture();
+        let noted = Noted::default();
+        let mut mixing = a_mixing();
+        mixing.mode = crate::audio::Mode::Dj;
+        mixing.decks[0].at = Some(22.0);
+        mixing.decks[0].ghost = Some(20.0);
+        *noted.3.lock().unwrap() = Some(mixing);
+        noted.5.lock().unwrap()[0] = Some((0..2000).map(|i| (i * 7 % 255) as u8).collect());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, false);
+        ui.graphics = true;
+        follow_the_meters(&mut ui, &ctx);
+        execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
+        // The column of each of the two line images, in deck a's editor row.
+        let columns = |ui: &Ui| {
+            let mut terminal = Terminal::new(TestBackend::new(130, 34)).unwrap();
+            terminal.draw(|f| draw(f, ui, &ctx)).unwrap();
+            let buf = terminal.backend().buffer().clone();
+            let width = usize::from(buf.area.width);
+            let at = |id: u32| {
+                buf.content()
+                    .iter()
+                    .position(|c| c.fg == graphics::id_color(id))
+                    .map(|i| i % width)
+            };
+            (at(editor::PAGE_ID + 1), at(editor::PAGE_ID + 2))
+        };
+        // The two line cells' columns, whichever image each is: the instrument, which cannot
+        // tell the ids apart. The claim is which of the two the playhead's image is on.
+        let both = |(a, b): (Option<usize>, Option<usize>)| {
+            let (a, b) = (
+                a.expect("a line cell is missing"),
+                b.expect("a line cell is missing"),
+            );
+            assert_ne!(a, b, "the two lines share a cell in the fixture");
+            (a, a.min(b), a.max(b))
+        };
+        let (head, _, right) = both(columns(&ui));
+        assert_eq!(
+            head, right,
+            "the playhead at 22 s is not on the right of the ghost at 20 s"
+        );
+        noted.3.lock().unwrap().as_mut().unwrap().decks[0].ghost = Some(24.0);
+        let (head, left, _) = both(columns(&ui));
+        assert_eq!(head, left, "the playhead's image went to the ghost's line");
+    }
+
     /// **The ghost focused, its loop is the one drawn** — #578. The deck looping 0:40 to 0:48 and
     /// its ghost 1:00 to 1:04: with the ghost focused, the rows say the ghost's and not the
     /// deck's, and the badge says it loops; with its loop off, no `⟳` though the deck loops.
