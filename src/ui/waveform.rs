@@ -6,7 +6,9 @@
 //! it, to the pixel: the waveform is sent once a load, and only the one cell the line is in is
 //! sent again as it moves. In text a ruler beneath says where it is, to the column.
 
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
+#[cfg(test)]
+use std::hash::Hasher;
 
 use super::graphics::Picture;
 
@@ -133,6 +135,9 @@ pub struct Line {
     pub edge: [u8; 3],
 }
 
+#[cfg(test)]
+// **The strips cut their cells from their whole picture now** (#530), through
+// `editor::cell_of`; this is how the tests here ask what `ink` puts in a cell.
 /// **A cell with lines through it**: the slice of the waveform under cell `column`, and each
 /// of `lines` the height of the cell, later ones over earlier. One cell across, so moving a
 /// line is sending this rather than the whole waveform again.
@@ -191,6 +196,9 @@ pub fn ink(rgba: &mut [u8], cell: Cell, height: usize, lines: &[Line]) {
     }
 }
 
+#[cfg(test)]
+// **The strips cut their cells from their whole picture now** (#530), through
+// `editor::cell_of`; this is how the tests here ask what `ink` puts in a cell.
 /// What a cell with lines shows, as one number: it changes as a line moves a pixel.
 pub fn head_key(
     overview: &[u8],
@@ -206,6 +214,9 @@ pub fn head_key(
     hasher.finish()
 }
 
+#[cfg(test)]
+// **The strips cut their cells from their whole picture now** (#530), through
+// `editor::cell_of`; this is how the tests here ask what `ink` puts in a cell.
 /// What a picture shows, as one number, so the same waveform is not sent twice.
 pub fn key(overview: &[u8], columns: usize, rows: usize, cell: Cell, rgb: [u8; 3]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

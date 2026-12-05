@@ -454,6 +454,101 @@ const HEAD_ID: u32 = WAVEFORM_ID + 2;
 /// **And its ghost's cell** (#514), when the ghost is in a cell the playhead is not.
 const GHOST_ID: u32 = HEAD_ID + 2;
 
+/// **A strip's whole-track picture, with its marks** — #530: the overview, the phrase lines
+/// faint behind it, and each hot cue a tick over it in the marks' colour, where the editor puts
+/// them. Its letter stays on the ruler under it.
+#[derive(Debug, Clone, PartialEq)]
+struct Overview {
+    columns: usize,
+    cell: super::waveform::Cell,
+    wave: [u8; 3],
+    marks: crate::audio::Marks,
+    mark: [u8; 3],
+    phrases: Vec<f64>,
+    phrase: [u8; 3],
+    length: f64,
+}
+
+impl Overview {
+    fn key(&self, glance: &[u8]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (
+            glance,
+            self.columns,
+            self.cell,
+            self.wave,
+            self.mark,
+            self.phrase,
+        )
+            .hash(&mut h);
+        for at in self.marks.iter() {
+            at.map(f32::to_bits).hash(&mut h);
+        }
+        for at in &self.phrases {
+            at.to_bits().hash(&mut h);
+        }
+        self.length.to_bits().hash(&mut h);
+        h.finish()
+    }
+
+    fn picture(&self, glance: &[u8]) -> super::graphics::Picture {
+        use super::waveform::{self, ROWS};
+        let mut picture = waveform::picture(glance, self.columns, ROWS, self.cell, self.wave);
+        let (width, height) = (picture.width, picture.height);
+        let x_of = |at: f64| {
+            (self.length > 0.0 && (0.0..self.length).contains(&at))
+                .then(|| ((at / self.length) * width as f64) as usize)
+        };
+        let mut column = |x: usize, rgb: [u8; 3], behind: bool| {
+            for y in 0..height {
+                let at = (y * width + x) * 4;
+                if behind && picture.rgba[at + 3] > 0 {
+                    continue;
+                }
+                picture.rgba[at..at + 3].copy_from_slice(&rgb);
+                picture.rgba[at + 3] = 255;
+            }
+        };
+        // Phrases behind the waveform, and only where they are four pixels apart or more.
+        if self.phrases.len() >= 2 && self.length > 0.0 {
+            let gap = (self.phrases[1] - self.phrases[0]) / self.length * width as f64;
+            if gap >= 4.0 {
+                for at in &self.phrases {
+                    if let Some(x) = x_of(*at) {
+                        column(x, self.phrase, true);
+                    }
+                }
+            }
+        }
+        for at in self.marks.iter().flatten() {
+            if let Some(x) = x_of(f64::from(*at)) {
+                column(x, self.mark, false);
+            }
+        }
+        picture
+    }
+}
+
+/// **Where a deck's phrases start**, in seconds — #530: every phrase's 1 from the grid's first
+/// downbeat, through the track; none with no grid.
+fn phrase_lines(grid: Option<&crate::audio::deck::Grid>, phrase: u8, length: f64) -> Vec<f64> {
+    let Some(grid) = grid else {
+        return Vec::new();
+    };
+    let every = 4.0 * f64::from(phrase.max(1)) * grid.period();
+    let first = grid.beat_seconds(f64::from(grid.bar_phase));
+    if every <= 0.0 || length <= 0.0 {
+        return Vec::new();
+    }
+    let back = (first / every).floor();
+    (0..)
+        .map(|k| first + (k as f64 - back) * every)
+        .take_while(|at| *at < length)
+        .filter(|at| *at >= 0.0)
+        .collect()
+}
+
 /// **A deck's waveform and the ruler under it** — #426, or nothing with nothing on the deck.
 ///
 /// In pixels where the terminal draws images — asked for here and sent by the loop between
@@ -485,8 +580,33 @@ fn waveform_lines(
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(ROWS + 1);
     if ui.graphics {
         use super::graphics::{id_color, placeholder_cells};
-        let rgb = super::theme::rgb_of(style.fg);
+        // **The deck the keys move, set apart** (#530, deck-navigation N-7): mixing, the other
+        // deck's waveform is a shade quieter — the strip's `◆` says it in words, this at a glance.
+        let quiet = ui.live == Mode::Dj && mixing.focus.deck() != deck;
+        let rgb = if quiet {
+            super::theme::rgb_of(Some(super::theme::mix(
+                super::theme::BASE,
+                super::theme::rgb_of(style.fg),
+                0.65,
+            )))
+        } else {
+            super::theme::rgb_of(style.fg)
+        };
         let id = WAVEFORM_ID + deck.index() as u32;
+        let strip = Overview {
+            columns,
+            cell: ui.cell,
+            wave: rgb,
+            marks: d.marks,
+            mark: super::theme::rgb_of(theme.get(theme::Role::StatusPlaying).fg),
+            phrases: phrase_lines(d.grid.as_ref(), d.phrase, length),
+            phrase: super::theme::rgb_of(Some(super::theme::mix(
+                super::theme::BASE,
+                super::theme::rgb_of(theme.get(theme::Role::StatusDim).fg),
+                0.55,
+            ))),
+            length,
+        };
         // A line in its role's foreground, edged in its background: the base where a theme
         // gives none, so the edge is always darker than the waveform it crosses.
         let line = |role: theme::Role, at: f64| {
@@ -504,41 +624,61 @@ fn waveform_lines(
             )
         };
         // **The ghost first and the playhead over it** (#514): where the two share a cell,
-        // the one the room hears is the one on top.
-        let mut cells: Vec<(usize, Vec<waveform::Line>)> = Vec::with_capacity(2);
-        let ghost = d.ghost.map(|at| line(theme::Role::Ghost, at));
-        let head = line(theme::Role::Playhead, d.at.unwrap_or(0.0));
-        for (column, mark) in ghost.into_iter().chain([head]) {
-            match cells.iter_mut().find(|(c, _)| *c == column) {
-                Some((_, marks)) => marks.push(mark),
-                None => cells.push((column, vec![mark])),
+        // the one the room hears is the one on top. **Each line keeps its own image** — the
+        // playhead's cell the head's id, the ghost's the ghost's, one image where they share — as
+        // the editor's do (#578): numbered left to right, the two swapped as a ghost passed.
+        let (head_id, ghost_id) = (
+            HEAD_ID + deck.index() as u32,
+            GHOST_ID + deck.index() as u32,
+        );
+        let mut cells: Vec<(usize, Vec<waveform::Line>, u32)> = Vec::with_capacity(2);
+        let ghost = d.ghost.map(|at| (line(theme::Role::Ghost, at), ghost_id));
+        let head = (line(theme::Role::Playhead, d.at.unwrap_or(0.0)), head_id);
+        for ((column, mark), id) in ghost.into_iter().chain([head]) {
+            match cells.iter_mut().find(|(c, ..)| *c == column) {
+                Some((_, marks, shared)) => {
+                    marks.push(mark);
+                    *shared = head_id;
+                }
+                None => cells.push((column, vec![mark], id)),
             }
         }
-        cells.sort_by_key(|(column, _)| *column);
+        cells.sort_by_key(|(column, ..)| *column);
+        // **The strip as one picture, its marks in it** (#530), kept while it is what is shown,
+        // so the line cells are cut from it — a hot cue under the playhead is still there.
+        let key = strip.key(&glance);
+        let picture = {
+            let mut held = ui.strip_pictures.borrow_mut();
+            let slot = &mut held[deck.index()];
+            match slot.as_ref() {
+                Some((k, p)) if *k == key => p.clone(),
+                _ => {
+                    let p = strip.picture(&glance);
+                    *slot = Some((key, p.clone()));
+                    p
+                }
+            }
+        };
         let cell = ui.cell;
         let mut pictures = ui.pictures.borrow_mut();
-        pictures.want(id, waveform::key(&glance, columns, ROWS, cell, rgb), || {
-            waveform::picture(&glance, columns, ROWS, cell, rgb)
-        });
-        // Each cell with a line in it is an image of its own: the first under the head's id,
-        // a second (the ghost's, apart from the playhead) under the ghost's.
-        let ids = [HEAD_ID, GHOST_ID].map(|first| first + deck.index() as u32);
-        for ((column, marks), id) in cells.iter().zip(ids) {
-            pictures.want(
-                id,
-                waveform::head_key(&glance, columns, ROWS, cell, rgb, *column, marks),
-                || waveform::head_picture(&glance, columns, ROWS, cell, rgb, *column, marks),
-            );
+        pictures.want(id, key, || picture.clone());
+        for (column, marks, line_id) in &cells {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (key, column, marks).hash(&mut h);
+            pictures.want(*line_id, h.finish(), || {
+                super::editor::cell_of(&picture, cell, *column, marks)
+            });
         }
         let placed = ratatui::style::Style::new().fg(id_color(id));
         for row in 0..ROWS {
             let mut spans = vec![Span::raw("  ")];
             let mut from = 0;
-            for ((column, _), id) in cells.iter().zip(ids) {
+            for (column, _, id) in &cells {
                 spans.push(Span::styled(placeholder_cells(row, from..*column), placed));
                 spans.push(Span::styled(
                     placeholder_cells(row, 0..1),
-                    ratatui::style::Style::new().fg(id_color(id)),
+                    ratatui::style::Style::new().fg(id_color(*id)),
                 ));
                 from = column + 1;
             }
@@ -725,6 +865,85 @@ mod tests {
         deck.at = Some(10.0);
         deck.grid = None;
         assert_eq!(out_in(&deck).as_deref(), Some("out in 0:25"));
+    }
+
+    /// **A phrase line at every phrase's 1** — #530. At 120 a phrase of eight bars is 16 s; with
+    /// the 1 on beat 1 (0.5 s) the phrases start at 0.5, 16.5, 32.5 s through a 40 s track. No
+    /// grid, no lines.
+    #[test]
+    fn a_phrase_line_at_every_phrases_one() {
+        let grid = crate::audio::deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 1,
+            analyser: 1,
+        };
+        assert_eq!(phrase_lines(Some(&grid), 8, 40.0), [0.5, 16.5, 32.5]);
+        assert!(phrase_lines(None, 8, 40.0).is_empty());
+    }
+
+    /// **The strip's marks are in its picture** — #530. Four 8-pixel cells over 40 s, the
+    /// waveform at half scale, so it fills only the middle rows: a hot cue at 10 s is a tick at pixel 8 the
+    /// height of the picture, over the waveform; a phrase line at 20 s is at pixel 16 only where
+    /// the waveform is not; phrases closer than four pixels are not drawn.
+    #[test]
+    fn the_strips_marks_are_in_its_picture() {
+        let cell = super::super::waveform::Cell {
+            across: 8,
+            down: 16,
+        };
+        let mut marks = crate::audio::Marks::default();
+        marks[0] = Some(10.0);
+        let strip = Overview {
+            columns: 4,
+            cell,
+            wave: [1, 1, 1],
+            marks,
+            mark: [7, 7, 7],
+            phrases: vec![0.0, 20.0],
+            phrase: [5, 5, 5],
+            length: 40.0,
+        };
+        let glance = vec![128u8; 512];
+        let p = strip.picture(&glance);
+        let at = |x: usize, y: usize| p.rgba[(y * p.width + x) * 4..][..3].to_vec();
+        let waved = (0..p.height).filter(|y| at(3, *y) == [1, 1, 1]).count();
+        assert!(
+            waved > 0 && waved < p.height,
+            "the fixture's waveform is not partial"
+        );
+        assert!(
+            (0..p.height).all(|y| at(8, y) == [7, 7, 7]),
+            "the hot cue is not a whole tick"
+        );
+        let wave_row = (0..p.height).find(|y| at(3, *y) == [1, 1, 1]).unwrap();
+        let empty_row = (0..p.height).find(|y| at(3, *y) != [1, 1, 1]).unwrap();
+        assert_eq!(
+            at(16, wave_row),
+            [1, 1, 1],
+            "the phrase line is over the waveform"
+        );
+        assert_eq!(
+            at(16, empty_row),
+            [5, 5, 5],
+            "the phrase line is not behind it"
+        );
+        let close = Overview {
+            phrases: vec![0.0, 0.1, 20.0],
+            ..strip.clone()
+        };
+        let p = close.picture(&glance);
+        let at = |x: usize, y: usize| p.rgba[(y * p.width + x) * 4..][..3].to_vec();
+        assert_ne!(
+            at(16, empty_row),
+            [5, 5, 5],
+            "phrases a pixel apart were drawn"
+        );
+        assert_ne!(
+            strip.key(&glance),
+            close.key(&glance),
+            "phrases are not in the key"
+        );
     }
 
     /// **A deck's time in its lead-in reads negative, counted to the top** (#475): the second
