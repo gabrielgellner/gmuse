@@ -944,6 +944,7 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
             "pause" => crate::cmd::GhostSpec::Play(Some(false)),
             "toggle" => crate::cmd::GhostSpec::Play(None),
             "cue" => crate::cmd::GhostSpec::Cue,
+            "keep" => crate::cmd::GhostSpec::Keep,
             signed if signed.starts_with(['+', '-']) => {
                 match signed.trim_start_matches('+').parse::<f64>() {
                     Ok(by) if by.is_finite() && by != 0.0 => crate::cmd::GhostSpec::By(by),
@@ -1654,6 +1655,7 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Play(Some(false))) => "ghost pause".into(),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Play(None)) => "ghost toggle".into(),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Cue) => "ghost cue".into(),
+                DeckVerb::Ghost(crate::cmd::GhostSpec::Keep) => "ghost keep".into(),
                 DeckVerb::Move(unit, by) if *by > 0.0 => format!("move {} +{by}", unit.label()),
                 DeckVerb::Move(unit, by) => format!("move {} {by}", unit.label()),
                 DeckVerb::Phrase(bars) => format!("phrase {bars}"),

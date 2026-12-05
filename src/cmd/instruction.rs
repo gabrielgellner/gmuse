@@ -129,6 +129,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                             gmuse_engine::instruction::Ghost::Play(switch(*to))
                         }
                         crate::cmd::GhostSpec::Cue => gmuse_engine::instruction::Ghost::Cue,
+                        crate::cmd::GhostSpec::Keep => gmuse_engine::instruction::Ghost::Keep,
                     }),
                 },
             ))

@@ -987,6 +987,10 @@ pub struct DeckPlaying(pub deck::DeckId);
 pub type Marks = [Option<f32>; 26];
 
 /// Which of the 26 a letter is, or why it is none of them.
+/// **The hot cue a rehearsal is kept as** — #533, decided with the author 2026-12-05: `o`, for
+/// "out", always — so the beat line knows which mark to count down to, and `'o` goes there.
+pub const MIX_OUT: char = 'o';
+
 fn mark_slot(letter: char) -> Result<usize, DeckRefused> {
     if letter.is_ascii_lowercase() {
         Ok(usize::from(letter as u8 - b'a'))
@@ -2006,6 +2010,11 @@ impl PlayerHandle {
             Ghost::Cue => d
                 .ghost_cue
                 .store(d.ghost_at.load(Ordering::Relaxed), Ordering::Relaxed),
+            Ghost::Keep if !on => return Err(DeckRefused::NoGhost(deck)),
+            Ghost::Keep => {
+                let at = f64::from_bits(d.ghost_cue.load(Ordering::Relaxed)) / rate.max(1.0);
+                return self.set_deck_mark_at(deck, MIX_OUT, at);
+            }
         }
         Ok(())
     }
@@ -2254,10 +2263,22 @@ impl PlayerHandle {
 
     /// **Set a hot cue at the playhead**, as vim's `m` sets a mark — #467.
     pub fn set_deck_mark(&self, deck: deck::DeckId, letter: char) -> Result<(), DeckRefused> {
-        let slot = mark_slot(letter)?;
         // **Where the deck is going**, a move not yet landed counted (#520): `m a` straight after a
         // motion marks where the motion put it, not where the render step had got to.
-        let at = self.deck(deck).place().ok_or(DeckRefused::Empty(deck))? as f32;
+        let at = self.deck(deck).place().ok_or(DeckRefused::Empty(deck))?;
+        self.set_deck_mark_at(deck, letter, at)
+    }
+
+    /// **Hot cue `letter` at `at` seconds** — the mark itself, wherever it was found: the deck's
+    /// place (#467), or a rehearsal's (#533).
+    fn set_deck_mark_at(
+        &self,
+        deck: deck::DeckId,
+        letter: char,
+        at: f64,
+    ) -> Result<(), DeckRefused> {
+        let slot = mark_slot(letter)?;
+        let at = at as f32;
         let on = self.deck(deck).loaded.load(Ordering::Acquire);
         if let Ok(mut held) = self.marks.lock() {
             let (load, marks) = &mut held[deck.index()];
@@ -3883,6 +3904,58 @@ pub(crate) mod tests {
         assert!(
             player.mixing().decks[0].looped.is_none(),
             "the deck took a loop"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A rehearsal is kept as hot cue `o`** — #533. With no ghost, refused; with deck a's
+    /// ghost lined up at 5.5 s (paused, so its cue moves with it) and then played on, `ghost keep`
+    /// marks `o` at 5.5 s — where it was lined up, not where it has got to.
+    #[test]
+    fn a_rehearsal_is_kept_as_hot_cue_o() {
+        use crate::instruction::{DeckOp, Ghost};
+        use deck::{DeckId, DeckNews, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 20);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let a = DeckId::A;
+        player
+            .load_deck(a, track.clone(), Known::default(), true)
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        let o = |player: &PlayerHandle| player.deck_marks(a)[usize::from(b'o' - b'a')];
+        assert_eq!(
+            player.deck_do(a, DeckOp::Ghost(Ghost::Keep)),
+            Err(DeckRefused::NoGhost(a)),
+            "kept with no ghost"
+        );
+        player.deck_ghost(a, Ghost::At(5.5)).unwrap();
+        player
+            .deck_ghost(a, Ghost::Play(crate::instruction::Switch::On))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            player.deck(a).ghost_place().unwrap() > 5.6,
+            "the ghost did not play on from where it was lined up"
+        );
+        player.deck_do(a, DeckOp::Ghost(Ghost::Keep)).unwrap();
+        assert_eq!(
+            o(&player),
+            Some(5.5),
+            "o is not where the ghost was lined up"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

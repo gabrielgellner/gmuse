@@ -1012,6 +1012,10 @@ fn readouts(
     } else {
         first.push(Span::styled("   no beat grid", dim));
     }
+    // **The bars to the mix out** (#533), as the mixer's beat line says them.
+    if let Some(out) = super::mixer::out_in(d) {
+        first.push(Span::styled(format!("   {out}"), text));
+    }
     let ghost = match d.ghost {
         Some(g) => format!(
             "  ghost {} {}",

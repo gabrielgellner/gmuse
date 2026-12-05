@@ -635,6 +635,25 @@ pub(super) fn in_bar(grid: &crate::audio::deck::Grid, at: f64) -> (usize, i64) {
     (beat.rem_euclid(4) as usize, beat.div_euclid(4) + 1)
 }
 
+/// **How far to the mix out** — #533: while the deck's hot cue `o` is ahead of its playhead, the
+/// bars and beats to it — `out in 12.3`, twelve bars and three beats — or the time with no
+/// grid; nothing once it is passed or with none. One rule for every beat line that says it.
+pub(super) fn out_in(deck: &crate::audio::mixing::Deck) -> Option<String> {
+    let slot = usize::from(gmuse_engine::audio::MIX_OUT as u8 - b'a');
+    let out = f64::from((*deck.marks.get(slot)?)?);
+    let at = deck.at?;
+    if out <= at {
+        return None;
+    }
+    Some(match deck.grid {
+        Some(grid) => {
+            let beats = (grid.beats_at(out) - grid.beats_at(at)).floor().max(0.0) as i64;
+            format!("out in {}.{}", beats / 4, beats % 4)
+        }
+        None => format!("out in {}", signed_clock(out - at)),
+    })
+}
+
 /// **A deck's beat, as a line** — #450: the tempo heard, which beat of the bar it is on, the
 /// bar, and whether it is kept on the other's. `130.6 bpm  ○ ● ○ ○  bar 12  sync`. Two synced
 /// decks' counters step together, which is what sync working looks like. A track with no
@@ -672,12 +691,41 @@ fn beat_line(theme: &theme::Theme, deck: &crate::audio::mixing::Deck) -> Line<'s
     if deck.sync {
         spans.push(Span::styled("  sync", lit));
     }
+    // **And the bars to the mix out** (#533), the rehearsal kept as hot cue `o`.
+    if let Some(out) = out_in(deck) {
+        spans.push(Span::styled(format!("  {out}"), text));
+    }
     Line::from(spans)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The bars to the mix out, counted down** — #533. At 120 with the 1 on 0 s, a beat is half
+    /// a second: from 10.2 s, `o` at 35.5 s is 50.6 beats on — whole beats counted, so twelve bars
+    /// and two beats, `out in 12.2`, not the next; passed, or with no `o`, nothing; with no grid,
+    /// the time.
+    #[test]
+    fn the_bars_to_the_mix_out_are_counted_down() {
+        let mut deck = crate::ui::tests::a_mixing().decks[0];
+        deck.grid = Some(crate::audio::deck::Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        deck.at = Some(10.2);
+        deck.marks = Default::default();
+        assert_eq!(out_in(&deck), None, "a countdown with no mix out");
+        deck.marks[usize::from(b'o' - b'a')] = Some(35.5);
+        assert_eq!(out_in(&deck).as_deref(), Some("out in 12.2"));
+        deck.at = Some(36.0);
+        assert_eq!(out_in(&deck), None, "a countdown to a mix out passed");
+        deck.at = Some(10.0);
+        deck.grid = None;
+        assert_eq!(out_in(&deck).as_deref(), Some("out in 0:25"));
+    }
 
     /// **A deck's time in its lead-in reads negative, counted to the top** (#475): the second
     /// before it is `-0:01`, never `-0:00`; after the top it is the ordinary clock.

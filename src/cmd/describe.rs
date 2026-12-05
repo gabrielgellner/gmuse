@@ -232,6 +232,9 @@ pub fn describe(cmd: &Command) -> String {
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Cue) => {
                     format!("deck {d}'s ghost back to its cue, or set it")
                 }
+                DeckVerb::Ghost(crate::cmd::GhostSpec::Keep) => {
+                    format!("deck {d}'s rehearsed place kept as its hot cue o, mix out")
+                }
                 _ => format!("deck {}", args()),
             }
         }

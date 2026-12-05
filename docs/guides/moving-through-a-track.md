@@ -17,6 +17,7 @@ track with no grid a beat is a second and a bar four, and the editor says `no be
     o                the next key to the other deck, once — o x starts it
     gh               the focused deck's ghost in — focused — or away
     gr               rehearse against it: the other deck out of the room, or back
+    gm               keep the ghost's lined-up place as hot cue o, mix out
 
 **Transport mode while mixing is deck mode.** Listening, transport mode's letters are the player's; mixing, the player
 is silent, so the same letters move **the focused deck** — bare, without `<leader>a` in front — and view 4 shows that

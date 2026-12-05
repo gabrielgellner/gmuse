@@ -281,6 +281,10 @@ pub enum Ghost {
     /// **Its own cue**, D-14's: playing, back to its cue point and paused; paused, its cue
     /// point marked where it is.
     Cue,
+    /// **Keep what was rehearsed** — #533, `decks.md` §10 step 4: the ghost's cue point, where
+    /// it was lined up, as the deck's hot cue `o` — "mix out here" — which its beat line counts
+    /// down to.
+    Keep,
 }
 
 /// Where to put the fader.

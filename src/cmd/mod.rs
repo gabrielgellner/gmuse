@@ -254,6 +254,8 @@ pub enum GhostSpec {
     Play(Option<bool>),
     /// `ghost cue`: playing, back to its cue and paused; paused, its cue marked there.
     Cue,
+    /// `ghost keep` (#533): the ghost's cue point kept as the deck's hot cue `o`, "mix out".
+    Keep,
 }
 
 /// `vol +10%`, `vol 50%`, `vol -5`.
