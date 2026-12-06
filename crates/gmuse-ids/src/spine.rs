@@ -221,6 +221,9 @@ pub struct Recording {
     /// **Where its phrase count restarts**, in milliseconds, from whoever ranks highest — #635.
     #[serde(default)]
     pub phrase_starts: Vec<u32>,
+    /// **Where a person heard its 1**, in milliseconds — #638.
+    #[serde(default)]
+    pub downbeat_ms: Option<u32>,
     pub length: Duration,
     /// A human overruling the canonical-encoding policy. Empty almost always.
     pub pinned: Option<Ref<Encoding>>,
@@ -668,6 +671,7 @@ mod tests {
                 bpm: None,
                 phrase: None,
                 phrase_starts: Default::default(),
+                downbeat_ms: None,
                 length: Duration::from_secs(400),
                 pinned: None,
             },
@@ -791,6 +795,7 @@ mod tests {
                     bpm: None,
                     phrase: None,
                     phrase_starts: Default::default(),
+                    downbeat_ms: None,
                     length: Duration::from_secs(200),
                     pinned: None,
                 },

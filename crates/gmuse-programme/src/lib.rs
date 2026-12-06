@@ -1309,6 +1309,8 @@ pub struct Cued {
     pub phrase: Option<u8>,
     /// **Where its phrase count restarts**, in milliseconds (#635), for the same handover.
     pub phrase_starts: Vec<u32>,
+    /// **Where a person heard its 1**, in milliseconds (#638), for the same handover.
+    pub downbeat_ms: Option<u32>,
 }
 
 /// One entry, for a surface that draws the programme rather than plays it.

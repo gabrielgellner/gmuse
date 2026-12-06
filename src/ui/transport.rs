@@ -523,6 +523,7 @@ impl Transport for crate::audio::PlayerHandle {
                 // Nor a kept phrase (#538), for the grid's reason: an attached engine has it.
                 phrase: None,
                 phrase_starts: Default::default(),
+                downbeat: None,
             },
             force,
         )

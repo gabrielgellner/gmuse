@@ -361,6 +361,8 @@ pub const DEFAULTS: &[&str] = &[
     // **A phrase starts here** (#635): the bar under the ghost or the playhead, or no longer —
     // `s` for start, since `gp` is the playing track's everywhere.
     "bind deck \"g s\" deck focused phrase start",
+    // **This beat is the 1** (#638): the beat nearest the ghost or the playhead made a downbeat.
+    "bind deck \"g 1\" deck focused downbeat",
     // **`gm` keeps the rehearsal** (#533): the ghost's lined-up place as hot cue `o`, mix out —
     // `m` for a mark, under `g` with the ghost's other keys.
     "bind deck \"g m\" deck focused ghost keep",

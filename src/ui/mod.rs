@@ -2316,9 +2316,16 @@ fn keep_phrase(ui: &mut Ui, ctx: &Context<'_>, bars: Option<u8>) {
     // **And where its phrases start** (#635), the whole list as the deck has it — an empty one
     // too, so taking the last start away and keeping is kept.
     let starts = gmuse_ids::phrasing::ms_of(&d.phrase_starts);
+    // **And where its 1 is** (#638), when a person moved it.
+    let downbeat = d
+        .downbeat
+        .map(|at| (f64::from(at) * 1000.0).round().max(0.0) as u32);
     let recorded = record(ui, now, move |log| {
         log.keep_phrase(now, recording, bars);
         log.keep_phrase_starts(now, recording, starts);
+        if let Some(at_ms) = downbeat {
+            log.keep_downbeat(now, recording, at_ms);
+        }
     });
     if recorded == Recorded::Not {
         ui.notify("no library to keep it in");
@@ -15645,6 +15652,7 @@ pub(crate) mod tests {
             armed: false,
             landing: false,
             phrase_starts: Default::default(),
+            downbeat: None,
             recording: None,
             marks: Default::default(),
             trim: 0.0,
@@ -15923,6 +15931,7 @@ pub(crate) mod tests {
             armed: false,
             landing: false,
             phrase_starts: Default::default(),
+            downbeat: None,
             recording: None,
             marks: Default::default(),
             trim: 0.0,
@@ -19605,6 +19614,7 @@ pub(crate) mod tests {
             "rate",
             "keep_phrase",
             "keep_phrase_starts",
+            "keep_downbeat",
             "play_maybe",
             "name_collection",
             "add_to_collection",
@@ -20351,6 +20361,7 @@ pub(crate) mod tests {
         mixing.decks[0].recording = Some(recording);
         mixing.decks[0].phrase = 32;
         mixing.decks[0].phrase_starts = gmuse_ids::phrasing::starts_of(&[5_900]);
+        mixing.decks[0].downbeat = Some(1.75);
         *noted.3.lock().unwrap() = Some(mixing);
         let ctx = Context {
             library: lib_of(&store),
@@ -20428,6 +20439,17 @@ pub(crate) mod tests {
             [vec![5_900], vec![5_900]],
             "the starts were not kept"
         );
+        // **And its 1** (#638).
+        let downbeats = ui
+            .desk
+            .records()
+            .expect("a live desk answers")
+            .iter()
+            .filter(|r| {
+                matches!(r.fact, crate::facts::Fact::RecordingDownbeatAsserted { recording: on, at_ms: 1_750, .. } if on == recording)
+            })
+            .count();
+        assert_eq!(downbeats, 2, "the 1 was not kept with each keep");
 
         noted.3.lock().unwrap().as_mut().unwrap().decks[0].recording = None;
         execute(

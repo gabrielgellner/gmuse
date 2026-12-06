@@ -750,6 +750,8 @@ impl Librarian {
                     phrase: cat.phrase(*id),
                     // **And its phrase starts** — #635, `Catalogue::phrase_starts`.
                     phrase_starts: cat.phrase_starts(*id),
+                    // **And where its 1 is** — #638, `Catalogue::downbeat`.
+                    downbeat_ms: cat.downbeat(*id),
                     // Not filled: a recording has no length of its own.
                     // Its encodings do, and `Row` takes the one it would play.
                     length: std::time::Duration::ZERO,
@@ -2987,6 +2989,7 @@ mod tests {
                     bpm: None,
                     phrase: None,
                     phrase_starts: Default::default(),
+                    downbeat_ms: None,
                     length: Default::default(),
                     pinned: None,
                 },
@@ -3047,6 +3050,7 @@ mod tests {
                     bpm: None,
                     phrase: None,
                     phrase_starts: Default::default(),
+                    downbeat_ms: None,
                     length: Default::default(),
                     pinned: None,
                 },
@@ -3288,6 +3292,7 @@ mod tests {
                 bpm: None,
                 phrase: None,
                 phrase_starts: Default::default(),
+                downbeat_ms: None,
                 length: Default::default(),
                 pinned: None,
             },
@@ -4261,6 +4266,7 @@ mod tests {
                 bpm: None,
                 phrase: None,
                 phrase_starts: Default::default(),
+                downbeat_ms: None,
                 length: Duration::from_secs(400),
                 pinned: None,
             },

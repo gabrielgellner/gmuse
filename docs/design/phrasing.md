@@ -167,6 +167,20 @@ those and nothing after it.
 - **Later, proposed by the sections pass** (`sections.md`) from where the low end changes — the measurement that found
   _After Dark_'s — as an analyser's claim beneath a person's.
 
+**Where the 1 is** (#638). Phrase starts are counted in bars, and a bar is only as right as the grid's 1. _After Dark_'s
+was a beat late — the low end comes back one beat before the grid's bar line, on the drop — so its pips lit the 1 on the
+fourth circle and `gs` on the heard 1 went into the bar before. `g1` (`:downbeat`) makes the beat nearest the ghost or
+the playhead a 1: only `bar_phase` moves, never the tempo or the beats, and everything counted in bars moves with it. It
+is the person's whenever pressed — on the analyser's own 1 too — and `:phrase keep` keeps it as
+`RecordingDownbeatAsserted`, per recording, outranking the analyser. `gs` takes the nearest bar line rather than the bar
+it is in, so a start pressed on a 1 while listening lands on it.
+
+**Measured across the library** (2026-12-05), by where the low end comes back after four beats away — a drop, which
+lands on a 1 — against each gridded file's bar: of 1,150, 468 put the drops on the grid's 1, 127 a beat or two off it
+(60 on the grid's 4, a beat late as _After Dark_ is; 47 on its 3; 20 on its 2), and the rest had too few drops or no
+majority. The misses lean on the analyser's choice of phase: files it gave phase 2 land half a bar off as often as not,
+pointing back at phase 0. A report, not a fix — the downbeat placement in `beats.py` is where a better pass would look.
+
 ## 10. Open
 
 - **Which boundary does `land` aim for** — the other deck's next phrase, or the one after its out? The next is simpler

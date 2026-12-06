@@ -149,6 +149,7 @@ deck's.
     :phrase 16       this deck phrases in sixteens, until the next load
     K                pick it: 4, 8, 16 or 32 bars
     gs               a phrase starts at this bar — or, on a bar that has one, no longer does
+    g1               this beat is the 1: the beat pips and bars count from it
     :phrase keep     keep this deck's phrase as its track's, for every load after
 
 A phrase is eight bars. When a track is heard phrasing in sixteens, `:phrase 16` says so for the focused deck, the beat
@@ -164,6 +165,12 @@ music starts a phrase — `gs`, or `:phrase start` — restarts the count there:
 three bars, three pips — and the count goes on in eights from the start. The bar under the ghost if the deck has one,
 else under the playhead; on a bar that has a start, it takes it away. The first bar always starts a phrase. The meter,
 the bands, `{ }`, `land` and `runway` all count through them, and `:phrase keep` keeps them with the length.
+
+**When the 1 is in the wrong place.** The beat analyser finds the beats well and the bar's 1 less well: a track whose
+pips light the 1 you hear on the fourth circle has its bars a beat late. `g1` — or `:downbeat` — on the beat you hear as
+the 1 makes it one: the bars, their numbers, the phrases and a synced start's 1 on 1 all move with it, and the tempo and
+the beats stay as they were. `:phrase keep` keeps it with the phrase. `gs` puts a start on the nearest bar line, so
+pressed on a 1 while listening it lands on that 1.
 
 ## The editor
 

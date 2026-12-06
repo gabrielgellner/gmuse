@@ -168,6 +168,7 @@ mod tests {
             bpm: None,
             phrase: None,
             phrase_starts: Default::default(),
+            downbeat_ms: None,
             length: Duration::from_secs(1),
             pinned: None,
         }

@@ -1505,6 +1505,18 @@ impl Instance {
         self.append(now, Fact::RecordingRated { recording, stars });
     }
 
+    /// **A person says where this recording's 1 is** — #638, `:phrase keep`.
+    pub fn keep_downbeat(&mut self, now: i64, recording: Id<Recording>, at_ms: u32) {
+        self.append(
+            now,
+            Fact::RecordingDownbeatAsserted {
+                recording,
+                at_ms,
+                basis: crate::model::reference::Source::Manual,
+            },
+        );
+    }
+
     /// **A person says where this recording's phrase count restarts** — #635, `:phrase keep`.
     pub fn keep_phrase_starts(&mut self, now: i64, recording: Id<Recording>, starts_ms: Vec<u32>) {
         self.append(

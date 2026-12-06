@@ -289,6 +289,10 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "loop" => Command::FocusedDeck(crate::cmd::DeckVerb::Loop(loop_spec(rest)?)),
         // **Rehearse against the focused deck's ghost** (#532): `:rehearse`, `:rehearse off`.
         "rehearse" => Command::FocusedDeck(crate::cmd::DeckVerb::Rehearse(rehearse_spec(rest)?)),
+        // **This beat is the 1** (#638), on the focused deck.
+        "downbeat" if rest.trim().is_empty() => {
+            Command::FocusedDeck(crate::cmd::DeckVerb::Downbeat)
+        }
         "phrase" if rest.trim() == "start" => {
             Command::FocusedDeck(crate::cmd::DeckVerb::PhraseStart)
         }
@@ -934,6 +938,7 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
             DeckVerb::Move(unit, steps)
         }
         "phrase" if arg.trim() == "start" => DeckVerb::PhraseStart,
+        "downbeat" => DeckVerb::Downbeat,
         "phrase" => DeckVerb::Phrase(phrase_spec(arg)?),
         "go" => DeckVerb::Go(go_spec(arg)?),
         "back" => bare(DeckVerb::Back)?,
@@ -1675,6 +1680,7 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Move(unit, by) => format!("move {} {by}", unit.label()),
                 DeckVerb::Phrase(bars) => format!("phrase {bars}"),
                 DeckVerb::PhraseStart => "phrase start".into(),
+                DeckVerb::Downbeat => "downbeat".into(),
                 DeckVerb::Go(address) => format!("go {}", address.label()),
                 DeckVerb::Back => "back".into(),
                 DeckVerb::Older => "older".into(),
@@ -2048,6 +2054,11 @@ mod tests {
             ),
             ("phrase 32", Command::FocusedDeck(DeckVerb::Phrase(32))),
             ("phrase start", Command::FocusedDeck(DeckVerb::PhraseStart)),
+            ("downbeat", Command::FocusedDeck(DeckVerb::Downbeat)),
+            (
+                "deck a downbeat",
+                Command::Deck(DeckId::A, DeckVerb::Downbeat),
+            ),
             (
                 "deck b phrase start",
                 Command::Deck(DeckId::B, DeckVerb::PhraseStart),

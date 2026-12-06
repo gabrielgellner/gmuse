@@ -226,6 +226,8 @@ pub enum DeckVerb {
     /// **A phrase starts at this bar, or no longer does** — #635: `phrase start`, the bar under
     /// the ghost or the playhead.
     PhraseStart,
+    /// **This beat is the 1** — #638: `downbeat`, the beat nearest the ghost or the playhead.
+    Downbeat,
     /// **A bar address** — #519: `go start`, `go end`, `go first`, `go last`, `go bar 33`, and
     /// #520's `go next-mark` and `go prev-mark`.
     Go(gmuse_engine::instruction::Address),

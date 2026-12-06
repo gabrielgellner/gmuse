@@ -4781,6 +4781,14 @@ fn run_engine(
                                 .map(|r| r.phrase_starts.clone())
                                 .unwrap_or_default(),
                         ),
+                        // **And where its 1 is** (#638).
+                        downbeat: answer
+                            .library
+                            .spine
+                            .recordings
+                            .get(&recording)
+                            .and_then(|r| r.downbeat_ms)
+                            .map(|ms| ms as f32 / 1000.0),
                     };
                     let (tx, rx) = crossbeam_channel::bounded(1);
                     if !self.control.ask(gmuse::engine::control::Ask::LoadDeck {

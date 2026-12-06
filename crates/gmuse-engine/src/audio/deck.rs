@@ -130,6 +130,8 @@ pub struct Buffer {
     pub phrase: u8,
     /// **Where its phrase count restarts** — #635, as the library keeps them.
     pub phrase_starts: PhraseStarts,
+    /// **Where a person heard its 1** — #638, as the library keeps it.
+    pub downbeat: Option<f32>,
     /// **Taking over from the player** (#453): when it lands it starts at the player's
     /// position, in the buffer that stops the player, rather than paused at its top.
     pub handover: bool,
@@ -245,6 +247,10 @@ pub struct DeckShared {
     /// `f64` bits, NaN for none. A runway's jump waits for the next phrase boundary, which phrase
     /// starts make something only the control side can work out.
     pub jump_at: AtomicU64,
+    /// **Where a person heard the 1** — #638: a place in the track in seconds as `f32` bits,
+    /// NaN for the analyser's. Every reading of the deck's grid takes its `bar_phase` from it, so
+    /// bars, phrases and a synced start's 1 on 1 all move with it.
+    pub downbeat: AtomicU32,
     /// **The last of `ghost_seq` the render step has done** (#517), so the handle can tell a
     /// move still on its way from one that has landed, and move on from where it is going.
     pub ghost_done: AtomicU64,
@@ -375,6 +381,7 @@ impl DeckShared {
             phrase_bars: AtomicU8::new(0),
             phrase_starts: std::array::from_fn(|_| AtomicU32::new(f32::NAN.to_bits())),
             jump_at: AtomicU64::new(f64::NAN.to_bits()),
+            downbeat: AtomicU32::new(f32::NAN.to_bits()),
         }
     }
 
@@ -460,6 +467,26 @@ impl DeckShared {
     pub fn set_phrase_starts(&self, starts: &PhraseStarts) {
         for (slot, at) in self.phrase_starts.iter().zip(starts) {
             slot.store(at.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// **Where a person heard the 1** (#638), or `None` for the analyser's.
+    pub fn downbeat(&self) -> Option<f32> {
+        let at = f32::from_bits(self.downbeat.load(Ordering::Relaxed));
+        at.is_finite().then_some(at)
+    }
+
+    /// Put the 1 where a person heard it, or back with `None`.
+    pub fn set_downbeat(&self, at: Option<f32>) {
+        self.downbeat
+            .store(at.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
+    }
+
+    /// **A grid as this deck counts it** (#638): with its 1 where a person put it, if anyone did.
+    pub fn corrected(&self, grid: Grid) -> Grid {
+        match self.downbeat() {
+            Some(at) => grid.with_downbeat_at(f64::from(at)),
+            None => grid,
         }
     }
 
@@ -644,6 +671,8 @@ pub struct Known {
     pub phrase: Option<u8>,
     /// **Where its phrase count restarts** (#635), as `:phrase keep` kept them.
     pub phrase_starts: PhraseStarts,
+    /// **Where a person heard its 1** (#638), in seconds, as `:phrase keep` kept it.
+    pub downbeat: Option<f32>,
 }
 
 /// A track's phrase starts (#635): places in it in seconds, `None` where there is none.
@@ -703,6 +732,8 @@ pub enum LoadCmd {
         phrase: u8,
         /// Where its phrase count restarts (#635).
         phrase_starts: PhraseStarts,
+        /// Where a person heard its 1 (#638).
+        downbeat: Option<f32>,
     },
 }
 
@@ -764,6 +795,7 @@ pub(super) fn run(
                 recording,
                 phrase,
                 phrase_starts,
+                downbeat,
             }) => match super::decode::whole(&path) {
                 Ok((samples, rate)) => {
                     let glance = (
@@ -779,6 +811,7 @@ pub(super) fn run(
                         trim_db,
                         phrase,
                         phrase_starts,
+                        downbeat,
                         handover,
                     });
                     next_id += 1;
@@ -1088,6 +1121,11 @@ impl Decks {
             for (slot, at) in to.phrase_starts.iter().zip(&buffer.phrase_starts) {
                 slot.store(at.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
             }
+            // **And where a person heard its 1** (#638), or the analyser's again.
+            to.downbeat.store(
+                buffer.downbeat.unwrap_or(f32::NAN).to_bits(),
+                Ordering::Relaxed,
+            );
             slot.playhead = 0.0;
             slot.held = None;
             slot.unlock();
@@ -1368,7 +1406,7 @@ impl Decks {
         let (Some(buffer), true) = (deck.buffer.as_ref(), s.playing.load(Ordering::Relaxed)) else {
             return Some((0, by, asked));
         };
-        let Some(grid) = buffer.grid else {
+        let Some(grid) = buffer.grid.map(|g| s.corrected(g)) else {
             return Some((0, by, asked));
         };
         let unit = f64::from(s.jump_unit.load(Ordering::Relaxed).max(1));
@@ -1417,9 +1455,9 @@ impl Decks {
         let me = &self.decks[i];
         let beat_of = || {
             let theirs = other.buffer.as_ref()?;
-            let grid = theirs.grid?;
+            let grid = shared[j].corrected(theirs.grid?);
             let mine = me.buffer.as_ref()?;
-            let my_grid = mine.grid?;
+            let my_grid = shared[i].corrected(mine.grid?);
             let source = f64::from(theirs.rate);
             let step = plans[j].rate.max(0.0) * source / f64::from(device_rate.max(1));
             let now = grid.beats_at(their_head / source);
@@ -1480,7 +1518,11 @@ impl Decks {
         let (their_head, leading) = self.leader(j, shared);
         let (me, other) = (&self.decks[i], &self.decks[j]);
         let (mine, theirs) = (me.buffer.as_ref()?, other.buffer.as_ref()?);
-        let (my_grid, their_grid) = (mine.grid?, theirs.grid?);
+        // As each deck counts it (#638): the 1 where a person heard it.
+        let (my_grid, their_grid) = (
+            shared[i].corrected(mine.grid?),
+            shared[j].corrected(theirs.grid?),
+        );
         let playing = shared[i].playing.load(Ordering::Relaxed);
         if playing && !leading {
             // **Playing alone, it is the room**: it keeps the speed it had.
@@ -2007,6 +2049,7 @@ mod tests {
             trim_db: 0.0,
             phrase: 0,
             phrase_starts: Default::default(),
+            downbeat: None,
             handover: false,
         })
     }
@@ -2186,6 +2229,7 @@ mod tests {
             trim_db: 0.0,
             phrase: 0,
             phrase_starts: Default::default(),
+            downbeat: None,
             handover: false,
         })
     }
@@ -2537,6 +2581,34 @@ mod tests {
             a.playhead(),
             played_to - boundary
         );
+    }
+
+    /// **A bar's motion waits for the bar a person heard** — #638. A deck at 120 with its
+    /// analyser's 1 on beat 0, its 1 put on beat 1 (0.5 s): played from beat 2.5 with a bar's
+    /// jump posted, it waits for beat 5 (120,000 frames) — the corrected bar — not beat 4
+    /// (96,000), which the analyser's bar would have made it at.
+    #[test]
+    fn a_bars_motion_waits_for_the_bar_a_person_heard() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, measured(120.0, 0.0, 20, 1));
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        a.set_downbeat(Some(0.5));
+        a.seek(60_000.0);
+        run(&mut rt, 2, 1);
+        a.playing.store(true, Ordering::Relaxed);
+        let start = a.playhead();
+        a.jump_on_the_beat(96_000.0, 4);
+        for k in 0..130 {
+            run(&mut rt, 2, 1);
+            let played_to = start + ((k + 1) * PERIOD) as f64;
+            let made = a.jump_seq.load(Ordering::Acquire) == a.jump_done.load(Ordering::Acquire);
+            if played_to <= 120_000.0 {
+                assert!(!made, "jumped at {played_to}, before the heard bar's 1");
+            } else {
+                assert!(made, "the heard bar's 1 passed and no jump");
+            }
+        }
     }
 
     /// **A motion waits for its beat, then jumps** — #522. A deck at 120 on a 48 kHz device: a
@@ -3181,6 +3253,7 @@ mod tests {
         let mut kept = tone(440.0, 48_000, 4_800, 1);
         kept.phrase = 16;
         kept.phrase_starts = gmuse_ids::phrasing::starts_of(&[5_900]);
+        kept.downbeat = Some(1.5);
         put(&mut handoff, DeckId::A, kept);
         run(&mut rt, 2, 1);
         assert_eq!(a.phrase(), 16, "the track did not land at its kept phrase");
@@ -3189,11 +3262,17 @@ mod tests {
             Some(5.9),
             "nor with its phrase starts (#635)"
         );
+        assert_eq!(a.downbeat(), Some(1.5), "nor with its 1 (#638)");
         put(&mut handoff, DeckId::A, tone(440.0, 48_000, 4_800, 2));
         run(&mut rt, 2, 1);
         assert!(
             a.phrase_starts().iter().all(Option::is_none),
             "a track with no starts kept the last one's"
+        );
+        assert_eq!(
+            a.downbeat(),
+            None,
+            "a track with the analyser's 1 kept the last one's"
         );
         assert_eq!(
             a.phrase(),
@@ -3748,6 +3827,7 @@ mod tests {
                 trim_db: 0.0,
                 phrase: 0,
                 phrase_starts: Default::default(),
+                downbeat: None,
                 handover: false,
             }),
         );
@@ -3896,6 +3976,7 @@ mod tests {
                 trim_db: 0.0,
                 phrase: 0,
                 phrase_starts: Default::default(),
+                downbeat: None,
                 handover: false,
             }),
         );

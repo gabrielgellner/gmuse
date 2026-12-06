@@ -280,6 +280,8 @@ pub struct Catalogue {
     /// **Every basis's phrase starts, per recording** — #635, kept as the phrases are;
     /// [`Catalogue::phrase_starts`] is the answer.
     pub phrase_starts: BTreeMap<Id<Recording>, BTreeMap<crate::model::reference::Source, Vec<u32>>>,
+    /// **Every basis's downbeat, per recording** — #638; [`Catalogue::downbeat`] is the answer.
+    pub downbeats: BTreeMap<Id<Recording>, BTreeMap<crate::model::reference::Source, u32>>,
     /// Cutoff and the analyser that found it, per encoding.
     pub measurements: BTreeMap<Id<Encoding>, Spectrum>,
     /// **Where each file's beats fall** — #442, per encoding.
@@ -1231,6 +1233,17 @@ pub(crate) fn apply_one(cat: &mut Catalogue, stamp: &Stamp, fact: &Fact) {
                 .or_default()
                 .insert(*basis, *bars);
         }
+        // **As the phrase is** (#638): the latest per basis.
+        Fact::RecordingDownbeatAsserted {
+            recording,
+            at_ms,
+            basis,
+        } => {
+            cat.downbeats
+                .entry(cat.merges.resolve(*recording))
+                .or_default()
+                .insert(*basis, *at_ms);
+        }
         // **As the phrase is** (#635): the latest list per basis.
         Fact::RecordingPhraseStartsAsserted {
             recording,
@@ -1370,6 +1383,14 @@ impl Catalogue {
             .get(&self.merges.resolve(recording))?
             .last_key_value()
             .map(|(_, bpm)| *bpm)
+    }
+
+    /// **Where its 1 is, from whoever ranks highest** — #638; `None` where only the analyser said.
+    pub fn downbeat(&self, recording: Id<Recording>) -> Option<u32> {
+        self.downbeats
+            .get(&self.merges.resolve(recording))?
+            .last_key_value()
+            .map(|(_, at)| *at)
     }
 
     /// **Where the phrase count restarts, from whoever ranks highest** — #635, as
@@ -1850,6 +1871,42 @@ mod merge_tests {
         // **Both kept**, so a reader can say who said what.
         assert_eq!(cat.tempos.get(&song).map(|t| t.len()), Some(2));
         assert_eq!(cat.tempo(rec(3)), None, "nobody said, so no tempo");
+    }
+
+    /// **A downbeat is folded as the phrase is** — #638: a person's outranks an analyser's said
+    /// after it, the latest of a person's answers, and the built library carries it.
+    #[test]
+    fn a_downbeat_answers_by_rank_then_by_latest() {
+        use crate::model::reference::Source;
+        let song = rec(1);
+        let said = |at_ms, basis| Fact::RecordingDownbeatAsserted {
+            recording: song,
+            at_ms,
+            basis,
+        };
+        let cat = fold(&log([
+            Fact::RecordingCatalogued {
+                recording: song,
+                title: "After Dark".into(),
+                artist: Id::derived(b"someone"),
+            },
+            said(1_000, Source::Manual),
+            said(1_750, Source::Manual),
+            said(300, Source::Inferred),
+        ]));
+        assert_eq!(cat.downbeat(song), Some(1_750));
+        assert_eq!(cat.downbeat(rec(9)), None);
+        let library = crate::model::seam::Librarian::from_catalogue(&cat);
+        assert!(library.spine.recordings.contains_key(&song));
+        assert_eq!(
+            library
+                .spine
+                .recordings
+                .get(&song)
+                .and_then(|r| r.downbeat_ms),
+            Some(1_750),
+            "the built library lost it"
+        );
     }
 
     /// **Phrase starts are folded as the phrase is** — #635: a person's list outranks an

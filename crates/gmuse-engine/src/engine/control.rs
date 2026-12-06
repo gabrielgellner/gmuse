@@ -1386,6 +1386,7 @@ fn start_mix(player: &PlayerHandle, held: &Held, onto: crate::audio::deck::DeckI
                     recording: Some(cue.recording),
                     phrase: cue.phrase,
                     phrase_starts: gmuse_ids::phrasing::starts_of(&cue.phrase_starts),
+                    downbeat: cue.downbeat_ms.map(|ms| ms as f32 / 1000.0),
                 },
             );
         }
@@ -2142,6 +2143,7 @@ mod tests {
             grid: None,
             phrase: None,
             phrase_starts: Default::default(),
+            downbeat_ms: None,
         }
     }
 
