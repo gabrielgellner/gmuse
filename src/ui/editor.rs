@@ -946,36 +946,50 @@ fn title_of(focus: Focus) -> String {
 
 /// **The ruler**: each bar's number over its downbeat, as the beat line counts them (#450), or
 /// the time every four seconds with no grid.
+///
+/// **Never two labels touching** (#633): zoomed out, a bar is narrower than its number, and
+/// labelling every bar that fitted ran them together — `232425`. So a label is put only with a
+/// blank before it, and the bars labelled are every [`label_step`]th — 1, 2, 4, 8 … — counted from
+/// the first, so they stay evenly spaced, and at 8 they are the phrases' first bars.
 fn ruler(page: &Page, columns: usize, theme: &theme::Theme) -> Line<'static> {
     let mut row = vec![' '; columns + 2];
     let mut put = |at: f64, label: String| {
         if let Some(x) = page.window.pixel(at, columns) {
             let x = x + 1;
-            if label.chars().count() + x <= row.len()
-                && row[x..x + label.len()].iter().all(|c| *c == ' ')
-            {
+            let width = label.chars().count();
+            if width + x <= row.len() && row[x - 1..x + width].iter().all(|c| *c == ' ') {
                 for (i, c) in label.chars().enumerate() {
                     row[x + i] = c;
                 }
             }
         }
     };
+    let per_second = columns as f64 / page.window.length.max(f64::MIN_POSITIVE);
     match page.grid {
         Some(grid) => {
             let phase = f64::from(grid.bar_phase);
             let first = ((grid.beats_at(page.window.start) - phase) / 4.0).ceil() as i64;
             let last = ((grid.beats_at(page.window.start + page.window.length) - phase) / 4.0)
                 .floor() as i64;
+            let widest = format!("{}", last.max(first) + 1).len();
+            let step = label_step(4.0 * grid.period() * per_second, widest);
             for bar in first..=last {
+                if bar.rem_euclid(step) != 0 {
+                    continue;
+                }
                 let at = grid.beat_seconds(bar as f64 * 4.0 + phase);
                 put(at, format!("{}", bar + 1));
             }
         }
         None => {
-            let mut at = page.window.start;
+            let widest = super::mixer::signed_clock(page.window.start + page.window.length)
+                .chars()
+                .count();
+            let every = 4.0 * label_step(4.0 * per_second, widest) as f64;
+            let mut at = (page.window.start / every).ceil() * every;
             while at < page.window.start + page.window.length {
                 put(at, super::mixer::signed_clock(at));
-                at += 4.0;
+                at += every;
             }
         }
     }
@@ -983,6 +997,17 @@ fn ruler(page: &Page, columns: usize, theme: &theme::Theme) -> Line<'static> {
         row.into_iter().collect::<String>(),
         theme.get(theme::Role::StatusDim),
     ))
+}
+
+/// **How many of a ruler's units to a label** (#633): the least power of two — 1, 2, 4, 8 … —
+/// whose stretch is as many columns as the widest label and the blank before it.
+fn label_step(columns_per_unit: f64, widest: usize) -> i64 {
+    let wanted = (widest + 1) as f64;
+    let mut step = 1i64;
+    while columns_per_unit * (step as f64) < wanted && step < 1 << 20 {
+        step *= 2;
+    }
+    step
 }
 
 /// **In text**, for a terminal without images: a bar a column from the peaks, one a column, the
@@ -1203,6 +1228,73 @@ mod tests {
                 length: 16.0
             }
         );
+    }
+
+    /// **The ruler never runs two bar numbers together** — #633. 64 bars across 160 columns, two
+    /// and a half a bar — room for a two-digit number but not for the blank before it: every label has a blank before it, and the bars labelled are evenly
+    /// spaced from bar 1. The instrument is a phrase's page, where every bar has room and every
+    /// bar is labelled — so the spacing is the zoom's doing, not a ruler that labels little.
+    #[test]
+    fn the_ruler_never_runs_bar_numbers_together() {
+        let theme = theme::Theme::default();
+        let page = |start: f64, length: f64| Page {
+            window: Window { start, length },
+            grid: Some(GRID),
+            phrase: 8,
+            cue: -1.0,
+            marks: crate::audio::Marks::default(),
+            selection: None,
+            looped: None,
+            columns: 160,
+            rows: 2,
+            cell: Cell::default(),
+            ink: Ink {
+                wave: [0; 3],
+                beat: [0; 3],
+                bar: [0; 3],
+                phrase: [0; 3],
+                cue: [0; 3],
+                mark: [0; 3],
+                select: [0; 3],
+                loop_ground: [0; 3],
+                loop_on: [0; 3],
+                loop_off: [0; 3],
+                ground: waveform::Ground {
+                    band: [0; 3],
+                    runway: [0; 3],
+                    runway_band: [0; 3],
+                },
+            },
+        };
+        let labels = |p: &Page| -> (String, Vec<i64>) {
+            let line = ruler(p, 160, &theme);
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            let numbers = text
+                .split_whitespace()
+                .map(|w| w.parse::<i64>().expect(w))
+                .collect();
+            (text, numbers)
+        };
+        // A phrase: eight bars, each with room.
+        let (_, one) = labels(&page(0.5, 16.0));
+        assert_eq!(
+            one,
+            (1..=8).collect::<Vec<_>>(),
+            "a phrase's page skips bars"
+        );
+        // 64 bars: the numbers each stand alone, and step evenly.
+        let (text, many) = labels(&page(0.5, 128.0));
+        assert!(many.len() >= 8, "next to nothing labelled: {text:?}");
+        assert!(
+            many.iter().all(|n| *n <= 64),
+            "a label ran into the next: {text:?}"
+        );
+        let gaps: Vec<i64> = many.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(
+            gaps.iter().all(|g| *g == gaps[0]),
+            "labels not evenly spaced: {many:?}"
+        );
+        assert_eq!(many[0], 1, "not counted from bar 1: {many:?}");
     }
 
     /// **Zoomed out, every other phrase is shaded** — #625. 64 s across 128 pixels, a 1 on beat 1
