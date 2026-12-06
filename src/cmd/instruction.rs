@@ -114,6 +114,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                     DeckVerb::Recall(c) => DeckOp::Recall(*c),
                     DeckVerb::Move(unit, by) => DeckOp::Move(*unit, *by),
                     DeckVerb::Phrase(bars) => DeckOp::Phrase(*bars),
+                    DeckVerb::PhraseStart => DeckOp::PhraseStart,
                     DeckVerb::Go(address) => DeckOp::Go(*address),
                     DeckVerb::Back => DeckOp::Back,
                     DeckVerb::Older => DeckOp::Older,

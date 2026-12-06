@@ -289,6 +289,9 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "loop" => Command::FocusedDeck(crate::cmd::DeckVerb::Loop(loop_spec(rest)?)),
         // **Rehearse against the focused deck's ghost** (#532): `:rehearse`, `:rehearse off`.
         "rehearse" => Command::FocusedDeck(crate::cmd::DeckVerb::Rehearse(rehearse_spec(rest)?)),
+        "phrase" if rest.trim() == "start" => {
+            Command::FocusedDeck(crate::cmd::DeckVerb::PhraseStart)
+        }
         "phrase" => match keep_spec(rest)? {
             Some(bars) => Command::PhraseKeep(bars),
             None => Command::FocusedDeck(crate::cmd::DeckVerb::Phrase(phrase_spec(rest)?)),
@@ -930,6 +933,7 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
             }
             DeckVerb::Move(unit, steps)
         }
+        "phrase" if arg.trim() == "start" => DeckVerb::PhraseStart,
         "phrase" => DeckVerb::Phrase(phrase_spec(arg)?),
         "go" => DeckVerb::Go(go_spec(arg)?),
         "back" => bare(DeckVerb::Back)?,
@@ -1670,6 +1674,7 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Move(unit, by) if *by > 0.0 => format!("move {} +{by}", unit.label()),
                 DeckVerb::Move(unit, by) => format!("move {} {by}", unit.label()),
                 DeckVerb::Phrase(bars) => format!("phrase {bars}"),
+                DeckVerb::PhraseStart => "phrase start".into(),
                 DeckVerb::Go(address) => format!("go {}", address.label()),
                 DeckVerb::Back => "back".into(),
                 DeckVerb::Older => "older".into(),
@@ -2042,6 +2047,11 @@ mod tests {
                 Command::Deck(DeckId::A, DeckVerb::Phrase(16)),
             ),
             ("phrase 32", Command::FocusedDeck(DeckVerb::Phrase(32))),
+            ("phrase start", Command::FocusedDeck(DeckVerb::PhraseStart)),
+            (
+                "deck b phrase start",
+                Command::Deck(DeckId::B, DeckVerb::PhraseStart),
+            ),
             // **The jumplist and hot cues as motions** (#520).
             ("deck a back", Command::Deck(DeckId::A, DeckVerb::Back)),
             ("deck focused older", Command::FocusedDeck(DeckVerb::Older)),

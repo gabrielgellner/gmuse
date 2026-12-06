@@ -141,6 +141,9 @@ pub struct Deck {
     /// **Its phrase, in bars** — #518: what `:phrase` set, or the default, eight.
     #[serde(default = "eight")]
     pub phrase: u8,
+    /// **Where its phrase count restarts** — #635: places in the track in seconds.
+    #[serde(default)]
+    pub phrase_starts: gmuse_ids::phrasing::Starts,
     /// **Its loop** — #574, `loops.md`: from and to in seconds of the track, and whether it is
     /// on; kept while off, for a reloop. `None` with none set.
     #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
@@ -342,6 +345,7 @@ mod tests {
             ghost: None,
             ghost_playing: false,
             phrase: 8,
+            phrase_starts: Default::default(),
             looped: None,
             ghost_loop: None,
             held: false,

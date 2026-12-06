@@ -62,6 +62,8 @@ pub struct Cue {
     pub grid: Option<gmuse_ids::encoding::Grid>,
     /// Its phrase in bars, as the library keeps it (#538), for the same handover.
     pub phrase: Option<u8>,
+    /// Where its phrase count restarts, in milliseconds (#635), for the same handover.
+    pub phrase_starts: Vec<u32>,
 }
 
 /// How short the window may get before it is worth asking for more.

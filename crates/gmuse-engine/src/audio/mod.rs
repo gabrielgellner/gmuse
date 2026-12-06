@@ -1035,6 +1035,11 @@ pub enum DeckRefused {
     /// At half or double the other's tempo a beat of one is not a beat of the other.
     #[error("deck {} is at half or double deck {}'s tempo — a landing needs them as they are", .0.label(), .1.label())]
     HalfOrDouble(deck::DeckId, deck::DeckId),
+    /// **Bar 1 always starts a phrase** (#635): the count's implicit first, never stored.
+    #[error("deck {}'s first bar always starts a phrase", .0.label())]
+    FirstBar(deck::DeckId),
+    #[error("deck {} has all its {} phrase starts", .0.label(), gmuse_ids::phrasing::MOST)]
+    TooManyStarts(deck::DeckId),
 }
 
 impl PlayerHandle {
@@ -1274,6 +1279,7 @@ impl PlayerHandle {
                 handover: false,
                 recording: known.recording,
                 phrase: known.phrase.unwrap_or(0),
+                phrase_starts: known.phrase_starts,
             });
         }
         Ok(())
@@ -1379,6 +1385,7 @@ impl PlayerHandle {
             }
             DeckOp::Land(mark) => return self.deck_land(deck, mark),
             DeckOp::Runway(phrases) => return self.deck_runway(deck, phrases),
+            DeckOp::PhraseStart => return self.deck_phrase_start(deck),
             DeckOp::Sync(Switch::On) => return self.set_deck_sync(deck, true),
             DeckOp::Sync(Switch::Off) => return self.set_deck_sync(deck, false),
             DeckOp::Sync(Switch::Flip) => return self.set_deck_sync(deck, !self.deck_sync(deck)),
@@ -1739,6 +1746,25 @@ impl PlayerHandle {
         let beats = 4.0 * bars(unit);
         match self.deck_grid(deck) {
             Some(grid) if playing => from + by * beats * grid.period(),
+            // **Paused, a phrase is to its boundary** (#635), through the phrase starts: the
+            // next one on, or the start of the one it is in as the first step back.
+            Some(grid) if unit == Unit::Phrase => {
+                let Some(phrasing) = self.deck_phrasing(deck) else {
+                    return from;
+                };
+                let mut at = grid.beats_at(from);
+                for _ in 0..(by.abs().round() as u32) {
+                    let phrase = phrasing.phrase_at(at);
+                    at = if by > 0.0 {
+                        phrase.end
+                    } else if at - phrase.start > 1e-6 {
+                        phrase.start
+                    } else {
+                        phrasing.phrase_at(at - 0.5).start
+                    };
+                }
+                grid.beat_seconds(at)
+            }
             Some(grid) => {
                 let phase = if unit == Unit::Beat {
                     0.0
@@ -2160,10 +2186,11 @@ impl PlayerHandle {
         // Beats from the cue to the mark: as many of the other deck's, synced.
         let ahead = gx.beats_at(anchor) - gx.beats_at(cue);
         let every = f64::from(y.phrase.max(1)) * 4.0;
-        let phase = f64::from(gy.bar_phase);
         // A beat's grace, so the start is not already behind by the time the render step reads it.
         let earliest = gy.beats_at(their_at) + ahead + 1.0;
-        let phrase = phase + ((earliest - phase) / every).ceil() * every;
+        // **The other deck's next phrase, through its phrase starts** (#635).
+        let phrase = gmuse_ids::phrasing::Phrasing::new(&gy, y.phrase, &y.phrase_starts)
+            .boundary_at_or_after(earliest);
         let d = self.deck(deck);
         self.set_deck_sync(deck, true)?;
         d.playing.store(false, Ordering::Relaxed);
@@ -2185,11 +2212,74 @@ impl PlayerHandle {
             return Err(DeckRefused::Empty(deck));
         }
         let grid = self.deck_grid(deck).ok_or(DeckRefused::NoGrid(deck))?;
+        let phrasing = self.deck_phrasing(deck).ok_or(DeckRefused::NoGrid(deck))?;
         let d = self.deck(deck);
-        let beats = u32::from(d.phrase().max(1)) * 4;
+        let here = d.place().ok_or(DeckRefused::Empty(deck))?;
+        // **The next boundary, through the deck's phrase starts** (#635), and where a jump
+        // already waiting for it will leave the deck: from there, whole phrases back or on —
+        // each its own length, so a short phrase is a short step.
+        let boundary = phrasing.boundary_at_or_after(grid.beats_at(here));
+        let lands = boundary + d.jump_waiting() / grid.period();
+        let mut to = lands;
+        for _ in 0..phrases.unsigned_abs() {
+            to = if phrases > 0 {
+                // Half a beat back: a phrase is whole bars, and closer than the phrasing's
+                // own allowance would count as on the boundary itself.
+                phrasing.phrase_at(to - 0.5).start
+            } else {
+                phrasing.phrase_at(to).end
+            };
+        }
         let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
-        let by = -f64::from(phrases) * f64::from(beats) * grid.period() * rate;
-        d.jump_on_the_beat(by, beats);
+        d.jump_at_the_beat((to - lands) * grid.period() * rate, boundary);
+        Ok(())
+    }
+
+    /// **A deck's phrases** — #635: its grid, its length and its phrase starts, for anything
+    /// that asks where a phrase begins. `None` with no grid.
+    pub fn deck_phrasing(&self, deck: deck::DeckId) -> Option<gmuse_ids::phrasing::Phrasing> {
+        let grid = self.deck_grid(deck)?;
+        let d = self.deck(deck);
+        Some(gmuse_ids::phrasing::Phrasing::new(
+            &grid,
+            d.phrase(),
+            &d.phrase_starts(),
+        ))
+    }
+
+    /// **A phrase starts here, or no longer does** — #635, `phrasing.md` §9: the bar under the
+    /// deck's ghost while it has one, else under its playhead, put down as a phrase start or,
+    /// on a bar that has one, taken away. Bar 1 is the count's implicit first and is refused.
+    pub fn deck_phrase_start(&self, deck: deck::DeckId) -> Result<(), DeckRefused> {
+        if !self.deck_loaded(deck) {
+            return Err(DeckRefused::Empty(deck));
+        }
+        let grid = self.deck_grid(deck).ok_or(DeckRefused::NoGrid(deck))?;
+        let d = self.deck(deck);
+        let at = d
+            .ghost_seconds()
+            .or_else(|| d.place())
+            .ok_or(DeckRefused::Empty(deck))?;
+        let phase = f64::from(grid.bar_phase);
+        let downbeat = phase + ((grid.beats_at(at) - phase) / 4.0 + 1e-6).floor() * 4.0;
+        if downbeat <= phase + 1e-6 {
+            return Err(DeckRefused::FirstBar(deck));
+        }
+        let mut starts = d.phrase_starts();
+        let here = starts
+            .iter_mut()
+            .find(|s| s.is_some_and(|s| (grid.beats_at(f64::from(s)) - downbeat).abs() < 2.0));
+        match here {
+            Some(slot) => *slot = None,
+            None => {
+                let slot = starts
+                    .iter_mut()
+                    .find(|s| s.is_none())
+                    .ok_or(DeckRefused::TooManyStarts(deck))?;
+                *slot = Some(grid.beat_seconds(downbeat) as f32);
+            }
+        }
+        d.set_phrase_starts(&starts);
         Ok(())
     }
 
@@ -2315,6 +2405,7 @@ impl PlayerHandle {
                 handover: true,
                 recording: known.recording,
                 phrase: known.phrase.unwrap_or(0),
+                phrase_starts: known.phrase_starts,
             });
         }
         self.set_mode(Mode::Dj);
@@ -2993,6 +3084,7 @@ impl PlayerHandle {
                 filter: band(&self.deck(d).filter),
                 ghost: self.deck(d).ghost_seconds(),
                 phrase: self.deck(d).phrase(),
+                phrase_starts: self.deck(d).phrase_starts(),
                 looped: self.deck(d).looped().map(|(from, to, on)| {
                     let rate = f64::from(self.deck(d).source_rate.load(Ordering::Relaxed).max(1));
                     mixing::Loop {
@@ -5380,9 +5472,9 @@ pub(crate) mod tests {
         assert!(player.volume() > 1.0, "the player lost its headroom");
     }
 
-    /// **The runway posts whole phrases back for longer and on for shorter** — #624. A deck at
-    /// 120 with eight-bar phrases: `+2` is 32 s back, posted to wait for 32 beats; `-1` beside
-    /// it on a second track is 16 s on. Refused on an empty deck and on one with no grid — the
+    /// **The runway posts whole phrases back for longer and on for shorter** — #624, and through
+    /// the deck's phrase starts (#635): each phrase its own length, posted to wait for the next
+    /// boundary's beat. A deck at 120 with eight-bar phrases. Refused on an empty deck and on one with no grid — the
     /// instrument for both being that the deck with a grid is not refused.
     #[test]
     fn the_runway_posts_whole_phrases_on_the_phrase() {
@@ -5432,27 +5524,183 @@ pub(crate) mod tests {
         );
         load(DeckId::B, None);
         assert_eq!(runway(DeckId::B, 1), Err(DeckRefused::NoGrid(DeckId::B)));
-        let posted = |deck: DeckId| {
-            let d = player.deck(deck);
+        let d = player.deck(DeckId::A);
+        // What was posted: seconds to move, and the beat to wait for.
+        let posted = || {
             (
                 f64::from_bits(d.jump_by.load(Ordering::Relaxed)) / 48_000.0,
-                d.jump_unit.load(Ordering::Relaxed),
+                f64::from_bits(d.jump_at.load(Ordering::Relaxed)),
             )
         };
+        // Paused, the render step makes a jump at once and marks it done.
+        let made = || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while d.jump_seq.load(Ordering::Acquire) != d.jump_done.load(Ordering::Acquire) {
+                assert!(std::time::Instant::now() < deadline, "never made");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let at = |seconds: f64| {
+            player
+                .deck_do(
+                    DeckId::A,
+                    DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(seconds))),
+                )
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while player.mixing().decks[0]
+                .at
+                .is_none_or(|now| (now - seconds).abs() > 0.01)
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the seek never landed"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // **Plain eights**: at its top, on phrase 1's 1, `+2` is two phrases back, 32 s.
         assert_eq!(runway(DeckId::A, 2), Ok(()));
-        let (by, unit) = posted(DeckId::A);
+        let (by, beat) = posted();
         assert!((by + 32.0).abs() < 1e-9, "+2 posted {by} s, not -32");
-        assert_eq!(unit, 32, "a runway waits for the phrase");
-        // Paused, the render step makes it at once and marks it done: posted afresh.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let d = player.deck(DeckId::A);
-        while d.jump_seq.load(Ordering::Acquire) != d.jump_done.load(Ordering::Acquire) {
-            assert!(std::time::Instant::now() < deadline, "never made");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        assert_eq!(beat, 0.0, "not posted for the boundary it is on");
+        made();
+
+        // **Through phrase starts** (#635): starts on bars 4 and 6 (6 s, 10 s) make phrases of
+        // beats 0–12, 12–20 and 20–52. From 10.5 s (beat 21) the next boundary is beat 52 (26 s);
+        // `-1` skips the phrase after it, 16 s on.
+        d.set_phrase_starts(&gmuse_ids::phrasing::starts_of(&[6_000, 10_000]));
+        at(10.5);
         assert_eq!(runway(DeckId::A, -1), Ok(()));
-        let (by, _) = posted(DeckId::A);
+        let (by, beat) = posted();
         assert!((by - 16.0).abs() < 1e-9, "-1 posted {by} s, not 16");
+        assert_eq!(
+            beat, 52.0,
+            "waited for {beat}, not the phrase starts' boundary at 52"
+        );
+        made();
+        // `+2` from there goes back over the eight bars and the two-bar phrase before them —
+        // 20 s, where two whole phrases of eight would be 32.
+        at(10.5);
+        assert_eq!(runway(DeckId::A, 2), Ok(()));
+        let (by, beat) = posted();
+        assert!(
+            (by + 20.0).abs() < 1e-9,
+            "+2 posted {by} s, not -20: the short phrase"
+        );
+        assert_eq!(beat, 52.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A phrase start is put on the bar's 1 and taken away again** — #635. A deck at 120, paused
+    /// at 7 s (beat 14, bar 4): `phrase start` puts one at bar 4's 1, 6 s; a paused `}` from
+    /// there goes to the next boundary, and with a second start on bar 6 that is bar 6 (10 s),
+    /// not a whole phrase on (22 s); `{` back to 6 s. Again on bar 4 takes it away. Bar 1 is
+    /// refused — the count's implicit first.
+    #[test]
+    fn a_phrase_start_is_put_on_the_bar_and_taken_away() {
+        use crate::instruction::{DeckOp, Unit};
+        use deck::{DeckId, DeckNews, Grid};
+        let dir = std::env::temp_dir().join(format!("gmuse-starts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 60);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let grid = Some(Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        player
+            .load_deck(
+                DeckId::A,
+                track.clone(),
+                deck::Known {
+                    grid,
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        let a = DeckId::A;
+        let at = |seconds: f64| {
+            player
+                .deck_do(
+                    a,
+                    DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(seconds))),
+                )
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while player.mixing().decks[0]
+                .at
+                .is_none_or(|now| (now - seconds).abs() > 0.01)
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "never got to {seconds}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let starts = || -> Vec<f32> {
+            player
+                .deck(a)
+                .phrase_starts()
+                .iter()
+                .flatten()
+                .copied()
+                .collect()
+        };
+        at(7.0);
+        assert_eq!(player.deck_do(a, DeckOp::PhraseStart), Ok(()));
+        assert_eq!(starts(), [6.0], "not on bar 4's 1");
+        at(10.5);
+        assert_eq!(player.deck_do(a, DeckOp::PhraseStart), Ok(()));
+        assert_eq!(starts(), [6.0, 10.0]);
+
+        // Where a motion left it — waited for, never sought: a seek here would pass whatever
+        // the motion did.
+        let lands = |seconds: f64| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let now = player.mixing().decks[0].at.unwrap_or(f64::NAN);
+                if (now - seconds).abs() < 0.01 {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the motion left it at {now}, not {seconds}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        at(7.0);
+        player.deck_do(a, DeckOp::Move(Unit::Phrase, 1.0)).unwrap();
+        lands(10.0);
+        player.deck_do(a, DeckOp::Move(Unit::Phrase, -1.0)).unwrap();
+        lands(6.0);
+
+        at(7.5);
+        assert_eq!(player.deck_do(a, DeckOp::PhraseStart), Ok(()));
+        assert_eq!(starts(), [10.0], "bar 4's start not taken away");
+        at(1.0);
+        assert_eq!(
+            player.deck_do(a, DeckOp::PhraseStart),
+            Err(DeckRefused::FirstBar(a))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5511,6 +5759,11 @@ pub(crate) mod tests {
         assert_eq!(land(Some('d')), Err(DeckRefused::NotPlaying(DeckId::A)));
         player.deck_do(DeckId::A, DeckOp::Play).unwrap();
         assert_eq!(land(Some('z')), Err(DeckRefused::NoMark(DeckId::B, 'z')));
+        // **Through a's phrase starts** (#635): one on bar 4 (6 s, beat 12) puts a's phrases on
+        // beats 12 + 32k, which a plain count from beat 0 never meets.
+        player
+            .deck(DeckId::A)
+            .set_phrase_starts(&gmuse_ids::phrasing::starts_of(&[6_000]));
 
         assert_eq!(land(Some('d')), Ok(()));
         let b = player.deck(DeckId::B);
@@ -5524,9 +5777,10 @@ pub(crate) mod tests {
             "the mixing does not say it is landing"
         );
         let a_now = player.mixing().decks[0].at.unwrap() * 2.0;
+        let met = (start + 4.0 - 12.0) / 32.0;
         assert!(
-            ((start + 4.0) / 32.0 - ((start + 4.0) / 32.0).round()).abs() < 1e-9,
-            "d does not meet a phrase of a's: start {start}"
+            (met - met.round()).abs() < 1e-9 && met >= 0.0,
+            "d does not meet a phrase of a's, through its start on bar 4: start {start}"
         );
         assert!(
             start + 4.0 > a_now,

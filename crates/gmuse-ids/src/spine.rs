@@ -218,6 +218,9 @@ pub struct Recording {
     /// starts at this rather than eight.
     #[serde(default)]
     pub phrase: Option<u8>,
+    /// **Where its phrase count restarts**, in milliseconds, from whoever ranks highest — #635.
+    #[serde(default)]
+    pub phrase_starts: Vec<u32>,
     pub length: Duration,
     /// A human overruling the canonical-encoding policy. Empty almost always.
     pub pinned: Option<Ref<Encoding>>,
@@ -664,6 +667,7 @@ mod tests {
                 recorded: None,
                 bpm: None,
                 phrase: None,
+                phrase_starts: Default::default(),
                 length: Duration::from_secs(400),
                 pinned: None,
             },
@@ -786,6 +790,7 @@ mod tests {
                     recorded: None,
                     bpm: None,
                     phrase: None,
+                    phrase_starts: Default::default(),
                     length: Duration::from_secs(200),
                     pinned: None,
                 },

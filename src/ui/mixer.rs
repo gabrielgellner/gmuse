@@ -560,20 +560,24 @@ impl Overview {
 
 /// **Where a deck's phrases start**, in seconds — #530: every phrase's 1 from the grid's first
 /// downbeat, through the track; none with no grid.
-fn phrase_lines(grid: Option<&crate::audio::deck::Grid>, phrase: u8, length: f64) -> Vec<f64> {
+fn phrase_lines(
+    grid: Option<&crate::audio::deck::Grid>,
+    phrase: u8,
+    starts: &gmuse_ids::phrasing::Starts,
+    length: f64,
+) -> Vec<f64> {
     let Some(grid) = grid else {
         return Vec::new();
     };
-    let every = 4.0 * f64::from(phrase.max(1)) * grid.period();
-    let first = grid.beat_seconds(f64::from(grid.bar_phase));
-    if every <= 0.0 || length <= 0.0 {
+    if grid.period() <= 0.0 || length <= 0.0 {
         return Vec::new();
     }
-    let back = (first / every).floor();
-    (0..)
-        .map(|k| first + (k as f64 - back) * every)
-        .take_while(|at| *at < length)
-        .filter(|at| *at >= 0.0)
+    // Through the phrase starts (#635): a start is a phrase's 1 like any other.
+    gmuse_ids::phrasing::Phrasing::new(grid, phrase, starts)
+        .boundaries(grid.beats_at(0.0), grid.beats_at(length))
+        .into_iter()
+        .map(|b| grid.beat_seconds(b))
+        .filter(|at| (0.0..length).contains(at))
         .collect()
 }
 
@@ -653,14 +657,14 @@ fn waveform_lines(
             wave: rgb,
             marks: d.marks,
             mark: super::theme::rgb_of(theme.get(theme::Role::StatusPlaying).fg),
-            phrases: phrase_lines(d.grid.as_ref(), d.phrase, length),
+            phrases: phrase_lines(d.grid.as_ref(), d.phrase, &d.phrase_starts, length),
             phrase: super::theme::rgb_of(Some(super::theme::mix(
                 super::theme::BASE,
                 super::theme::rgb_of(theme.get(theme::Role::StatusDim).fg),
                 0.55,
             ))),
             length,
-            bands: waveform::phrase_bands(d.grid.as_ref(), d.phrase, 0.0, length),
+            bands: waveform::phrase_bands(d.grid.as_ref(), d.phrase, &d.phrase_starts, 0.0, length),
             runway: runway(&d, columns),
             ground: ground(theme),
         };
@@ -860,17 +864,29 @@ fn beats_between(grid: &crate::audio::deck::Grid, from: f64, to: f64) -> i64 {
 /// from the grid's first downbeat at the deck's phrase length (N-10), and a pip a bar —
 /// `11 ▮▮▮▯▯▯▯▯` — or, past eight bars, a count, `11/16`: sixteen pips did not fit a strip's
 /// beat line at an ordinary width, and were cut at eight (2026-12-05).
-pub(super) fn phrase_at(grid: &crate::audio::deck::Grid, at: f64, phrase: u8) -> String {
-    let (number, through) = phrase_parts(grid, at, phrase);
+pub(super) fn phrase_at(
+    grid: &crate::audio::deck::Grid,
+    at: f64,
+    phrase: u8,
+    starts: &gmuse_ids::phrasing::Starts,
+) -> String {
+    let (number, through) = phrase_parts(grid, at, phrase, starts);
     format!("{number} {through}")
 }
 
-/// The phrase's number, and how far through it — pips, or a count past eight bars.
-fn phrase_parts(grid: &crate::audio::deck::Grid, at: f64, phrase: u8) -> (i64, String) {
-    let (_, bar) = in_bar(grid, at);
-    let per = i64::from(phrase.max(1));
-    let number = (bar - 1).div_euclid(per) + 1;
-    let into = (bar - 1).rem_euclid(per) + 1;
+/// The phrase's number, and how far through it — pips, or a count past eight bars. **Through
+/// the phrase starts** (#635): a short phrase before one has as many pips as it has bars.
+fn phrase_parts(
+    grid: &crate::audio::deck::Grid,
+    at: f64,
+    phrase: u8,
+    starts: &gmuse_ids::phrasing::Starts,
+) -> (i64, String) {
+    let here =
+        gmuse_ids::phrasing::Phrasing::new(grid, phrase, starts).phrase_at(grid.beats_at(at));
+    let per = here.bars().round().max(1.0) as i64;
+    let number = here.number;
+    let into = (((grid.beats_at(at) - here.start) / 4.0 + 1e-6).floor() as i64 + 1).clamp(1, per);
     let through = if per <= 8 {
         let done = usize::try_from(into).unwrap_or(0);
         let left = usize::try_from(per - into).unwrap_or(0);
@@ -973,7 +989,7 @@ fn phrase_line(theme: &theme::Theme, deck: &crate::audio::mixing::Deck) -> Line<
         let at = deck.at.unwrap_or(0.0);
         // Under the beat line's pips: as far in as its tempo says.
         let tempo = format!("  {:.1} bpm  ", grid.bpm() * deck.rate);
-        let (number, through) = phrase_parts(&grid, at, deck.phrase);
+        let (number, through) = phrase_parts(&grid, at, deck.phrase, &deck.phrase_starts);
         spans.push(Span::raw(" ".repeat(tempo.chars().count())));
         spans.push(Span::styled(through, lit));
         spans.push(Span::styled(format!("  phrase {number}"), dim));
@@ -1030,22 +1046,27 @@ pub(super) fn landing(
 
 /// **A landing as it reads** — `lands on b: bar 96 · phrase 12, on its 1 ✓`, or how far it is
 /// from the nearest phrase start: `bar 94.3 · 1 bar 2 beats before phrase 12`.
-pub(super) fn landing_said(beats: f64, phrase: u8, other: char) -> String {
-    let per = f64::from(phrase.max(1)) * 4.0;
+pub(super) fn landing_said(
+    beats: f64,
+    phrasing: &gmuse_ids::phrasing::Phrasing,
+    phase: f64,
+    other: char,
+) -> String {
     let whole = (beats + 1e-6).floor();
     let (bar, beat) = (
         whole.div_euclid(4.0) as i64 + 1,
         whole.rem_euclid(4.0) as i64 + 1,
     );
-    // The nearest phrase start, and how far from it in whole beats.
-    let before = (beats / per).ceil() * per;
-    let after = (beats / per).floor() * per;
+    // The nearest phrase start, through the phrase starts (#635), and how far from it.
+    let here = phrasing.phrase_at(beats + phase);
+    let (after, before) = (here.start - phase, here.end - phase);
     let (start, ahead) = if before - beats <= beats - after {
         (before, before - beats)
     } else {
         (after, beats - after)
     };
-    let number = (start / per).round() as i64 + 1;
+    let number = phrasing.phrase_at(start + phase).number;
+    let per = (phrasing.every() / 4.0).round() as u8;
     let off = (ahead + 1e-6).floor() as i64;
     if off == 0 {
         return format!("lands on {other}: bar {bar} · phrase {number}, on its 1 ✓");
@@ -1053,7 +1074,7 @@ pub(super) fn landing_said(beats: f64, phrase: u8, other: char) -> String {
     let side = if start > beats { "before" } else { "after" };
     format!(
         "lands on {other}: bar {bar}.{beat} · {} {side} phrase {number}",
-        span(off, phrase)
+        span(off, per)
     )
 }
 
@@ -1094,8 +1115,19 @@ fn landing_lines(
     let Some(at) = landing(&mixing.decks[x], &mixing.decks[y], mixing.sync_bars) else {
         return (Line::default(), Line::default());
     };
+    let Some(grid) = mixing.decks[y].grid else {
+        return (Line::default(), Line::default());
+    };
+    let phrasing = gmuse_ids::phrasing::Phrasing::new(
+        &grid,
+        mixing.decks[y].phrase,
+        &mixing.decks[y].phrase_starts,
+    );
     let land = Line::from(Span::styled(
-        format!("  {}", landing_said(at, mixing.decks[y].phrase, other)),
+        format!(
+            "  {}",
+            landing_said(at, &phrasing, f64::from(grid.bar_phase), other)
+        ),
         text,
     ));
     let plan = plan_said(at, &mixing.decks[y], other)
@@ -1219,18 +1251,29 @@ mod tests {
     fn where_a_deck_is_in_its_phrases() {
         let deck = at_120();
         let grid = deck.grid.unwrap();
-        assert_eq!(phrase_at(&grid, 10.2, 8), "1 ▮▮▮▮▮▮▯▯");
-        assert_eq!(phrase_at(&grid, 10.2, 32), "1 6/32");
+        assert_eq!(phrase_at(&grid, 10.2, 8, &Default::default()), "1 ▮▮▮▮▮▮▯▯");
+        assert_eq!(phrase_at(&grid, 10.2, 32, &Default::default()), "1 6/32");
         assert_eq!(
-            phrase_at(&grid, 10.2, 16),
+            phrase_at(&grid, 10.2, 16, &Default::default()),
             "1 6/16",
             "past eight bars, a count"
         );
         assert_eq!(
-            phrase_at(&grid, 16.1, 8),
+            phrase_at(&grid, 16.1, 8, &Default::default()),
             "2 ▮▯▯▯▯▯▯▯",
             "bar 9 is the second phrase's first"
         );
+        // **A short phrase before a start** (#635): a start on bar 4 (6 s) makes bars 1–3 a
+        // phrase of three — three pips, full in bar 3 — and bar 4 phrase 2's first; bar 9 is
+        // no longer a phrase's first.
+        let started = gmuse_ids::phrasing::starts_of(&[6_000]);
+        assert_eq!(
+            phrase_at(&grid, 5.0, 8, &started),
+            "1 ▮▮▮",
+            "the short phrase"
+        );
+        assert_eq!(phrase_at(&grid, 7.0, 8, &started), "2 ▮▯▯▯▯▯▯▯");
+        assert_eq!(phrase_at(&grid, 16.1, 8, &started), "2 ▮▮▮▮▮▮▯▯");
         assert_eq!(bar_of_last(&grid, 10.2, Some(300.0)), "6/151");
         assert_eq!(bar_of_last(&grid, 10.2, None), "6");
     }
@@ -1305,9 +1348,21 @@ mod tests {
         let (x, y) = landing_pair(36.0);
         let at = landing(&x, &y, true).expect("a landing");
         assert!((at - 96.0).abs() < 1e-6, "{at}");
+        let plain = gmuse_ids::phrasing::Phrasing::new(&y.grid.unwrap(), 8, &Default::default());
         assert_eq!(
-            landing_said(at, 8, 'a'),
+            landing_said(at, &plain, 0.0, 'a'),
             "lands on a: bar 25 · phrase 4, on its 1 ✓"
+        );
+        // **Through a phrase start** (#635): one on a's bar 3 (beat 8) puts its phrases on 8,
+        // 40, 72, 104 — so 96 is two bars before phrase 5, not on phrase 4's 1.
+        let started = gmuse_ids::phrasing::Phrasing::new(
+            &y.grid.unwrap(),
+            8,
+            &gmuse_ids::phrasing::starts_of(&[4_000]),
+        );
+        assert_eq!(
+            landing_said(at, &started, 0.0, 'a'),
+            "lands on a: bar 25.1 · 2 bars before phrase 5"
         );
 
         let (x, mut y) = landing_pair(36.0);
@@ -1318,7 +1373,7 @@ mod tests {
             "the synced start did not wait for a's 1: {at}"
         );
         assert_eq!(
-            landing_said(at, 8, 'a'),
+            landing_said(at, &plain, 0.0, 'a'),
             "lands on a: bar 26.1 · 1 bar after phrase 4"
         );
 
@@ -1373,8 +1428,11 @@ mod tests {
             bar_phase: 1,
             analyser: 1,
         };
-        assert_eq!(phrase_lines(Some(&grid), 8, 40.0), [0.5, 16.5, 32.5]);
-        assert!(phrase_lines(None, 8, 40.0).is_empty());
+        assert_eq!(
+            phrase_lines(Some(&grid), 8, &Default::default(), 40.0),
+            [0.5, 16.5, 32.5]
+        );
+        assert!(phrase_lines(None, 8, &Default::default(), 40.0).is_empty());
     }
 
     /// **Every other phrase is shaded, and the runway washed, behind the waveform** — #625. A
@@ -1390,8 +1448,21 @@ mod tests {
             bar_phase: 0,
             analyser: 1,
         };
-        let bands = super::super::waveform::phrase_bands(Some(&grid), 8, 0.0, 64.0);
+        let bands =
+            super::super::waveform::phrase_bands(Some(&grid), 8, &Default::default(), 0.0, 64.0);
         assert_eq!(bands, [(16.0, 32.0), (48.0, 64.0)]);
+        // **Through a phrase start** (#635): one on bar 4 (6 s) makes phrase 1 three bars, so the
+        // even phrases are 6–22 s and 38–54 s.
+        assert_eq!(
+            super::super::waveform::phrase_bands(
+                Some(&grid),
+                8,
+                &gmuse_ids::phrasing::starts_of(&[6_000]),
+                0.0,
+                64.0
+            ),
+            [(6.0, 22.0), (38.0, 54.0)]
+        );
         let strip = Overview {
             columns: 4,
             cell: super::super::waveform::Cell {

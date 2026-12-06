@@ -277,6 +277,9 @@ pub struct Catalogue {
     /// **Every basis's phrase, in bars, per recording** — #538, kept as the tempos are;
     /// [`Catalogue::phrase`] is the answer.
     pub phrases: BTreeMap<Id<Recording>, BTreeMap<crate::model::reference::Source, u8>>,
+    /// **Every basis's phrase starts, per recording** — #635, kept as the phrases are;
+    /// [`Catalogue::phrase_starts`] is the answer.
+    pub phrase_starts: BTreeMap<Id<Recording>, BTreeMap<crate::model::reference::Source, Vec<u32>>>,
     /// Cutoff and the analyser that found it, per encoding.
     pub measurements: BTreeMap<Id<Encoding>, Spectrum>,
     /// **Where each file's beats fall** — #442, per encoding.
@@ -1228,6 +1231,17 @@ pub(crate) fn apply_one(cat: &mut Catalogue, stamp: &Stamp, fact: &Fact) {
                 .or_default()
                 .insert(*basis, *bars);
         }
+        // **As the phrase is** (#635): the latest list per basis.
+        Fact::RecordingPhraseStartsAsserted {
+            recording,
+            starts_ms,
+            basis,
+        } => {
+            cat.phrase_starts
+                .entry(cat.merges.resolve(*recording))
+                .or_default()
+                .insert(*basis, starts_ms.clone());
+        }
     }
 }
 
@@ -1356,6 +1370,16 @@ impl Catalogue {
             .get(&self.merges.resolve(recording))?
             .last_key_value()
             .map(|(_, bpm)| *bpm)
+    }
+
+    /// **Where the phrase count restarts, from whoever ranks highest** — #635, as
+    /// [`Catalogue::phrase`]. Empty where nobody said.
+    pub fn phrase_starts(&self, recording: Id<Recording>) -> Vec<u32> {
+        self.phrase_starts
+            .get(&self.merges.resolve(recording))
+            .and_then(|by| by.last_key_value())
+            .map(|(_, starts)| starts.clone())
+            .unwrap_or_default()
     }
 
     /// **The phrase in bars, from whoever ranks highest** — #538, as [`Catalogue::tempo`].
@@ -1826,6 +1850,56 @@ mod merge_tests {
         // **Both kept**, so a reader can say who said what.
         assert_eq!(cat.tempos.get(&song).map(|t| t.len()), Some(2));
         assert_eq!(cat.tempo(rec(3)), None, "nobody said, so no tempo");
+    }
+
+    /// **Phrase starts are folded as the phrase is** — #635: a person's list outranks an
+    /// analyser's said after it, the latest of a person's replaces the earlier whole — an
+    /// empty one too, which is how the last start is taken away — and the built library carries
+    /// the answer to a load.
+    #[test]
+    fn phrase_starts_answer_by_rank_then_by_latest() {
+        use crate::model::reference::Source;
+        let (song, other) = (rec(1), rec(2));
+        let said = |recording, starts_ms: &[u32], basis| Fact::RecordingPhraseStartsAsserted {
+            recording,
+            starts_ms: starts_ms.to_vec(),
+            basis,
+        };
+        let cat = fold(&log([
+            Fact::RecordingCatalogued {
+                recording: song,
+                title: "After Dark".into(),
+                artist: Id::derived(b"someone"),
+            },
+            said(song, &[5_900], Source::Manual),
+            said(song, &[1_000, 2_000], Source::Inferred),
+            said(other, &[4_000], Source::Manual),
+            said(other, &[], Source::Manual),
+        ]));
+        assert_eq!(
+            cat.phrase_starts(song),
+            [5_900],
+            "an analyser outranked a person"
+        );
+        assert!(
+            cat.phrase_starts(other).is_empty(),
+            "taking the last away was not kept"
+        );
+        assert!(cat.phrase_starts(rec(3)).is_empty());
+        let library = crate::model::seam::Librarian::from_catalogue(&cat);
+        assert!(
+            library.spine.recordings.contains_key(&song),
+            "the fixture is not built"
+        );
+        assert_eq!(
+            library
+                .spine
+                .recordings
+                .get(&song)
+                .map(|r| r.phrase_starts.clone()),
+            Some(vec![5_900]),
+            "the built library lost the starts"
+        );
     }
 
     /// **A kept phrase is folded as the tempo is** — #538: a person's sixteen outranks an

@@ -2313,7 +2313,13 @@ fn keep_phrase(ui: &mut Ui, ctx: &Context<'_>, bars: Option<u8>) {
     }
     let bars = bars.unwrap_or(d.phrase);
     let now = crate::history::now_ms();
-    let recorded = record(ui, now, move |log| log.keep_phrase(now, recording, bars));
+    // **And where its phrases start** (#635), the whole list as the deck has it — an empty one
+    // too, so taking the last start away and keeping is kept.
+    let starts = gmuse_ids::phrasing::ms_of(&d.phrase_starts);
+    let recorded = record(ui, now, move |log| {
+        log.keep_phrase(now, recording, bars);
+        log.keep_phrase_starts(now, recording, starts);
+    });
     if recorded == Recorded::Not {
         ui.notify("no library to keep it in");
         return;
@@ -2322,7 +2328,12 @@ fn keep_phrase(ui: &mut Ui, ctx: &Context<'_>, bars: Option<u8>) {
         .as_ref()
         .map(|(_, name)| name.clone())
         .unwrap_or_else(|| format!("deck {}'s track", deck.label()));
-    ui.notify(format!("{name}: kept at {bars} bars a phrase"));
+    let restarts = d.phrase_starts.iter().flatten().count();
+    ui.notify(match restarts {
+        0 => format!("{name}: kept at {bars} bars a phrase"),
+        1 => format!("{name}: kept at {bars} bars a phrase, with a phrase start"),
+        n => format!("{name}: kept at {bars} bars a phrase, with {n} phrase starts"),
+    });
 }
 
 /// Write the history if anything changed. Failures are logged, never shown:
@@ -15633,6 +15644,7 @@ pub(crate) mod tests {
             keylock: false,
             armed: false,
             landing: false,
+            phrase_starts: Default::default(),
             recording: None,
             marks: Default::default(),
             trim: 0.0,
@@ -15910,6 +15922,7 @@ pub(crate) mod tests {
             keylock: false,
             armed: false,
             landing: false,
+            phrase_starts: Default::default(),
             recording: None,
             marks: Default::default(),
             trim: 0.0,
@@ -19591,6 +19604,7 @@ pub(crate) mod tests {
         const PURE: &[&str] = &[
             "rate",
             "keep_phrase",
+            "keep_phrase_starts",
             "play_maybe",
             "name_collection",
             "add_to_collection",
@@ -20336,6 +20350,7 @@ pub(crate) mod tests {
         mixing.mode = crate::audio::Mode::Dj;
         mixing.decks[0].recording = Some(recording);
         mixing.decks[0].phrase = 32;
+        mixing.decks[0].phrase_starts = gmuse_ids::phrasing::starts_of(&[5_900]);
         *noted.3.lock().unwrap() = Some(mixing);
         let ctx = Context {
             library: lib_of(&store),
@@ -20392,6 +20407,26 @@ pub(crate) mod tests {
             kept(&ui),
             [(16, Source::Manual), (32, Source::Manual)],
             "the deck's own phrase was not the one kept"
+        );
+        // **And its phrase starts** (#635), with each keep.
+        let starts: Vec<Vec<u32>> = ui
+            .desk
+            .records()
+            .expect("a live desk answers")
+            .iter()
+            .filter_map(|r| match &r.fact {
+                crate::facts::Fact::RecordingPhraseStartsAsserted {
+                    recording: on,
+                    starts_ms,
+                    ..
+                } if *on == recording => Some(starts_ms.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            starts,
+            [vec![5_900], vec![5_900]],
+            "the starts were not kept"
         );
 
         noted.3.lock().unwrap().as_mut().unwrap().decks[0].recording = None;

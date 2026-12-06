@@ -1385,6 +1385,7 @@ fn start_mix(player: &PlayerHandle, held: &Held, onto: crate::audio::deck::DeckI
                     trim_db: 20.0 * gain.max(1e-6).log10(),
                     recording: Some(cue.recording),
                     phrase: cue.phrase,
+                    phrase_starts: gmuse_ids::phrasing::starts_of(&cue.phrase_starts),
                 },
             );
         }
@@ -2140,6 +2141,7 @@ mod tests {
             tempo: None,
             grid: None,
             phrase: None,
+            phrase_starts: Default::default(),
         }
     }
 
