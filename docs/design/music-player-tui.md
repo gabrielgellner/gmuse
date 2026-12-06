@@ -7042,3 +7042,27 @@ Read these for the audio plumbing. None of them implement cmus's library model �
   The controller runs in the engine process, on its own thread, because performance input never uses the socket (§9.1);
   `--midi=false` leaves the device alone, and an engine started with `--null-audio` does not take it unless asked.
   `docs/design/midi.md`.
+
+- **2026-12-06** **The editor scrolls smooth by direct placements, not by sending a picture a frame (#529).** Scrolling
+  under a moving target (`zz`), the editor's waveform stepped a whole column at a time — at a phrase a page, sixteen
+  seconds across the screen, nine steps a second of a whole character, which the author saw as a chug against everything
+  else. Text moves a cell at a time, and a placeholder is text.
+  - **What #529 assumed, and what was measured instead.** It proposed a fresh picture each frame over shared memory.
+    Before that, cheaper routes were tried on kitty itself: a virtual placement's crop (`x`, `w` on `U=1`) is ignored —
+    at creation and when re-placed, three ways (measured, a striped picture that did not move) — so placeholders cannot
+    move by less than a cell. A **direct placement's** crop and its offset within its first cell do work: re-placing one
+    by id moved it a pixel at a time, by a command of a few dozen bytes and no pixels.
+  - **So**: while scrolling under a moving target and nothing floats over the view, the two pages the screen spans are
+    placed directly, at their own size, cropped to where the screen starts in them to the pixel; the cells beneath are
+    written blank; the playhead and ghost are their lines alone, so the waveform glides under a playhead held still; and
+    the ruler's numbers are drawn in pixels and placed the same way, since text numbers lurched against it (the author's
+    choice, over keeping text). Below the text (`z=-1`), redone each frame, and taken away by any frame that does not
+    ask — paused, paging, another view, or a picker, help, the `:` line or a chord's hint over it, where the columns
+    step as before.
+  - **Cost, measured on the running view at 60 frames a second**: the view 17% of a core against 13% stepping, kitty
+    10.8% against 10.4%. DJ mode is not background; listen mode does not scroll this way.
+  - **The two ways of showing a page never share an image.** Taking a direct placement away by its image took the
+    placeholder's with it in a first version — the right page vanished under a picker — so the placed pages are sent
+    again under ids of their own. And under anything floating, every placeholder cell now says where it is: a run naming
+    its column only in its first cell (#567) drew the rest of a row wrong once a picker replaced the cells it was
+    counted from, which was so before this change too.

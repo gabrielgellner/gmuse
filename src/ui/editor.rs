@@ -32,6 +32,14 @@ const ROWS_BELOW: u16 = 3;
 const MAP_ROWS: u16 = 1;
 /// The whole track's picture; its playhead cell is the next id.
 pub const MAP_ID: u32 = PAGE_ID + 8;
+/// **The two pages' rulers in pixels** (#529), while scrolling smooth: the even page's, and
+/// the odd's next.
+pub const RULER_ID: u32 = PAGE_ID + 4;
+/// **The two pages again, for placing directly** (#529): the same pixels as `PAGE_ID`'s and
+/// `PAGE_ID + 3`'s under ids of their own. Taking a direct placement away by its image took the
+/// placeholder's with it (measured: the right page vanished once a picker opened over a smooth
+/// scroll), so the two ways of showing a page never share an image.
+pub const SMOOTH_ID: u32 = PAGE_ID + 6;
 /// A page with no grid, in seconds.
 const SECONDS_A_PAGE: f64 = 16.0;
 
@@ -401,6 +409,148 @@ pub fn cell_of(page: &Picture, cell: Cell, column: usize, lines: &[waveform::Lin
     }
 }
 
+/// **Digits, five pixels by seven** — #529, the ruler's numbers drawn as pixels so they glide
+/// with the waveform: text moves a whole cell at a time and lurched against it. Each row of a
+/// digit is five bits, the leftmost the highest.
+const DIGITS: [[u8; 7]; 10] = [
+    [
+        0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+    ],
+    [
+        0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+    ],
+    [
+        0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+    ],
+    [
+        0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+    ],
+    [
+        0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+    ],
+    [
+        0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+    ],
+    [
+        0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+    ],
+    [
+        0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+    ],
+    [
+        0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+    ],
+    [
+        0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+    ],
+];
+
+/// **A page's ruler in pixels** — #529: each bar's number over its downbeat, as the text ruler
+/// says them (#450, #633), drawn into an image as wide as the page's and a row tall, to be
+/// placed and cropped as the page is, so a number moves with its bar line to the pixel. Every
+/// `step`th bar, the least power of two whose stretch holds a number and its gap, as the text
+/// ruler's are. A number whose bar is before the page and runs into it is drawn too, clipped,
+/// so one crossing the seam between two pages is whole across it.
+pub fn ruler_picture(
+    window: Window,
+    grid: Option<Grid>,
+    columns: usize,
+    cell: Cell,
+    ink: [u8; 3],
+) -> Picture {
+    let (width, height) = (columns * cell.across, cell.down);
+    let mut rgba = vec![0u8; width * height * 4];
+    let Some(grid) = grid else {
+        return Picture {
+            width,
+            height,
+            rgba,
+            columns,
+            rows: 1,
+        };
+    };
+    let scale = (height * 13 / 20 / 7).max(1);
+    let (glyph, gap) = (6 * scale, 3 * scale);
+    let per_second = width as f64 / window.length.max(f64::MIN_POSITIVE);
+    let per_bar = 4.0 * grid.period() * per_second;
+    let phase = f64::from(grid.bar_phase);
+    let last = ((grid.beats_at(window.start + window.length) - phase) / 4.0).floor() as i64;
+    let widest = format!("{}", last.max(1) + 1).len();
+    let mut step = 1i64;
+    while per_bar * (step as f64) < (widest * glyph + gap) as f64 && step < 1 << 20 {
+        step *= 2;
+    }
+    // From a label's width before the page, so one running into it from the last is drawn.
+    let reach = (widest * glyph) as f64 / per_second;
+    let first = ((grid.beats_at(window.start - reach) - phase) / 4.0).ceil() as i64;
+    let top = height.saturating_sub(7 * scale) / 2;
+    for bar in (first..=last).filter(|b| b.rem_euclid(step) == 0) {
+        let at = grid.beat_seconds(bar as f64 * 4.0 + phase);
+        let x0 = ((at - window.start) * per_second).round() as i64 + scale as i64 * 2;
+        for (i, ch) in format!("{}", bar + 1).chars().enumerate() {
+            let rows = DIGITS[ch.to_digit(10).unwrap_or(0) as usize];
+            for (ry, bits) in rows.iter().enumerate() {
+                for rx in 0..5 {
+                    if bits & (0b10000 >> rx) == 0 {
+                        continue;
+                    }
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            let x = x0 + (i * glyph + rx * scale + dx) as i64;
+                            let y = top + ry * scale + dy;
+                            if x < 0 || x as usize >= width || y >= height {
+                                continue;
+                            }
+                            let p = (y * width + x as usize) * 4;
+                            rgba[p..p + 3].copy_from_slice(&ink);
+                            rgba[p + 3] = 255;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Picture {
+        width,
+        height,
+        rgba,
+        columns,
+        rows: 1,
+    }
+}
+
+/// **Where the screen cuts the two pages** (#529): `into`, how far into the left page the screen
+/// starts as a fraction of it, as the pixel the left page's crop starts at — and, where the
+/// right page shows at all, the cell its first pixel falls in and how far into that cell. A page
+/// is as wide as the screen, so the right page shows exactly the left page's cut.
+fn split(into: f64, width: usize, cell: usize) -> (usize, Option<(usize, usize)>) {
+    let cut = ((into * width as f64).round().max(0.0) as usize).min(width);
+    let edge = width - cut;
+    (
+        cut,
+        (cut > 0).then(|| (edge / cell.max(1), edge % cell.max(1))),
+    )
+}
+
+/// **How soon a smooth scroll asks for its next frame** (#529): sixty a second, the rate a
+/// display refreshes at, so the waveform moves at every refresh rather than every few.
+const SMOOTH_FRAME: f64 = 1.0 / 60.0;
+
+/// **Lines across clear cells** — #529: a marker's cells with nothing behind its lines, for a
+/// waveform placed below them to show through.
+pub fn lines_alone(cells: usize, height: usize, cell: Cell, lines: &[waveform::Line]) -> Picture {
+    let width = cells * cell.across;
+    let mut rgba = vec![0u8; width * height * 4];
+    waveform::ink_across(&mut rgba, width, cell, height, lines);
+    Picture {
+        width,
+        height,
+        rgba,
+        columns: cells,
+        rows: height / cell.down.max(1),
+    }
+}
+
 /// **A marker's cells** (#640): the screen columns `from` to `to`, and each line in them — its
 /// pixel on the screen, and whether it is the playhead, which is drawn over the ghost.
 struct Marker {
@@ -508,7 +658,25 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
     // one column of a page already drawn.
     let column_seconds = window.length / columns.max(1) as f64;
     let scrolling = ui.editor_follow.get() == Follow::Scroll && zoom != Zoom::Whole;
-    let screen = if scrolling {
+    let moving = if focus.ghost() {
+        d.ghost_playing
+    } else {
+        d.playing
+    };
+    // **Smooth, a pixel at a time** (#529): scrolling under a moving target the pages are placed
+    // directly and cropped to where the screen is to the pixel, so the waveform glides under a
+    // playhead held still — rather than stepping a whole column, nine times a second at a phrase
+    // a page. Not under anything floating over the view: a direct placement is below the text,
+    // and a menu's blank cells would show it through, so then the columns step as before.
+    let covered =
+        ui.picker.is_some() || ui.help.is_some() || ui.prompt.is_some() || !ui.pending.is_empty();
+    let smooth = ui.graphics && scrolling && moving && !covered;
+    let screen = if smooth {
+        Window {
+            start: target - window.length / 2.0,
+            length: window.length,
+        }
+    } else if scrolling {
         let left = target - window.length / 2.0;
         let origin = window.start;
         Window {
@@ -519,13 +687,10 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         window
     };
     // **When the screen next steps** (#569), scrolling under a moving target: at each half
-    // column, where the rounding above turns over.
-    let moving = if focus.ghost() {
-        d.ghost_playing
-    } else {
-        d.playing
-    };
-    if scrolling && moving {
+    // column, where the rounding above turns over — or, smooth, at the next frame.
+    if smooth {
+        ui.step_in(SMOOTH_FRAME);
+    } else if scrolling && moving {
         let v = (target - window.length / 2.0 - window.start) / column_seconds;
         let next = (v + 0.5).floor() + 0.5;
         ui.step_in((next - v) * column_seconds / d.rate.max(0.01));
@@ -641,7 +806,9 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         // Each page shown, drawn once and kept: its key, its picture, its id.
         let mut drawn: Vec<(f64, u64, Picture, u32)> = Vec::with_capacity(2);
         for k in [first, first + 1.0] {
-            if !shown.iter().any(|(page, _)| *page == k) {
+            // Smooth, both pages are placed whatever the columns name: the right one's first
+            // pixels show before a whole column of it would.
+            if !smooth && !shown.iter().any(|(page, _)| *page == k) {
                 continue;
             }
             let page = page_of(page_at(k));
@@ -667,7 +834,10 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
             } else {
                 PAGE_ID + 3
             };
-            ui.pictures.borrow_mut().want(id, key, || picture.clone());
+            // Smooth, the placed copy is sent instead (#529); stepping, this one.
+            if !smooth {
+                ui.pictures.borrow_mut().want(id, key, || picture.clone());
+            }
             drawn.push((k, key, picture, id));
         }
         // The moving lines: the ghost under, the playhead over, sharing a cell when they meet.
@@ -676,7 +846,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         // drawn at its own pixel it crept across the middle cell and snapped back at every step,
         // which reads as a pulse. Every line moves by the target's offset, so the target is the
         // middle and anything else is where it is against it.
-        let drift = if scrolling {
+        let drift = if scrolling && !smooth {
             screen
                 .pixel(target, across)
                 .map_or(0, |x| x as i64 - (across / 2) as i64)
@@ -736,6 +906,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
                 };
                 let mut parts: Vec<(&Picture, usize)> = Vec::with_capacity(3);
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                smooth.hash(&mut hasher);
                 for &(k, page_column) in &shown[*from..=*to] {
                     let Some((_, key, picture, _)) = drawn.iter().find(|(p, ..)| *p == k) else {
                         continue;
@@ -757,15 +928,103 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
                 inked.sort_by_key(|(_, head)| *head);
                 let inked: Vec<waveform::Line> = inked.into_iter().map(|(l, _)| l).collect();
                 inked.hash(&mut hasher);
-                pictures.want(id, hasher.finish(), || cells_of(&parts, ui.cell, &inked));
+                // **Smooth, only the lines** (#529): clear around them, so the waveform placed
+                // below shows through and glides while they hold still.
+                pictures.want(id, hasher.finish(), || {
+                    if smooth {
+                        lines_alone(to - from + 1, rows * ui.cell.down, ui.cell, &inked)
+                    } else {
+                        cells_of(&parts, ui.cell, &inked)
+                    }
+                });
                 for c in *from..=*to {
                     overrides.push((c, id, c - from));
                 }
             }
+            // **The two pages, placed to the pixel** (#529): the left cropped from where the
+            // screen starts in it, the right from its first pixel, where the left one ends.
+            if smooth {
+                let cell = ui.cell.across;
+                let (width, height) = (columns * cell, rows * ui.cell.down);
+                let (cut, seam) = split(
+                    (screen.start - page_at(first).start) / window.length,
+                    width,
+                    cell,
+                );
+                let origin = wave_place.x + 1;
+                // Each page, and its ruler on the row above cut the same way (#529).
+                let ruler_ink = rgb(theme::Role::StatusDim);
+                let mut place = |k: f64, column: u16, offset: u16, crop_x: usize, crop_w: usize| {
+                    // The placed copy, even and odd as the pages are, sent here.
+                    let Some((_, key, picture, page)) = drawn.iter().find(|(p, ..)| *p == k) else {
+                        return;
+                    };
+                    let even = *page == PAGE_ID;
+                    let id = if even { SMOOTH_ID } else { SMOOTH_ID + 1 };
+                    pictures.want(id, *key, || picture.clone());
+                    pictures.place(crate::ui::graphics::Placement {
+                        id,
+                        column,
+                        row: wave_place.y,
+                        offset,
+                        crop_x: crop_x as u32,
+                        crop_w: crop_w as u32,
+                        crop_h: height as u32,
+                    });
+                    let ruler = if even { RULER_ID } else { RULER_ID + 1 };
+                    let window = page_at(k);
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    (window.start.to_bits(), window.length.to_bits(), d.grid).hash(&mut h);
+                    (columns, ui.cell, ruler_ink).hash(&mut h);
+                    pictures.want(ruler, h.finish(), || {
+                        ruler_picture(window, d.grid, columns, ui.cell, ruler_ink)
+                    });
+                    pictures.place(crate::ui::graphics::Placement {
+                        id: ruler,
+                        column,
+                        row: ruler_place.y,
+                        offset,
+                        crop_x: crop_x as u32,
+                        crop_w: crop_w as u32,
+                        crop_h: ui.cell.down as u32,
+                    });
+                };
+                place(first, origin, 0, cut, width - cut);
+                if let Some((column, offset)) = seam {
+                    place(first + 1.0, origin + column as u16, offset as u16, 0, cut);
+                }
+            }
+        }
+        // **Smooth, the cells are blank** (#529) but for the lines' own: the pages are placed
+        // below the text, and a placeholder over them would cover what they show.
+        if smooth {
+            for row in 0..rows {
+                let mut spans = vec![Span::raw(" ")];
+                let mut blank = 0;
+                for c in 0..columns {
+                    match overrides.iter().find(|(at, ..)| *at == c) {
+                        Some((_, id, within)) => {
+                            if blank > 0 {
+                                spans.push(Span::raw(" ".repeat(blank)));
+                                blank = 0;
+                            }
+                            spans.push(Span::styled(
+                                placeholder_cells(row, *within..*within + 1),
+                                Style::new().fg(id_color(*id)),
+                            ));
+                        }
+                        None => blank += 1,
+                    }
+                }
+                if blank > 0 {
+                    spans.push(Span::raw(" ".repeat(blank)));
+                }
+                lines.push(Line::from(spans));
+            }
         }
         // **Runs of one image's columns, as text**: a page's placeholders name its own columns,
         // so a screen that scrolls only renames them.
-        for row in 0..rows {
+        for row in (0..rows).filter(|_| !smooth) {
             let mut spans = vec![Span::raw(" ")];
             let mut c = 0;
             while c < columns {
@@ -789,10 +1048,24 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
                     .iter()
                     .find(|(p, ..)| *p == k)
                     .map_or(PAGE_ID, |(.., id)| *id);
-                spans.push(Span::styled(
-                    placeholder_cells(row, from..from + (until - c)),
-                    Style::new().fg(id_color(id)),
-                ));
+                // **Under something floating, every cell says where it is**: a run names its
+                // column only in its first cell (#567) and the terminal takes the rest from the
+                // cell to its left — which a picker over the middle of the row replaces, and the
+                // rest of the waveform drew from the wrong place (seen: everything right of the
+                // picker's edge without its waveform). Spelled out only while covered.
+                if covered {
+                    for at in from..from + (until - c) {
+                        spans.push(Span::styled(
+                            placeholder_cells(row, at..at + 1),
+                            Style::new().fg(id_color(id)),
+                        ));
+                    }
+                } else {
+                    spans.push(Span::styled(
+                        placeholder_cells(row, from..from + (until - c)),
+                        Style::new().fg(id_color(id)),
+                    ));
+                }
                 c = until;
             }
             lines.push(Line::from(spans));
@@ -804,7 +1077,13 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         lines = text_page(&peaks, rows, theme, head, ghost);
     }
     let page = page_of(screen);
-    frame.render_widget(Paragraph::new(ruler(&page, columns, theme)), ruler_place);
+    // **Smooth, the ruler is the placed one** (#529), drawn in pixels below a blank row.
+    let ruler_line = if smooth {
+        Line::from(" ".repeat(columns + 1))
+    } else {
+        ruler(&page, columns, theme)
+    };
+    frame.render_widget(Paragraph::new(ruler_line), ruler_place);
     frame.render_widget(Paragraph::new(lines), wave_place);
     // **The whole track under it, the page lit on it** (#547): where you are, at a glance.
     if let Some(whole) = ctx.player.and_then(|p| p.deck_overview(deck)) {
@@ -1388,6 +1667,80 @@ mod tests {
             p.rgba[(16 * p.width + 23) * 4..][..3],
             [3, 3, 3],
             "the third cell is not cut from the page's column 5"
+        );
+    }
+
+    /// **The screen splits between two pages to the pixel** — #529. A page of 160 pixels in
+    /// cells of 8: starting on the left page's first pixel the right page does not show; a
+    /// quarter in, the left is cropped from pixel 40 and the right begins at pixel 120 — cell 15,
+    /// its first pixel — and at 0.3 from pixel 48, the right at 112, cell 14 exactly; at 0.31,
+    /// pixel 50, the right at 110, two pixels into cell 13. The instrument is the left crop and
+    /// the right start always summing to the page.
+    #[test]
+    fn the_screen_splits_between_two_pages_to_the_pixel() {
+        assert_eq!(split(0.0, 160, 8), (0, None));
+        assert_eq!(split(0.25, 160, 8), (40, Some((15, 0))));
+        assert_eq!(split(0.3, 160, 8), (48, Some((14, 0))));
+        assert_eq!(split(0.31, 160, 8), (50, Some((13, 6))));
+        for into in [0.1, 0.37, 0.5, 0.99] {
+            let (cut, seam) = split(into, 160, 8);
+            let (column, offset) = seam.expect("a right page");
+            assert_eq!(
+                column * 8 + offset + cut,
+                160,
+                "at {into} the two pages do not meet"
+            );
+        }
+    }
+
+    /// **The ruler's numbers are drawn at their bars, and across the seam** — #529. A page of
+    /// 16 s at 120 in sixteen 8-pixel cells: a bar every 16 pixels, each number two pixels after
+    /// its line. Bar 2 (2 s) has its `2` from pixel 18; nothing is lit between bars 1's and 2's
+    /// numbers. A page starting at 18.5 s still draws bar 10's `10`, which began half a second
+    /// before it, from its first pixel: so a number crossing the seam between two pages is whole.
+    #[test]
+    fn the_rulers_numbers_are_drawn_at_their_bars_and_across_the_seam() {
+        let grid = Some(Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 0,
+            bar_phase: 0,
+            analyser: 1,
+        });
+        let cell = Cell::default();
+        let lit =
+            |p: &Picture, x: usize| (0..p.height).any(|y| p.rgba[(y * p.width + x) * 4 + 3] > 0);
+        let page = ruler_picture(
+            Window {
+                start: 0.0,
+                length: 16.0,
+            },
+            grid,
+            16,
+            cell,
+            [9, 9, 9],
+        );
+        assert_eq!((page.width, page.height), (128, 16));
+        assert!(
+            lit(&page, 18) || lit(&page, 19),
+            "bar 2's number is not at its line"
+        );
+        assert!(
+            !(10..16).any(|x| lit(&page, x)),
+            "between bar 1's number and bar 2's is lit"
+        );
+        let after = ruler_picture(
+            Window {
+                start: 18.5,
+                length: 16.0,
+            },
+            grid,
+            16,
+            cell,
+            [9, 9, 9],
+        );
+        assert!(
+            (0..4).any(|x| lit(&after, x)),
+            "bar 10's number, begun before the page, is cut off"
         );
     }
 

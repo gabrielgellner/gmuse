@@ -1668,6 +1668,13 @@ where
     if ui.graphics && ui.pictures.borrow().pending() {
         ui.pictures.borrow_mut().send(terminal.backend_mut())?;
     }
+    // **And the direct placements it asked for** (#529), after the images they show, in the same
+    // update — or the ones it no longer asks for taken away.
+    if ui.graphics {
+        ui.pictures
+            .borrow_mut()
+            .place_frame(terminal.backend_mut())?;
+    }
     write!(terminal.backend_mut(), "{END_FRAME}")?;
     io::Write::flush(terminal.backend_mut())
 }
@@ -17316,16 +17323,25 @@ pub(crate) mod tests {
         follow_the_meters(&mut ui, &ctx);
         execute(&mut ui, &ctx, Command::Mode(crate::cmd::Mode::Transport));
         let at = |t: f64| noted.3.lock().unwrap().as_mut().unwrap().decks[0].at = Some(t);
+        // What a frame sends: the pictures, then the direct placements (#529).
         let sent = |ui: &Ui| {
             let _ = render(ui, &ctx, 130, 34);
             let mut out = Vec::new();
             ui.pictures.borrow_mut().send(&mut out).unwrap();
+            ui.pictures.borrow_mut().place_frame(&mut out).unwrap();
             String::from_utf8(out).unwrap()
         };
+        // **Playing, the pages are placed directly** (#529): their own ids, even and odd.
         let (even, odd) = (
-            format!("i={},", editor::PAGE_ID),
-            format!("i={},", editor::PAGE_ID + 3),
+            format!(",i={},c=", editor::SMOOTH_ID),
+            format!(",i={},c=", editor::SMOOTH_ID + 1),
         );
+        let placed = |out: &str| -> Vec<String> {
+            out.split("\x1b_G")
+                .filter(|c| c.starts_with("a=p,"))
+                .map(|c| c.split('\x1b').next().unwrap_or("").to_string())
+                .collect()
+        };
         press(&mut ui, &ctx, "z z");
         let out = render(&ui, &ctx, 130, 34);
         assert!(out.contains("centred"), "zz did not centre:\n{out}");
@@ -17339,15 +17355,31 @@ pub(crate) mod tests {
                 .map(|c| c.split(';').next().unwrap_or(""))
                 .collect::<Vec<_>>()
         );
+        // **A move of a few columns sends no page**, only placements cropped elsewhere: the
+        // waveform moved under a playhead held still.
+        let before = placed(&first);
         at(12.5);
         let moved = sent(&ui);
         assert!(
             !moved.contains(&even) && !moved.contains(&odd),
             "a page was sent again for a move of a few columns"
         );
+        assert!(!before.is_empty(), "nothing was placed: {first:?}");
+        // The left page first, cropped further in: its crop is what moves the waveform.
+        let crop = |placed: &[String]| -> Option<String> {
+            let left = placed.first()?;
+            left.split(',')
+                .find(|k| k.starts_with("x="))
+                .map(str::to_string)
+        };
         assert!(
-            moved.contains(&format!("i={},", editor::PAGE_ID + 1)),
-            "the playhead did not move"
+            crop(&before).is_some(),
+            "the left page is not placed: {before:?}"
+        );
+        assert_ne!(
+            crop(&placed(&moved)),
+            crop(&before),
+            "the waveform did not move under the playhead"
         );
         at(28.0);
         let crossed = sent(&ui);
@@ -17367,6 +17399,7 @@ pub(crate) mod tests {
                 let mut out = Vec::new();
                 let began = Instant::now();
                 ui.pictures.borrow_mut().send(&mut out).unwrap();
+                ui.pictures.borrow_mut().place_frame(&mut out).unwrap();
                 spent += began.elapsed();
                 bytes += out.len();
             }
