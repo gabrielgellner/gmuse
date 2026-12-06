@@ -358,6 +358,9 @@ pub const DEFAULTS: &[&str] = &[
     "bind deck \"g r\" deck focused rehearse",
     // **Land it** (#623): the focused deck started so its cue meets the other's next phrase.
     "bind deck \"g l\" deck focused land",
+    // **A phrase starts here** (#635): the bar under the ghost or the playhead, or no longer —
+    // `s` for start, since `gp` is the playing track's everywhere.
+    "bind deck \"g s\" deck focused phrase start",
     // **`gm` keeps the rehearsal** (#533): the ghost's lined-up place as hot cue `o`, mix out —
     // `m` for a mark, under `g` with the ghost's other keys.
     "bind deck \"g m\" deck focused ghost keep",
