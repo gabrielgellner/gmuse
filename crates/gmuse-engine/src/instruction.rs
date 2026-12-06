@@ -182,6 +182,9 @@ pub enum DeckOp {
     /// **A phrase starts here, or no longer does** — #635, `phrasing.md` §9: the bar under the
     /// ghost, or the playhead, toggled as a phrase start.
     PhraseStart,
+    /// **This beat is the 1** — #638: the beat nearest the ghost, or the playhead, made a
+    /// downbeat.
+    Downbeat,
 }
 
 /// **What to do to a deck's loop** — #574.

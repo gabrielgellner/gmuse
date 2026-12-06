@@ -1280,6 +1280,7 @@ impl PlayerHandle {
                 recording: known.recording,
                 phrase: known.phrase.unwrap_or(0),
                 phrase_starts: known.phrase_starts,
+                downbeat: known.downbeat,
             });
         }
         Ok(())
@@ -1386,6 +1387,7 @@ impl PlayerHandle {
             DeckOp::Land(mark) => return self.deck_land(deck, mark),
             DeckOp::Runway(phrases) => return self.deck_runway(deck, phrases),
             DeckOp::PhraseStart => return self.deck_phrase_start(deck),
+            DeckOp::Downbeat => return self.deck_downbeat(deck),
             DeckOp::Sync(Switch::On) => return self.set_deck_sync(deck, true),
             DeckOp::Sync(Switch::Off) => return self.set_deck_sync(deck, false),
             DeckOp::Sync(Switch::Flip) => return self.set_deck_sync(deck, !self.deck_sync(deck)),
@@ -2261,7 +2263,9 @@ impl PlayerHandle {
             .or_else(|| d.place())
             .ok_or(DeckRefused::Empty(deck))?;
         let phase = f64::from(grid.bar_phase);
-        let downbeat = phase + ((grid.beats_at(at) - phase) / 4.0 + 1e-6).floor() * 4.0;
+        // **The nearest bar line** (#638), not the bar it is in: pressed on a 1 while listening,
+        // a hair early is the 1 coming, not the bar before.
+        let downbeat = phase + ((grid.beats_at(at) - phase) / 4.0).round() * 4.0;
         if downbeat <= phase + 1e-6 {
             return Err(DeckRefused::FirstBar(deck));
         }
@@ -2280,6 +2284,29 @@ impl PlayerHandle {
             }
         }
         d.set_phrase_starts(&starts);
+        Ok(())
+    }
+
+    /// **This beat is the 1** — #638: the beat nearest the deck's ghost while it has one, else
+    /// its playhead, made a downbeat. Only which beat opens a bar moves — the tempo and the beats
+    /// are the analyser's — and everything counted in bars moves with it: the pips, bar numbers,
+    /// phrases and their starts, a synced start's 1 on 1. On the analyser's own 1 the bars are
+    /// the analyser's again, and that is kept as the person's.
+    pub fn deck_downbeat(&self, deck: deck::DeckId) -> Result<(), DeckRefused> {
+        if !self.deck_loaded(deck) {
+            return Err(DeckRefused::Empty(deck));
+        }
+        let landed = self.landed(deck).ok_or(DeckRefused::Empty(deck))?;
+        let grid = landed.grid.ok_or(DeckRefused::NoGrid(deck))?;
+        let d = self.deck(deck);
+        let at = d
+            .ghost_seconds()
+            .or_else(|| d.place())
+            .ok_or(DeckRefused::Empty(deck))?;
+        // **Always the person's, even on the analyser's own 1**: said, it is kept as said, so a
+        // keep after it puts back a 1 kept before rather than leaving it standing.
+        let beat = grid.beats_at(at).round();
+        d.set_downbeat(Some(grid.beat_seconds(beat) as f32));
         Ok(())
     }
 
@@ -2406,6 +2433,7 @@ impl PlayerHandle {
                 recording: known.recording,
                 phrase: known.phrase.unwrap_or(0),
                 phrase_starts: known.phrase_starts,
+                downbeat: known.downbeat,
             });
         }
         self.set_mode(Mode::Dj);
@@ -2985,7 +3013,8 @@ impl PlayerHandle {
     /// **Where the beats fall on what is on a deck** — #442, or `None` with nothing loaded or
     /// nothing measured.
     pub fn deck_grid(&self, deck: deck::DeckId) -> Option<deck::Grid> {
-        self.landed(deck)?.grid
+        // As the deck counts it (#638): the 1 where a person heard it, if anyone did.
+        Some(self.deck(deck).corrected(self.landed(deck)?.grid?))
     }
 
     /// What is known about the buffer a deck holds now — #495, by its id.
@@ -3085,6 +3114,7 @@ impl PlayerHandle {
                 ghost: self.deck(d).ghost_seconds(),
                 phrase: self.deck(d).phrase(),
                 phrase_starts: self.deck(d).phrase_starts(),
+                downbeat: self.deck(d).downbeat(),
                 looped: self.deck(d).looped().map(|(from, to, on)| {
                     let rate = f64::from(self.deck(d).source_rate.load(Ordering::Relaxed).max(1));
                     mixing::Loop {
@@ -5593,7 +5623,7 @@ pub(crate) mod tests {
     }
 
     /// **A phrase start is put on the bar's 1 and taken away again** — #635. A deck at 120, paused
-    /// at 7 s (beat 14, bar 4): `phrase start` puts one at bar 4's 1, 6 s; a paused `}` from
+    /// just before bar 4's 1: `phrase start` puts one there, 6 s; a paused `}` from
     /// there goes to the next boundary, and with a second start on bar 6 that is bar 6 (10 s),
     /// not a whole phrase on (22 s); `{` back to 6 s. Again on bar 4 takes it away. Bar 1 is
     /// refused — the count's implicit first.
@@ -5664,9 +5694,11 @@ pub(crate) mod tests {
                 .copied()
                 .collect()
         };
-        at(7.0);
+        // **The nearest bar line** (#638): pressed a beat before bar 4's 1 (5.6 s, beat 11.2),
+        // as a hand does that is a hair early — bar 4, where the bar it is in would be bar 3.
+        at(5.6);
         assert_eq!(player.deck_do(a, DeckOp::PhraseStart), Ok(()));
-        assert_eq!(starts(), [6.0], "not on bar 4's 1");
+        assert_eq!(starts(), [6.0], "not on the nearest bar's 1");
         at(10.5);
         assert_eq!(player.deck_do(a, DeckOp::PhraseStart), Ok(()));
         assert_eq!(starts(), [6.0, 10.0]);
@@ -5693,13 +5725,40 @@ pub(crate) mod tests {
         player.deck_do(a, DeckOp::Move(Unit::Phrase, -1.0)).unwrap();
         lands(6.0);
 
-        at(7.5);
+        at(6.4);
         assert_eq!(player.deck_do(a, DeckOp::PhraseStart), Ok(()));
         assert_eq!(starts(), [10.0], "bar 4's start not taken away");
-        at(1.0);
+        at(0.6);
         assert_eq!(
             player.deck_do(a, DeckOp::PhraseStart),
             Err(DeckRefused::FirstBar(a))
+        );
+
+        // **This beat is the 1** (#638): at 1.6 s, nearest beat 3, the 1 there — the deck's grid
+        // and the published one count bars from beat 3; at 2.1 s, beat 4, the analyser's own 1
+        // again — the bars back where the analyser had them, and kept as the person's.
+        let phase = || {
+            (
+                player.deck_grid(a).map(|g| g.bar_phase),
+                player.mixing().decks[0].grid.map(|g| g.bar_phase),
+            )
+        };
+        assert_eq!(
+            phase(),
+            (Some(0), Some(0)),
+            "the fixture's 1 is not on beat 0"
+        );
+        at(1.6);
+        assert_eq!(player.deck_do(a, DeckOp::Downbeat), Ok(()));
+        assert_eq!(phase(), (Some(3), Some(3)), "the 1 did not move to beat 3");
+        assert_eq!(player.deck(a).downbeat(), Some(1.5));
+        at(2.1);
+        assert_eq!(player.deck_do(a, DeckOp::Downbeat), Ok(()));
+        assert_eq!(phase(), (Some(0), Some(0)));
+        assert_eq!(
+            player.deck(a).downbeat(),
+            Some(2.0),
+            "the person's 1 on the analyser's beat was not kept as theirs"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

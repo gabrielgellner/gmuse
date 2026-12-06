@@ -1221,10 +1221,24 @@ pub enum Fact {
     /// recording that start up to half a bar apart count the same phrases — and a deck knows
     /// its recording, where it would need asking which file. Written only by `:phrase keep`.
     ///
-    /// **Last in the enum, and it must stay there.** Postcard writes a variant by index.
+    /// Postcard writes a variant by index, so a new one goes after this.
     RecordingPhraseStartsAsserted {
         recording: Id<Recording>,
         starts_ms: Vec<u32>,
+        basis: Source,
+    },
+
+    /// **Somebody says where this recording's 1 is** — #638: a place in the track in
+    /// milliseconds, the beat nearest it a downbeat. Corrects the analyser's `bar_phase` and
+    /// nothing else: the tempo and the beats are still the grid's. Of the recording, as phrase
+    /// starts are, since a place snapped to the nearest beat of whichever file's grid reads it
+    /// is the same beat in two files that start up to half a beat apart. Written by
+    /// `:phrase keep`, folded by basis, the latest within one answering.
+    ///
+    /// **Last in the enum, and it must stay there.** Postcard writes a variant by index.
+    RecordingDownbeatAsserted {
+        recording: Id<Recording>,
+        at_ms: u32,
         basis: Source,
     },
 }
@@ -1364,7 +1378,8 @@ impl Fact {
             | Fact::RecordingAcquired { recording, .. }
             | Fact::RecordingTempoAsserted { recording, .. }
             | Fact::RecordingPhraseAsserted { recording, .. }
-            | Fact::RecordingPhraseStartsAsserted { recording, .. } => {
+            | Fact::RecordingPhraseStartsAsserted { recording, .. }
+            | Fact::RecordingDownbeatAsserted { recording, .. } => {
                 vec![Touched::Recording(*recording)]
             }
             Fact::RecordingMerged { loser, winner } => {
@@ -1614,6 +1629,8 @@ impl Fact {
             Fact::RecordingPhraseAsserted { .. } => true,
             // **Phrase starts, from a view** — #635: kept by the same gesture, `:phrase keep`.
             Fact::RecordingPhraseStartsAsserted { .. } => true,
+            // **A downbeat, from a view** — #638: kept by the same gesture.
+            Fact::RecordingDownbeatAsserted { .. } => true,
 
             // **Who keeps a collection** — #349. Adopting a playlist is a named
             // act through `shelf apply`, never a gesture: a view that could send
@@ -1675,6 +1692,7 @@ impl Fact {
             | Fact::RecordingTempoAsserted { .. }
             | Fact::RecordingPhraseAsserted { .. }
             | Fact::RecordingPhraseStartsAsserted { .. }
+            | Fact::RecordingDownbeatAsserted { .. }
             | Fact::EncodingClaimed { .. }
             | Fact::EncodingDescribed { .. }
             | Fact::EncodingProcessed { .. }
@@ -2197,9 +2215,10 @@ mod reachability {
         // `[playlists]` table, beside saving and dropping a view.
         // 14 — #538: `:phrase keep`, a person saying what a track phrases in.
         // 15 — #635: and where its phrases start.
+        // 16 — #638: and where its 1 is.
         assert_eq!(
             named.len(),
-            15,
+            16,
             "the set a view may propose changed: {named:?}"
         );
     }

@@ -621,6 +621,7 @@ fn cue_of(cued: Cued) -> Cue {
         grid: cued.grid,
         phrase: cued.phrase,
         phrase_starts: cued.phrase_starts,
+        downbeat_ms: cued.downbeat_ms,
     }
 }
 
@@ -867,6 +868,7 @@ mod tests {
             grid: None,
             phrase: None,
             phrase_starts: Default::default(),
+            downbeat_ms: None,
         }
     }
 
@@ -885,6 +887,7 @@ mod tests {
             grid: None,
             phrase: None,
             phrase_starts: Default::default(),
+            downbeat_ms: None,
         }
     }
 }

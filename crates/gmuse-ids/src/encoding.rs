@@ -245,6 +245,17 @@ impl Grid {
     pub fn beats_at(&self, seconds: f64) -> f64 {
         (seconds - self.first_beat_us as f64 / 1e6) / self.period()
     }
+
+    /// **The grid with its 1 where a person heard it** — #638: the beat nearest `seconds` made a
+    /// downbeat, every other beat where it was. Only `bar_phase` moves, so the tempo and the
+    /// beats are the analyser's still; only which of them opens a bar is the person's.
+    pub fn with_downbeat_at(self, seconds: f64) -> Grid {
+        let beat = self.beats_at(seconds).round() as i64;
+        Grid {
+            bar_phase: beat.rem_euclid(4) as u8,
+            ..self
+        }
+    }
 }
 
 /// An encoding of a recording.
@@ -620,6 +631,28 @@ impl Encodings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A person's 1 moves only which beat opens a bar** — #638. At 120 with the first beat
+    /// 0.26 s in and the analyser's 1 on beat 3, a 1 heard at 2.24 s — beat 4, pressed a hair
+    /// early, so the nearest beat and not the one before — makes beats 4, 8, 12 the downbeats:
+    /// `bar_phase` 0. The tempo and first beat are untouched, and a 1 heard on the analyser's
+    /// own beat leaves the grid as it was.
+    #[test]
+    fn a_heard_one_moves_only_which_beat_opens_a_bar() {
+        let grid = Grid {
+            bpm_milli: 120_000,
+            first_beat_us: 260_000,
+            bar_phase: 3,
+            analyser: 1,
+        };
+        let moved = grid.with_downbeat_at(2.24);
+        assert_eq!(moved.bar_phase, 0);
+        assert_eq!(
+            (moved.bpm_milli, moved.first_beat_us, moved.analyser),
+            (120_000, 260_000, 1)
+        );
+        assert_eq!(grid.with_downbeat_at(grid.beat_seconds(7.0)), grid);
+    }
 
     fn audio(hash: u128) -> AudioId {
         AudioId { scheme: 1, hash }

@@ -469,6 +469,12 @@ fn cues_for(
                     .get(&recording)
                     .map(|r| r.phrase_starts.clone())
                     .unwrap_or_default(),
+                // **And where its 1 is** (#638).
+                downbeat_ms: library
+                    .spine
+                    .recordings
+                    .get(&recording)
+                    .and_then(|r| r.downbeat_ms),
             })
         })
         .collect()
