@@ -1,10 +1,10 @@
 # Mixing in phrases
 
-**Status: proposal, not built.** Seeing how much room a mix has, and fitting a transition into it without counting:
-where each deck is in its phrases, how far it is to the things that matter, where a moment on one deck lands on the
-other, and moves that keep two phrase grids lined up. Built on the beat grid (`decks.md` §3), phrases as paragraphs
-(`deck-navigation.md` N-10), the ghost and rehearsal (`decks.md` §10), loops (`loops.md`) and the synced start (#445,
-#509).
+**Status: built** (#621–#625), but for §7's sections, which have their own design in `sections.md` (#626). Seeing how
+much room a mix has, and fitting a transition into it without counting: where each deck is in its phrases, how far it is
+to the things that matter, where a moment on one deck lands on the other, and moves that keep two phrase grids lined up.
+Built on the beat grid (`decks.md` §3), phrases as paragraphs (`deck-navigation.md` N-10), the ghost and rehearsal
+(`decks.md` §10), loops (`loops.md`) and the synced start (#445, #509).
 
 ## 1. What a mix of this kind is
 
@@ -109,7 +109,7 @@ how much it would miss. **Runway against runway** is the same arithmetic put as 
 A breakdown shows in a track's level as whole phrases where the low end falls away, and the overview the engine keeps
 already holds that level a second at a time. A pass could find them and keep each as an analysis fact — a section, its
 bars, the analyser that said so — to be shown as a hint ("breakdown, bars 65–80") wherever a mark is. Never a cue point
-by itself (PH-5): a wrong one presented as fact is worse than none. Its own design when it comes.
+by itself (PH-5): a wrong one presented as fact is worse than none. Its own design is `sections.md`.
 
 ## 8. Order of work
 
@@ -132,7 +132,7 @@ by itself (PH-5): a wrong one presented as fact is worse than none. Its own desi
    Drawing the other's lines into a deck's tiles would tie each deck's cached tiles to the other's drift, for nothing
    new. The ghost's room is the `ghost_line`'s text (#621), not a wash: two washes on one strip would not say which is
    which. Text terminals have none of it.
-6. **Later** (§7): sections found as hints.
+6. **Later** (§7): sections found as hints — designed in `sections.md`, not built.
 
 ## 9. Open
 

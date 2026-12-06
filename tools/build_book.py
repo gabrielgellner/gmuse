@@ -287,9 +287,16 @@ INTERACTION = [
             Doc(
                 file="phrasing.md",
                 title="Mixing in phrases",
-                standing="**Proposal, not built.** How much room a mix has, and fitting a transition into it "
+                standing="**Built** (#621–#625). How much room a mix has, and fitting a transition into it "
                 "without counting: phrases and bars as distances, where a moment lands on the other deck, "
                 "starts that land on a boundary, and fixes made in whole phrases.",
+                split=True,
+            ),
+            Doc(
+                file="sections.md",
+                title="Sections found, not marked",
+                standing="**Proposal, not built.** Breakdowns, intros and outros measured from a track's low "
+                "end, kept as an analysis fact beside its grid, and shown as hints that nothing acts on.",
                 split=True,
             ),
             Doc(
