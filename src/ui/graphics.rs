@@ -499,6 +499,30 @@ pub struct Pictures {
     wanted: Vec<(u32, u64, Picture)>,
     /// What each id was last sent as.
     sent: std::collections::HashMap<u32, u64>,
+    /// **Direct placements asked for this frame** (#529), and the image ids last placed so.
+    placed: Vec<Placement>,
+    shown: Vec<u32>,
+}
+
+/// **An image shown at its own size from a cell, cropped** — #529: a direct placement, not a
+/// placeholder's virtual one. A placeholder moves a whole cell at a time, and kitty ignores a
+/// virtual placement's crop (measured); a direct placement's crop and its offset within its first
+/// cell move it a pixel at a time, by a command of a few dozen bytes and no pixels — which is
+/// what a waveform scrolling under a playhead needs to move smoothly. Below the text (`z=-1`),
+/// so the cells it covers are written blank, and redone every frame it is asked for: a frame
+/// that does not ask takes it away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    /// An image already sent, by [`Pictures::want`].
+    pub id: u32,
+    /// The screen cell it starts in, from 0, and how far into that cell in pixels.
+    pub column: u16,
+    pub row: u16,
+    pub offset: u16,
+    /// The part of the image shown: from pixel `crop_x`, `crop_w` across and `crop_h` down.
+    pub crop_x: u32,
+    pub crop_w: u32,
+    pub crop_h: u32,
 }
 
 /// An image's pixels and the cells it covers.
@@ -543,11 +567,75 @@ impl Pictures {
     pub fn pending(&self) -> bool {
         !self.wanted.is_empty()
     }
+
+    /// **Show an image at its own size here this frame** (#529), cropped.
+    pub fn place(&mut self, placement: Placement) {
+        self.placed.push(placement);
+    }
+
+    /// **Write this frame's direct placements, and take away last frame's not asked for again**
+    /// — after the images are sent, so a placement never names one the terminal has not got.
+    /// The cursor is put back where it was, and each placement leaves it alone (`C=1`).
+    pub fn place_frame(&mut self, out: &mut impl Write) -> io::Result<()> {
+        let placed = std::mem::take(&mut self.placed);
+        for gone in self
+            .shown
+            .iter()
+            .filter(|id| !placed.iter().any(|p| p.id == **id))
+        {
+            write!(out, "\x1b_Ga=d,d=i,i={gone},p=1,q=2\x1b\\")?;
+        }
+        for p in &placed {
+            write!(
+                out,
+                "\x1b7\x1b[{};{}H\x1b_Ga=p,i={},p=1,x={},y=0,w={},h={},X={},C=1,z=-1,q=2\x1b\\\x1b8",
+                p.row + 1,
+                p.column + 1,
+                p.id,
+                p.crop_x,
+                p.crop_w,
+                p.crop_h,
+                p.offset,
+            )?;
+        }
+        self.shown = placed.iter().map(|p| p.id).collect();
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A direct placement is written while asked for and taken away when not** — #529. The
+    /// first frame asks for one: it is placed at its cell, cropped, below the text, the cursor
+    /// put back. The next asks for nothing: it is deleted, by its id and placement, keeping the
+    /// image. A third asks for nothing again: nothing is written, since nothing is shown.
+    #[test]
+    fn a_direct_placement_is_written_while_asked_and_taken_away_when_not() {
+        let mut pictures = Pictures::default();
+        pictures.place(Placement {
+            id: 0x4300,
+            column: 4,
+            row: 9,
+            offset: 7,
+            crop_x: 123,
+            crop_w: 800,
+            crop_h: 600,
+        });
+        let frame = |pictures: &mut Pictures| {
+            let mut out = Vec::new();
+            pictures.place_frame(&mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let first = frame(&mut pictures);
+        assert_eq!(
+            first,
+            "\x1b7\x1b[10;5H\x1b_Ga=p,i=17152,p=1,x=123,y=0,w=800,h=600,X=7,C=1,z=-1,q=2\x1b\\\x1b8"
+        );
+        assert_eq!(frame(&mut pictures), "\x1b_Ga=d,d=i,i=17152,p=1,q=2\x1b\\");
+        assert_eq!(frame(&mut pictures), "", "deleted twice");
+    }
 
     #[test]
     fn base64_is_the_standard_one() {

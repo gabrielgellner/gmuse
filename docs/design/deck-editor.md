@@ -115,6 +115,12 @@ pixel width, when it opens or zooms or turns a page.
   frame — 21.1 MB of paging's 26.5. #554 made every picture go zlib-compressed: at a real cell size the editor went from
   1.8 MB/s to 72 KB/s, at no more time spent sending (Decision Log, 2026-12-04).
 - **Paging stays the default**, as decided (E-2); which one should be is the author's to say having seen both.
+- **Smooth since #529**: a column at a time was nine steps a second at a phrase a page, and read as a chug. Playing, the
+  two pages are now placed directly — kitty moves a direct placement's crop by the pixel, where a placeholder moves a
+  cell — the playhead and ghost are their lines alone over it, and the ruler's numbers are drawn in pixels and placed
+  the same way. Anything floating over the view (a picker, help, the `:` line, a chord's hint) puts it back to stepping
+  columns, since a direct placement is below the text and would show through a menu's blank cells. Measured on the
+  running view: 17% of a core against 13% stepping. Decision Log, 2026-12-06.
 
 ## 6. Order of work
 
