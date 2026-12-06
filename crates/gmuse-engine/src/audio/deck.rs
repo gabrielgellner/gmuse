@@ -1529,7 +1529,16 @@ impl Decks {
         let j = 1 - i;
         let (their_head, leading) = self.leader(j, shared);
         let (me, other) = (&self.decks[i], &self.decks[j]);
-        let (mine, theirs) = (me.buffer.as_ref()?, other.buffer.as_ref()?);
+        let mine = me.buffer.as_ref()?;
+        // **Nothing opposite, sync waits** (the author's default, 2026-12-06): a deck synced with
+        // the other empty plays at its own speed and stays synced, so a track landing there is
+        // followed — or follows — without sync being asked for again. It was taken off, and the
+        // first deck loaded never had it. A track there with no grid, or out of reach, still
+        // takes it off.
+        let Some(theirs) = other.buffer.as_ref() else {
+            let rate = me.held.unwrap_or_else(|| shared[i].rate());
+            return Some(Plan { rate, jump: 0.0 });
+        };
         // As each deck counts it (#638): the 1 where a person heard it.
         let (my_grid, their_grid) = (
             shared[i].corrected(mine.grid?),
@@ -1604,7 +1613,13 @@ pub(super) fn leads(i: usize, shared: &[DeckShared; DECKS]) -> bool {
         (true, false) => true,
         (false, true) => false,
         (true, true) => started(i) < started(j),
-        (false, false) => started(i) > started(j),
+        // **Neither ever heard, deck a leads** (2026-12-06): both at 0, the later index won the
+        // tie, so two fresh loads had deck a, loaded first, take deck b's tempo. Now the first
+        // deck leads, as a master deck does; once either has played, the last started leads.
+        (false, false) => {
+            let (mine, theirs) = (started(i).0, started(j).0);
+            mine > theirs || (mine == theirs && i < j)
+        }
     }
 }
 
@@ -2911,7 +2926,10 @@ mod tests {
         assert!(!set((true, 3), (true, 2)), "both: b started first");
         assert!(!set((false, 1), (false, 2)), "neither: b started last");
         assert!(set((false, 3), (false, 2)), "neither: a started last");
-        set((false, 0), (false, 0));
+        assert!(
+            set((false, 0), (false, 0)),
+            "neither ever heard: deck a leads"
+        );
         set((true, 0), (true, 0));
     }
 
@@ -2959,7 +2977,8 @@ mod tests {
     /// (2026-12-06). Deck a at 120 with a grid; deck b's track at 125 lands with the setting on:
     /// it is synced and plays at a's tempo, 120/125 of its own. With it off, it lands as cut. And
     /// landing with nothing on the other deck it is taken off at once, as sync always is where
-    /// it cannot be kept — the setting is a wish, not a state.
+    /// it cannot be kept — the other deck's track ungridded or out of reach. With the other deck
+    /// empty it waits, synced, at its own speed.
     #[test]
     fn a_track_lands_synced_when_the_setting_says_so() {
         let landed = |on: bool, other: bool| {
@@ -2989,10 +3008,11 @@ mod tests {
             (false, 1.0),
             "the setting off, b landed synced"
         );
-        assert!(
-            !landed(true, false).0,
-            "with nothing to follow, sync was kept"
-        );
+        // With nothing to follow it waits, synced, at its own speed — taken off only by a track
+        // there it cannot follow (the test above this one).
+        let (waiting, rate) = landed(true, false);
+        assert!(waiting, "with nothing to follow yet, sync was taken off");
+        assert_eq!(rate, 1.0, "waiting, it does not play at its own speed");
     }
 
     /// **A synced deck playing alone keeps its speed** — #444. Deck b synced to a's 120 plays

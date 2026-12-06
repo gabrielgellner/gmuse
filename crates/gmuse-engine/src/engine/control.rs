@@ -2216,9 +2216,17 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         held.sounding = Some((cue, false));
-        // **Key lock goes with it** (#501), where the build has it.
+        // **Key lock goes with it** (#501), where the build has it — at a speed off its own,
+        // where it is a pitch being kept.
         let lock = crate::audio::deck::KEY_LOCK;
         assert_eq!(player.set_keylock(lock), Ok(()));
+        player.set_speed(1.04);
+        // The speed is the decoder's to apply: waited for, or the handover reads the old one.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while (player.speed() - 1.04).abs() > 1e-9 {
+            assert!(std::time::Instant::now() < deadline, "the speed never took");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         // Deck a unlocked first — key lock is on by default where the build has it — so the
         // lock it has after the handover is the one the player handed over.
         let _ = player.deck_do(
