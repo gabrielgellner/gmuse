@@ -109,7 +109,6 @@ pub const DEFAULTS: &[&str] = &[
     "bind common ^u half-page-up",
     "bind common pagedown page-down",
     "bind common pageup page-up",
-    "bind common tab pane-next",
     // Folds only, at every level. `h` on something already closed closes its
     // parent, so repeated `h` walks up and out — snacks' rule.
     // `l` is a second binding for `activate`, not a command of its own —
@@ -117,6 +116,12 @@ pub const DEFAULTS: &[&str] = &[
     // one act while opening bottoms out in playing the track.
     "bind common l activate",
     "bind common h fold close",
+    // **`h` back to the left pane, as `l` went right** (the author's, 2026-12-06): in the two
+    // views with a list and its contents side by side, `l` on the left opens and moves right, so
+    // `h` on the right comes back — the mixer's `h` and `l` across its strips. They were `tab`'s,
+    // and `tab` is free now. Neither view has folds, so `h` was doing nothing there.
+    "bind guide h pane-left",
+    "bind playlist h pane-left",
     // vim's fold vocabulary, whole. The levels here are homogeneous — every
     // node at depth 0 is an artist — so `zr`/`zm` mean "expand to albums" and
     // "collapse to artists", which is an operation a file explorer cannot
