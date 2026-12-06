@@ -401,6 +401,39 @@ pub fn cell_of(page: &Picture, cell: Cell, column: usize, lines: &[waveform::Lin
     }
 }
 
+/// **A marker's cells** (#640): the screen columns `from` to `to`, and each line in them — its
+/// pixel on the screen, and whether it is the playhead, which is drawn over the ghost.
+struct Marker {
+    from: usize,
+    to: usize,
+    lines: Vec<(usize, waveform::Line, bool)>,
+}
+
+/// **Several cells of the screen with lines through them** — #640: each column cut from the
+/// page it is a column of, side by side, and `lines` inked across the whole, so a capped line's
+/// caps reach the cells either side of its own.
+pub fn cells_of(columns: &[(&Picture, usize)], cell: Cell, lines: &[waveform::Line]) -> Picture {
+    let height = columns.first().map_or(0, |(page, _)| page.height);
+    let width = columns.len() * cell.across;
+    let mut rgba = vec![0u8; width * height * 4];
+    for (i, (page, column)) in columns.iter().enumerate() {
+        for y in 0..height.min(page.height) {
+            let from = (y * page.width + column * cell.across) * 4;
+            let to = (y * width + i * cell.across) * 4;
+            rgba[to..to + cell.across * 4]
+                .copy_from_slice(&page.rgba[from..from + cell.across * 4]);
+        }
+    }
+    waveform::ink_across(&mut rgba, width, cell, height, lines);
+    Picture {
+        width,
+        height,
+        rgba,
+        columns: columns.len(),
+        rows: columns.first().map_or(0, |(page, _)| page.rows),
+    }
+}
+
 /// **The focused target's loop** (#578): the ghost's own while the ghost is focused, else the
 /// deck's — the loop the keys change is the loop that is drawn.
 fn target_loop(d: &Deck, focus: Focus) -> Option<crate::audio::mixing::Loop> {
@@ -654,56 +687,80 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
             let x = screen.pixel(t, across)? as i64 - drift;
             (x >= 0 && (x as usize) < across).then_some(x as usize)
         };
-        let line_of = |role: theme::Role, x: usize| {
-            (
-                x / ui.cell.across,
-                waveform::Line {
-                    pixel: x % ui.cell.across,
-                    line: rgb(role),
-                    edge: edge(role),
-                },
-            )
+        let line_of = |role: theme::Role| waveform::Line {
+            pixel: 0,
+            line: rgb(role),
+            edge: edge(role),
+            cap: true,
         };
-        // **Each line keeps its own image** (#578): the playhead's cell is always `PAGE_ID + 1`
-        // and the ghost's `+ 2`, one image for both where they share a cell. Handed out left to
-        // right, the two ids swapped lines whenever a looping ghost passed the playhead, and for
-        // a frame each cell showed the other line's picture until its own arrived — a flicker.
-        let mut cells: Vec<(usize, Vec<waveform::Line>, u32)> = Vec::with_capacity(2);
-        for (column, mark, id) in d
-            .ghost
-            .and_then(screen_px)
-            .map(|x| line_of(theme::Role::Ghost, x))
-            .map(|(c, l)| (c, l, PAGE_ID + 2))
-            .into_iter()
-            .chain(
-                screen_px(at)
-                    .map(|x| line_of(theme::Role::Playhead, x))
-                    .map(|(c, l)| (c, l, PAGE_ID + 1)),
-            )
-        {
-            match cells.iter_mut().find(|(c, ..)| *c == column) {
-                Some((_, marks, shared)) => {
-                    marks.push(mark);
-                    *shared = PAGE_ID + 1;
+        // **Each marker three cells wide** (#640), its own and one either side, so its caps are
+        // wide enough to find and never cut at a cell's edge; markers whose cells overlap share
+        // one picture. **Each picture keeps its own id** (#578): the playhead's `PAGE_ID + 1`,
+        // the ghost's `+ 2`, one picture for both where they meet — handed out left to right, the
+        // two swapped whenever a looping ghost passed the playhead, a flicker.
+        let mut marks: Vec<(usize, waveform::Line, bool)> = Vec::with_capacity(2);
+        if let Some(x) = d.ghost.and_then(screen_px) {
+            marks.push((x, line_of(theme::Role::Ghost), false));
+        }
+        if let Some(x) = screen_px(at) {
+            marks.push((x, line_of(theme::Role::Playhead), true));
+        }
+        // Drawn in that order, the playhead over the ghost; grouped by where they are.
+        let mut groups: Vec<Marker> = Vec::new();
+        let mut order: Vec<usize> = (0..marks.len()).collect();
+        order.sort_by_key(|i| marks[*i].0);
+        for i in order {
+            let (x, line, head) = marks[i];
+            let column = x / ui.cell.across;
+            let (from, to) = (column.saturating_sub(1), (column + 1).min(columns - 1));
+            match groups.last_mut() {
+                Some(group) if from <= group.to => {
+                    group.to = group.to.max(to);
+                    group.lines.push((x, line, head));
                 }
-                None => cells.push((column, vec![mark], id)),
+                _ => groups.push(Marker {
+                    from,
+                    to,
+                    lines: vec![(x, line, head)],
+                }),
             }
         }
-        let mut overrides: Vec<(usize, u32)> = Vec::with_capacity(2);
+        let mut overrides: Vec<(usize, u32, usize)> = Vec::with_capacity(6);
         {
             let mut pictures = ui.pictures.borrow_mut();
-            for (column, marks, id) in &cells {
-                let id = *id;
-                let (k, page_column) = shown[*column];
-                let Some((_, key, picture, _)) = drawn.iter().find(|(p, ..)| *p == k) else {
-                    continue;
+            for Marker { from, to, lines } in &groups {
+                let id = if lines.iter().any(|(.., head)| *head) {
+                    PAGE_ID + 1
+                } else {
+                    PAGE_ID + 2
                 };
+                let mut parts: Vec<(&Picture, usize)> = Vec::with_capacity(3);
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                (key, page_column, marks).hash(&mut hasher);
-                pictures.want(id, hasher.finish(), || {
-                    cell_of(picture, ui.cell, page_column, marks)
-                });
-                overrides.push((*column, id));
+                for &(k, page_column) in &shown[*from..=*to] {
+                    let Some((_, key, picture, _)) = drawn.iter().find(|(p, ..)| *p == k) else {
+                        continue;
+                    };
+                    (key, page_column).hash(&mut hasher);
+                    parts.push((picture, page_column));
+                }
+                if parts.len() != to - from + 1 {
+                    continue;
+                }
+                // The ghost first, the playhead over it, each at its pixel in this picture.
+                let mut inked: Vec<(waveform::Line, bool)> = lines
+                    .iter()
+                    .map(|(x, line, head)| {
+                        let at = x - from * ui.cell.across;
+                        (waveform::Line { pixel: at, ..*line }, *head)
+                    })
+                    .collect();
+                inked.sort_by_key(|(_, head)| *head);
+                let inked: Vec<waveform::Line> = inked.into_iter().map(|(l, _)| l).collect();
+                inked.hash(&mut hasher);
+                pictures.want(id, hasher.finish(), || cells_of(&parts, ui.cell, &inked));
+                for c in *from..=*to {
+                    overrides.push((c, id, c - from));
+                }
             }
         }
         // **Runs of one image's columns, as text**: a page's placeholders name its own columns,
@@ -712,9 +769,9 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
             let mut spans = vec![Span::raw(" ")];
             let mut c = 0;
             while c < columns {
-                if let Some((_, id)) = overrides.iter().find(|(at, _)| *at == c) {
+                if let Some((_, id, within)) = overrides.iter().find(|(at, ..)| *at == c) {
                     spans.push(Span::styled(
-                        placeholder_cells(row, 0..1),
+                        placeholder_cells(row, *within..*within + 1),
                         Style::new().fg(id_color(*id)),
                     ));
                     c += 1;
@@ -724,7 +781,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
                 let mut until = c + 1;
                 while until < columns
                     && shown[until].0 == k
-                    && !overrides.iter().any(|(at, _)| *at == until)
+                    && !overrides.iter().any(|(at, ..)| *at == until)
                 {
                     until += 1;
                 }
@@ -928,7 +985,12 @@ fn map_lines(
         let width = picture.width;
         let x = ((head * width as f64) as usize).min(width.saturating_sub(1));
         let (column, pixel) = (x / map.cell.across, x % map.cell.across);
-        let marks = [waveform::Line { pixel, line, edge }];
+        let marks = [waveform::Line {
+            pixel,
+            line,
+            edge,
+            cap: false,
+        }];
         let mut pictures = ui.pictures.borrow_mut();
         pictures.want(MAP_ID, key, || picture.clone());
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1279,6 +1341,56 @@ mod tests {
         );
     }
 
+    /// **A marker's caps reach the cells either side of its own** — #640. Three 8-pixel cells
+    /// cut from a blank page, a capped line at pixel 12 — the middle cell: the cap's top row is
+    /// lit from the first cell well into the third, where one cell could only ever hold its own
+    /// eight; half way down only the line and its rims. The columns come from the page they are
+    /// cut from, so a cell of the page's own colour shows through where nothing is inked.
+    #[test]
+    fn a_markers_caps_reach_the_cells_either_side() {
+        let cell = Cell::default();
+        let mut page = Picture {
+            width: 8 * cell.across,
+            height: 32,
+            rgba: vec![0u8; 8 * cell.across * 32 * 4],
+            columns: 8,
+            rows: 2,
+        };
+        // The page's column 5 painted, to be seen at the picture's right edge where uncapped.
+        for y in 0..32 {
+            let x = 5 * cell.across + cell.across - 1;
+            page.rgba[(y * page.width + x) * 4..][..4].copy_from_slice(&[3, 3, 3, 255]);
+        }
+        let line = waveform::Line {
+            pixel: 12,
+            line: [9, 9, 9],
+            edge: [5, 5, 5],
+            cap: true,
+        };
+        let p = cells_of(&[(&page, 3), (&page, 4), (&page, 5)], cell, &[line]);
+        assert_eq!((p.width, p.columns), (24, 3));
+        let lit = |row: usize| {
+            (0..p.width)
+                .filter(|x| p.rgba[(row * p.width + x) * 4..][..3] == [9, 9, 9])
+                .collect::<Vec<_>>()
+        };
+        let top = lit(0);
+        assert!(
+            top.first().is_some_and(|x| *x < 8) && top.last().is_some_and(|x| *x >= 16),
+            "the cap does not reach either side: {top:?}"
+        );
+        assert!(
+            lit(16).len() <= 3,
+            "half way down is more than the line: {:?}",
+            lit(16)
+        );
+        assert_eq!(
+            p.rgba[(16 * p.width + 23) * 4..][..3],
+            [3, 3, 3],
+            "the third cell is not cut from the page's column 5"
+        );
+    }
+
     /// **The ruler never runs two bar numbers together** — #633. 64 bars across 160 columns, two
     /// and a half a bar — room for a two-digit number but not for the blank before it: every label has a blank before it, and the bars labelled are evenly
     /// spaced from bar 1. The instrument is a phrase's page, where every bar has room and every
@@ -1570,6 +1682,7 @@ mod tests {
             pixel: 4,
             line: [9, 9, 9],
             edge: [7, 7, 7],
+            cap: false,
         };
         let c = cell_of(&p, Cell::default(), 2, &[line]);
         assert_eq!((c.width, c.height), (8, 32));

@@ -676,6 +676,7 @@ fn waveform_lines(
             (
                 column,
                 waveform::Line {
+                    cap: false,
                     pixel,
                     line: super::theme::rgb_of(style.fg),
                     edge: style
