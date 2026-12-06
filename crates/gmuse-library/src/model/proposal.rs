@@ -991,6 +991,15 @@ pub struct Queried {
     pub bpm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cliff_db: Option<u16>,
+    /// **Where this copy's beats fall** — #644: its grid as the analyser that measured it left
+    /// it, so a pass re-measuring a grid reads what it is re-measuring from the library rather
+    /// than from the log. Of the copy, as the grid fact is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<gmuse_ids::encoding::Grid>,
+    /// **Where a person heard the recording's 1**, in milliseconds — #638, #644: a pass that
+    /// would move a grid's 1 reads this as the answer it must not overrule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downbeat_ms: Option<u32>,
     /// **The MusicBrainz recording id, where the library rests on one** —
     /// #152, and here for the reason `length_ms` is.
     ///
@@ -3491,6 +3500,8 @@ pub(crate) mod tests {
             cutoff_hz: Some(15_700),
             bpm: None,
             cliff_db: Some(5_200),
+            grid: None,
+            downbeat_ms: None,
             title: "Callisto".into(),
             artist: "Bodzin & Romboy".into(),
             musicbrainz: Some("11f6d0f6-8e35-4d33-8b8b-a94a1a12a9f4".into()),
@@ -3587,6 +3598,8 @@ pub(crate) mod tests {
             cutoff_hz: None,
             bpm: None,
             cliff_db: None,
+            grid: None,
+            downbeat_ms: None,
             title: "Wanted".into(),
             artist: "Someone".into(),
             album: None,

@@ -244,6 +244,9 @@ pub fn rows(
                 cliff_db: encoding
                     .and_then(|e| catalogue.measurements.get(&e))
                     .and_then(|m| m.cliff_db),
+                // **Its grid, and a person's 1** (#644), for a pass re-measuring downbeats.
+                grid: encoding.and_then(|e| catalogue.grids.get(&e)).copied(),
+                downbeat_ms: catalogue.downbeat(*recording),
                 // **What the library rests on, where that is MusicBrainz.** The
                 // other rungs are deliberately not published as one: an `External`
                 // key is opaque by design and an `AudioId` names bytes, so neither
@@ -402,6 +405,9 @@ pub fn rows(
                 .measurements
                 .get(encoding)
                 .and_then(|m| m.cliff_db),
+            grid: catalogue.grids.get(encoding).copied(),
+            // Nothing named these bytes, so no person has said where its 1 is.
+            downbeat_ms: None,
             // Bytes nothing has named rest on nothing, by definition — this is
             // the list of exactly those rows, and nothing has placed them
             // either.
@@ -631,6 +637,84 @@ mod tests {
         let lengths: BTreeSet<_> = every.iter().map(|r| r.length_ms).collect();
         assert_eq!(lengths.len(), 2, "each row measures its own bytes");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **Each row hands over its own copy's grid, and the recording's kept 1** — #644, for a
+    /// pass re-measuring downbeats from the library rather than the log. One recording, two
+    /// copies with different grids — a grid is of the bytes — and a person's 1 on the recording:
+    /// each row its own grid, both the same 1. The instrument is that the two grids differ, or a
+    /// row handing over the other copy's would pass.
+    #[test]
+    fn each_row_hands_over_its_copys_grid_and_the_recordings_one() {
+        use gmuse_ids::encoding::Grid;
+        let root = dir("gridded");
+        wav(&root.join("a.wav"), 1000);
+        wav(&root.join("b.wav"), 1200);
+        let scanned = scanned_in(&root);
+        let apart = rows_from(
+            &Projected::rebuild(&scanned),
+            device(),
+            100,
+            Only::Everything,
+            Copies::Shown,
+            None,
+        );
+        let one = apart[0].recording.expect("minted");
+        let (first, second) = (
+            apart[0].encoding.expect("an encoding"),
+            apart[1].encoding.expect("an encoding"),
+        );
+        let grid = |phase: u8| Grid {
+            bpm_milli: 122_000,
+            first_beat_us: 260_015,
+            bar_phase: phase,
+            analyser: 1,
+        };
+        assert_ne!(grid(3), grid(1), "the fixture's two grids are the same");
+        let mut log = scanned.clone();
+        log.extend(records(
+            200,
+            [
+                Fact::EncodingBound {
+                    encoding: second,
+                    from: apart[1].recording,
+                    to: one,
+                },
+                Fact::EncodingGridMeasured {
+                    encoding: first,
+                    grid: grid(3),
+                },
+                Fact::EncodingGridMeasured {
+                    encoding: second,
+                    grid: grid(1),
+                },
+                Fact::RecordingDownbeatAsserted {
+                    recording: one,
+                    at_ms: 1_250,
+                    basis: crate::model::reference::Source::Manual,
+                },
+            ],
+        ));
+        let every = rows_from(
+            &Projected::rebuild(&scanned_plus(&root, &log)),
+            device(),
+            300,
+            Only::Everything,
+            Copies::Every,
+            None,
+        );
+        let of = |e| every.iter().find(|r| r.encoding == Some(e)).expect("a row");
+        assert_eq!(of(first).grid, Some(grid(3)));
+        assert_eq!(
+            of(second).grid,
+            Some(grid(1)),
+            "a row handed over the other copy's grid"
+        );
+        assert_eq!(
+            (of(first).downbeat_ms, of(second).downbeat_ms),
+            (Some(1_250), Some(1_250))
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
