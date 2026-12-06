@@ -80,6 +80,8 @@ pub enum Instruction {
     CueMix(f32),
     /// **Whether a synced start lands 1 on 1** — #509. A setting.
     SyncBars(Switch),
+    /// **Whether a track landing on a deck is synced to the other** — a setting, on by default.
+    SyncOnLoad(Switch),
     /// **Record the program bus**, or stop — #412. Where it goes is the engine's to know.
     Record(bool),
     /// **Into DJ mode, or back to listening** — #453. Entering hands what is playing to a

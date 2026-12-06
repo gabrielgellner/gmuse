@@ -35,6 +35,7 @@ pub(super) const KNOBS: &[(SettingKey, &str)] = &[
     (SettingKey::Routing, "sound"),
     (SettingKey::CueMix, "sound"),
     (SettingKey::SyncBars, "sound"),
+    (SettingKey::SyncOnLoad, "sound"),
     (SettingKey::OnDeviceGone, "sound"),
     (SettingKey::AlbumHeaders, "view"),
     (SettingKey::RelativeNumbers, "view"),

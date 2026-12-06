@@ -36,6 +36,7 @@ pub(super) fn now(ui: &Ui, ctx: &Context<'_>, knob: Knob) -> Option<Reading> {
                 mixing().map(|m| Reading::Number((m.cue_mix * 100.0).round().into()))
             }
             SettingKey::SyncBars => mixing().map(|m| Reading::Switch(m.sync_bars)),
+            SettingKey::SyncOnLoad => mixing().map(|m| Reading::Switch(m.sync_on_load)),
             SettingKey::ResampleQuality | SettingKey::OnDeviceGone => None,
         },
         Knob::Volume => ctx.player.map(|p| percent(f64::from(p.volume()))),

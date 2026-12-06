@@ -192,6 +192,11 @@ pub struct DeckShared {
     /// **Waiting for the other deck's beat to start** (#445). The handle sets it; the render
     /// step clears it and sets `playing` on the frame the beat falls on.
     pub armed: AtomicBool,
+    /// **Sync on as a track lands** — the author's default (2026-12-06), the `sync_on_load`
+    /// setting: a track landing on this deck is synced to the other, by the render step, which
+    /// takes it off again at once if it cannot be kept — the other deck empty or ungridded, or
+    /// out of reach — as it always has.
+    pub sync_on_load: AtomicBool,
     /// **The other deck's beat to start on, landing** — #623, `phrasing.md` PH-3: `f64` bits in
     /// the other deck's grid, NaN for none. Set with `armed` by `deck_land`; the render step
     /// starts on it as on a synced start's beat, and if it has passed by then, on the same place
@@ -346,9 +351,11 @@ impl DeckShared {
             source_rate: AtomicU32::new(0),
             loaded: AtomicU64::new(0),
             sync: AtomicBool::new(false),
-            keylock: AtomicBool::new(false),
+            // **Key lock on by default** (the author's, 2026-12-06), where this build has it.
+            keylock: AtomicBool::new(KEY_LOCK),
             synced_rate: AtomicU64::new(1.0f64.to_bits()),
             armed: AtomicBool::new(false),
+            sync_on_load: AtomicBool::new(true),
             land_at: AtomicU64::new(f64::NAN.to_bits()),
             land_every: AtomicU64::new(0.0f64.to_bits()),
             trim: AtomicU32::new(1.0f32.to_bits()),
@@ -1120,6 +1127,11 @@ impl Decks {
             // **And its phrase starts** (#635), the same way.
             for (slot, at) in to.phrase_starts.iter().zip(&buffer.phrase_starts) {
                 slot.store(at.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
+            }
+            // **Synced as it lands** (the `sync_on_load` setting): kept if it can be, by
+            // `keep_time`, and taken off by it if not.
+            if to.sync_on_load.load(Ordering::Relaxed) {
+                to.sync.store(true, Ordering::Relaxed);
             }
             // **And where a person heard its 1** (#638), or the analyser's again.
             to.downbeat.store(
@@ -2058,6 +2070,12 @@ mod tests {
     fn renderer(channels: usize) -> (Rt, Handoff, Arc<Shared>) {
         let (_producer, consumer) = crate::audio::ring::new(DEVICE, BUS);
         let shared = Arc::new(Shared::new());
+        // **Decks as cut** — no sync on load, no key lock: the defaults a person gets are
+        // settings, and a test that wants either sets it, so each test says what it is about.
+        for d in &shared.decks {
+            d.sync_on_load.store(false, Ordering::Relaxed);
+            d.keylock.store(false, Ordering::Relaxed);
+        }
         let (handoff, decks) = rings();
         let rt = Rt::new(consumer, Arc::clone(&shared), channels, DEVICE).with_decks(decks);
         (rt, handoff, shared)
@@ -2934,6 +2952,46 @@ mod tests {
         assert!(
             after.abs() < 1e-3,
             "after ten seconds, {after} of a beat apart"
+        );
+    }
+
+    /// **A track lands synced, when the setting says so** — `sync_on_load`, the author's default
+    /// (2026-12-06). Deck a at 120 with a grid; deck b's track at 125 lands with the setting on:
+    /// it is synced and plays at a's tempo, 120/125 of its own. With it off, it lands as cut. And
+    /// landing with nothing on the other deck it is taken off at once, as sync always is where
+    /// it cannot be kept — the setting is a wish, not a state.
+    #[test]
+    fn a_track_lands_synced_when_the_setting_says_so() {
+        let landed = |on: bool, other: bool| {
+            let (mut rt, mut handoff, shared) = renderer(2);
+            let b = &shared.decks[1];
+            b.sync_on_load.store(on, Ordering::Relaxed);
+            if other {
+                put(&mut handoff, DeckId::A, measured(120.0, 0.0, 4, 1));
+                run(&mut rt, 2, 1);
+            }
+            put(&mut handoff, DeckId::B, measured(125.0, 0.0, 4, 2));
+            run(&mut rt, 2, 1);
+            b.playing.store(true, Ordering::Relaxed);
+            let from = b.playhead();
+            run(&mut rt, 2, 8);
+            let rate = (b.playhead() - from) / (8 * PERIOD) as f64;
+            (b.sync.load(Ordering::Relaxed), rate)
+        };
+        let (synced, rate) = landed(true, true);
+        assert!(synced, "the setting on, b did not land synced");
+        assert!(
+            (rate - 120.0 / 125.0).abs() < 1e-6,
+            "synced, b plays at {rate}"
+        );
+        assert_eq!(
+            landed(false, true),
+            (false, 1.0),
+            "the setting off, b landed synced"
+        );
+        assert!(
+            !landed(true, false).0,
+            "with nothing to follow, sync was kept"
         );
     }
 

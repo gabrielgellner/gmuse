@@ -49,6 +49,10 @@ pub struct Mixing {
     /// **Whether a synced start lands 1 on 1** — #509.
     #[serde(default = "on")]
     pub sync_bars: bool,
+    /// **Whether a track landing on a deck is synced to the other** — the `sync_on_load`
+    /// setting, on by default.
+    #[serde(default = "on")]
+    pub sync_on_load: bool,
     pub routing: Routing,
     /// How many outputs the device has, which says whether the routing is in effect.
     pub outputs: usize,
@@ -373,6 +377,7 @@ mod tests {
             keylock: false,
             cue_mix: 0.5,
             sync_bars: true,
+            sync_on_load: true,
             routing: Routing::Combined,
             outputs: 2,
             recording: false,

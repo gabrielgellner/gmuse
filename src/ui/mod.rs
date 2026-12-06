@@ -4951,6 +4951,11 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                         .and_then(|p| p.mixing())
                         .is_none_or(|m| !m.sync_bars),
                 ),
+                SettingKey::SyncOnLoad => SettingValue::Bool(
+                    !ctx.player
+                        .and_then(|p| p.mixing())
+                        .is_none_or(|m| !m.sync_on_load),
+                ),
             };
             apply_setting(ui, ctx, key, value);
         }
@@ -7496,6 +7501,11 @@ fn apply_setting(ui: &mut Ui, ctx: &Context<'_>, key: SettingKey, value: Setting
                 p.set_sync_bars(on);
             }
         }
+        (SettingKey::SyncOnLoad, SettingValue::Bool(on)) => {
+            if let Some(p) = ctx.player {
+                p.set_sync_on_load(on);
+            }
+        }
         (SettingKey::ResampleQuality, SettingValue::Quality(_)) => {
             let _ = ctx;
             ui.notify("resample_quality applies to the next track loaded");
@@ -9004,6 +9014,22 @@ pub fn draw(frame: &mut Frame, ui: &Ui, ctx: &Context<'_>) {
 /// the title format produces, which is what it ranks over.
 const PICKER_WIDTH: u16 = 78;
 const PICKER_HEIGHT: u16 = 18;
+/// **The mixes picker, wider** (the author's, 2026-12-06): each row carries a key, a tempo and
+/// the pitch it would move as well as the track, and at 78 the track's name was what was cut.
+/// As wide as this where the screen has room, never narrower than the others.
+const MIXES_PICKER_WIDTH: u16 = 120;
+
+/// **How wide a picker floats** — the mixes picker as wide as the screen allows up to
+/// [`MIXES_PICKER_WIDTH`], every other at [`PICKER_WIDTH`].
+fn picker_width(screen: u16, source: crate::ui::picker::Source) -> u16 {
+    if source == crate::ui::picker::Source::Mixes {
+        screen
+            .saturating_sub(4)
+            .clamp(PICKER_WIDTH, MIXES_PICKER_WIDTH)
+    } else {
+        PICKER_WIDTH
+    }
+}
 
 /// Draw one pane.
 ///
@@ -9854,7 +9880,8 @@ fn draw_info_inner(frame: &mut Frame, body: Rect, ui: &Ui, ctx: &Context<'_>, fo
 }
 
 fn draw_picker(frame: &mut Frame, body: Rect, ui: &Ui, picker: &crate::ui::picker::Picker) {
-    let Some(area) = centred(body, PICKER_WIDTH, PICKER_HEIGHT) else {
+    let width = picker_width(body.width, picker.source);
+    let Some(area) = centred(body, width, PICKER_HEIGHT) else {
         return;
     };
     let theme = &ui.theme;
@@ -9894,7 +9921,7 @@ fn draw_picker(frame: &mut Frame, body: Rect, ui: &Ui, picker: &crate::ui::picke
     }
     // **Numbered when opened on the list**, because that is where a number picks.
     let numbered = picker.opened_on == Focus::List;
-    let inner = usize::from(PICKER_WIDTH).saturating_sub(2);
+    let inner = usize::from(width).saturating_sub(2);
     let category = picker
         .shown
         .iter()
@@ -15685,6 +15712,7 @@ pub(crate) mod tests {
             keylock: false,
             cue_mix: 0.8,
             sync_bars: true,
+            sync_on_load: true,
             routing: crate::audio::Routing::Split,
             outputs: 2,
             recording: false,
@@ -15964,6 +15992,7 @@ pub(crate) mod tests {
             keylock: false,
             cue_mix: 0.5,
             sync_bars: true,
+            sync_on_load: true,
             routing: crate::audio::Routing::Combined,
             outputs: 2,
             recording: true,
@@ -20340,6 +20369,24 @@ pub(crate) mod tests {
             manual,
             "the affordance named a fact and wrote nothing: {}",
             ui.status
+        );
+    }
+
+    /// **The mixes picker is wider where the screen has room** — the author's (2026-12-06):
+    /// 120 on a wide screen, the screen less a margin between, and never narrower than every
+    /// other picker's 78, which stays 78 whatever the screen.
+    #[test]
+    fn the_mixes_picker_is_wider_where_there_is_room() {
+        use crate::ui::picker::Source;
+        assert_eq!(picker_width(240, Source::Mixes), MIXES_PICKER_WIDTH);
+        assert_eq!(picker_width(100, Source::Mixes), 96);
+        assert_eq!(picker_width(60, Source::Mixes), PICKER_WIDTH);
+        assert_eq!(picker_width(240, Source::Views), PICKER_WIDTH);
+        // The instrument: on a wide screen the two differ, or the rest proves nothing.
+        assert_ne!(
+            picker_width(240, Source::Mixes),
+            picker_width(240, Source::Views),
+            "the wider one is not wider"
         );
     }
 
