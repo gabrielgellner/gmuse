@@ -272,10 +272,10 @@ so a hold that does not behave like a hold explains itself rather than looking b
 
 ## Transport mode
 
-`:mode transport` enters it and `escape` leaves. (`i` used to enter it; it types a value into a field now.) The badge at
-the start of the status line says which mode you are in — `NORMAL` or `TRANSPORT` — and while it says `TRANSPORT` the
-keyboard means playback rather than navigation. What was just said, and the `:` line, have the row beneath it, so a
-message never hides what is playing.
+`<leader>i` — or `:mode transport` — enters it and `escape` leaves. (`i` used to enter it; it types a value into a field
+now.) The badge at the start of the status line says which mode you are in — `NORMAL` or `TRANSPORT` — and while it says
+`TRANSPORT` the keyboard means playback rather than navigation. What was just said, and the `:` line, have the row
+beneath it, so a message never hides what is playing.
 
     z            previous
     x            play/pause — with nothing loaded, play what the cursor is on
