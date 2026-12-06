@@ -833,7 +833,10 @@ fn head_line(
 /// whole bar as 1, from the grid and a time into the track. Before the first downbeat the
 /// bar is 0 or less, which is what a count-in is.
 pub(super) fn in_bar(grid: &crate::audio::deck::Grid, at: f64) -> (usize, i64) {
-    let beat = grid.beats_at(at).floor() as i64 - i64::from(grid.bar_phase);
+    // **On a beat is on it** (#642): a playhead put on beat 12 comes back from seconds as
+    // 11.999999999999998 often enough — 13 of the first 400 beats of a 122 grid — and a plain
+    // floor read it as the beat before, so stepping a beat at a time said `3.4` twice.
+    let beat = (grid.beats_at(at) + 1e-6).floor() as i64 - i64::from(grid.bar_phase);
     (beat.rem_euclid(4) as usize, beat.div_euclid(4) + 1)
 }
 
@@ -1244,6 +1247,33 @@ mod tests {
             "a sixteen-bar phrase is not reached by ten"
         );
         assert_eq!(span(-40, 8), "1 ph 2 bars", "the sign is not span's to say");
+    }
+
+    /// **A playhead on a beat reads as that beat** — #642. *After Dark*'s grid: 122 bpm, its first
+    /// beat 0.260015 s in, its 1 on beat 3. Every one of its first 400 beats, put in seconds and
+    /// read back, is the beat it was put on — counted, bar and beat, as one number. The
+    /// instrument is the arithmetic itself: a plain floor of the same round trip is short on
+    /// some of them, or this would test nothing.
+    #[test]
+    fn a_playhead_on_a_beat_reads_as_that_beat() {
+        let grid = crate::audio::deck::Grid {
+            bpm_milli: 122_000,
+            first_beat_us: 260_015,
+            bar_phase: 3,
+            analyser: 1,
+        };
+        let short = (0..400)
+            .filter(|n| grid.beats_at(grid.beat(*n)).floor() as i64 != *n)
+            .count();
+        assert!(
+            short > 0,
+            "the round trip is exact here, and the test is vacuous"
+        );
+        for n in 0..400i64 {
+            let (beat, bar) = in_bar(&grid, grid.beat(n));
+            let counted = (bar - 1) * 4 + beat as i64 + 3;
+            assert_eq!(counted, n, "beat {n} read as bar {bar}.{}", beat + 1);
+        }
     }
 
     /// **Where a deck is in its phrases** — #621. Ten seconds in at 120 is beat 20, bar 6 of
