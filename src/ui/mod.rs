@@ -434,6 +434,11 @@ pub struct Prompt {
     /// **Where the menu is scrolled** — #499: the [`Scroll`] the lists and the picker keep, so
     /// `^d` moves half of what it shows and recentres, as it does there.
     pub scroll: Scroll,
+    /// **Shown as you type, nothing chosen** — the author's nvim (blink's cmdline menu, shown as
+    /// `:` is typed): the matches for what is typed, under the line, without taking its keys.
+    /// `Tab` still completes, `Esc` closes the line, `Enter` runs what is typed; `C-n`, `C-p`
+    /// and the arrows step into the menu, and from then it is a menu as `Tab` opens one.
+    pub auto: bool,
 }
 
 impl Prompt {
@@ -3434,6 +3439,7 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
                 menu: None,
                 selected: 0,
                 scroll: Scroll::default(),
+                auto: false,
             });
             return;
         }
@@ -3446,6 +3452,7 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
                 menu: None,
                 selected: 0,
                 scroll: Scroll::default(),
+                auto: false,
             });
             return;
         }
@@ -3458,6 +3465,7 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
                 menu: None,
                 selected: 0,
                 scroll: Scroll::default(),
+                auto: false,
             });
             return;
         }
@@ -3544,8 +3552,36 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
 ///
 /// Deliberately does **not** extend the line. `Tab` is the only key that edits
 /// what you typed.
+/// **The matches for a `:` line, shown as it is typed** (#650) — the author's nvim, where
+/// blink's menu comes up under `:` without a `Tab`. Only while nothing is chosen: a menu someone
+/// stepped into is [`refilter`]'s. Nothing matching shows nothing — this menu was not asked
+/// for, so it has no "no matches" to say — and an empty line, no menu.
+fn autoshow(ui: &mut Ui) {
+    let Some(prompt) = ui.prompt.as_ref() else {
+        return;
+    };
+    if prompt.kind != PromptKind::Command || (prompt.menu.is_some() && !prompt.auto) {
+        return;
+    }
+    let buffer = prompt.buffer.clone();
+    let matches = if buffer.trim().is_empty() {
+        Vec::new()
+    } else {
+        crate::cmd::complete::matches(&buffer, &ui.completion_world())
+    };
+    if let Some(prompt) = ui.prompt.as_mut() {
+        prompt.selected = 0;
+        prompt.auto = !matches.is_empty();
+        prompt.menu = (!matches.is_empty()).then_some(matches);
+    }
+}
+
 fn refilter(ui: &mut Ui) {
-    if ui.prompt.as_ref().is_none_or(|p| p.menu.is_none()) {
+    if ui
+        .prompt
+        .as_ref()
+        .is_none_or(|p| p.menu.is_none() || p.auto)
+    {
         return;
     }
     let buffer = ui.prompt.as_ref().expect("checked above").buffer.clone();
@@ -3603,6 +3639,7 @@ fn type_value(ui: &mut Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) {
         menu: None,
         selected: 0,
         scroll: Scroll::default(),
+        auto: false,
     });
 }
 
@@ -3993,6 +4030,27 @@ fn handle_prompt_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
     };
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let menu_open = prompt.menu.is_some();
+    // **A menu shown as you type is entered, not obeyed** (#650): the first `C-n` or `Down` picks
+    // its first match, the first `C-p` or `Up` its last — and from then it is a menu.
+    if menu_open && prompt.auto {
+        let into = match key.code {
+            KeyCode::Char('n') if ctrl => Some(true),
+            KeyCode::Down => Some(true),
+            KeyCode::Char('p') if ctrl => Some(false),
+            KeyCode::Up => Some(false),
+            _ => None,
+        };
+        if let Some(forward) = into {
+            prompt.auto = false;
+            prompt.selected = if forward {
+                0
+            } else {
+                prompt.candidates().len().saturating_sub(1)
+            };
+            return;
+        }
+    }
+    let menu_open = menu_open && !prompt.auto;
 
     // The menu keys come first: while it is open these belong to it, and must
     // not fall through to being typed into the line.
@@ -4060,6 +4118,7 @@ fn handle_prompt_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
             if menu_open {
                 prompt.dismiss();
             } else {
+                // A menu shown as you type goes with the line it was showing for.
                 ui.prompt = None;
                 abandon_search(ui);
             }
@@ -4073,6 +4132,7 @@ fn handle_prompt_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
                 // Widens the menu again, rather than dismissing it.
                 refilter(ui);
                 incsearch(ui, ctx);
+                autoshow(ui);
             }
         }
         // Guarded on ctrl, or every chord types its letter: `C-n` on a bare
@@ -4084,6 +4144,7 @@ fn handle_prompt_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
             // something, and throwing the list away is the opposite of that.
             refilter(ui);
             incsearch(ui, ctx);
+            autoshow(ui);
         }
         // With a menu already open Tab cycles it, as vim's wildmenu does.
         // Re-completing would be a no-op — the candidate set has not changed —
@@ -4124,6 +4185,7 @@ fn handle_prompt_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
                         // and empty, which means something else now.
                         prompt.menu = (options.len() > 1).then_some(options);
                         prompt.selected = 0;
+                        prompt.auto = false;
                     }
                 }
                 None => ui.notify("no completion"),
@@ -8882,6 +8944,8 @@ pub fn draw(frame: &mut Frame, ui: &Ui, ctx: &Context<'_>) {
     // the bottom right of the body now, as vimtracker's does, one key to a line and as
     // tall as the body allows.
     let menu_height = match (&ui.prompt, &ui.help) {
+        // **A `:` line floats in the middle** (#650), its menu under it; a search keeps the row.
+        (Some(p), _) if p.kind == PromptKind::Command => 0,
         (Some(p), _) => menu_height(p, frame.area().width),
         (None, Some(rows)) => rows_height(rows, frame.area().width),
         _ => 0,
@@ -8936,6 +9000,10 @@ pub fn draw(frame: &mut Frame, ui: &Ui, ctx: &Context<'_>) {
     }
     frame.render_widget(statusline::status(ui, ctx), status);
     match &ui.prompt {
+        // The popup itself is drawn last, over the body and anything floating (#650).
+        Some(prompt) if prompt.kind == PromptKind::Command => {
+            frame.render_widget(statusline::message(ui), message);
+        }
         Some(prompt) => {
             frame.render_widget(statusline::prompt_line(&ui.theme, prompt), message);
             // Park the cursor after the typed text, so the line looks like the
@@ -9014,6 +9082,10 @@ pub fn draw(frame: &mut Frame, ui: &Ui, ctx: &Context<'_>) {
     // whole keyboard, so it is drawn where your attention is.
     if let Some(picker) = &ui.picker {
         draw_picker(frame, body, ui, picker);
+    }
+    // **The `:` line, over everything** (#650): typed into, it is what you are doing.
+    if let Some(prompt) = ui.prompt.as_ref().filter(|p| p.kind == PromptKind::Command) {
+        draw_cmdline(frame, body, ui, prompt);
     }
 }
 
@@ -10352,6 +10424,43 @@ fn completion_rows(candidates: &[String], width: u16) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// **The `:` line as a popup over the middle of the screen** — #650, the author's nvim
+/// (noice's command-line popup, blink's menu under it). A bordered line the width of a picker,
+/// its middle on the body's, and the menu directly beneath it when there is one, as tall as it
+/// needs up to ten rows and the room below. The cursor is parked after what is typed.
+fn draw_cmdline(frame: &mut Frame, body: Rect, ui: &Ui, prompt: &Prompt) {
+    let width = PICKER_WIDTH.min(body.width.saturating_sub(4)).max(20);
+    let x = body.x + body.width.saturating_sub(width) / 2;
+    let y = body.y + (body.height / 2).saturating_sub(2);
+    let line = Rect {
+        x,
+        y,
+        width,
+        height: 3.min(body.height),
+    };
+    frame.render_widget(ratatui::widgets::Clear, line);
+    frame.render_widget(
+        statusline::prompt_line(&ui.theme, prompt).block(pane_block(&ui.theme, "command", true)),
+        line,
+    );
+    frame.set_cursor_position((
+        line.x + 2 + prompt.buffer.chars().count() as u16,
+        line.y + 1,
+    ));
+    let below = (body.y + body.height).saturating_sub(line.y + line.height);
+    let wanted = menu_height(prompt, width.saturating_sub(2));
+    if wanted > 0 && below >= 3 {
+        let menu = Rect {
+            x,
+            y: line.y + line.height,
+            width,
+            height: wanted.min(below),
+        };
+        frame.render_widget(ratatui::widgets::Clear, menu);
+        draw_completions(frame, menu, ui, prompt);
+    }
+}
+
 fn draw_completions(frame: &mut Frame, area: Rect, ui: &Ui, prompt: &Prompt) {
     // Open with nothing matching. Saying so is the whole point of keeping the
     // menu up: a list that vanished would read as a swallowed keystroke.
@@ -10403,7 +10512,12 @@ fn draw_completions(frame: &mut Frame, area: Rect, ui: &Ui, prompt: &Prompt) {
             let mut spans = Vec::with_capacity(row.len() * 2);
             for (n, &i) in row.iter().enumerate() {
                 let item = &prompt.candidates()[i];
-                let style = if prompt.selected == i { picked } else { text };
+                // Shown as you type, nothing is chosen until it is stepped into (#650).
+                let style = if prompt.selected == i && !prompt.auto {
+                    picked
+                } else {
+                    text
+                };
                 spans.push(Span::styled(item.clone(), style));
                 // Pad between columns, not after the last one, so a selection
                 // at the end of a row does not trail a highlighted block.
@@ -15007,10 +15121,72 @@ pub(crate) mod tests {
         );
     }
 
-    /// **The line takes the second row, and the status stays** — #425. It replaced the
-    /// status line, so typing a command hid what was playing for as long as you typed.
+    /// **A `:` line's matches show as it is typed, and take no key until stepped into** — #650,
+    /// the author's nvim (blink's cmdline menu). `phr` shows `phrase` with nothing chosen;
+    /// `Esc` closes the line, menu and all, in one press. Typed again, `C-n` steps in on the
+    /// first match and the menu is a menu: `Esc` then closes only it. `Tab` still completes
+    /// the line. A search shows no menu. The instrument is the first: the menu is up at all.
     #[test]
-    fn the_prompt_takes_the_message_row_and_the_status_stays() {
+    fn a_command_lines_matches_show_as_it_is_typed() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        let typed = |ui: &mut Ui, text: &str| {
+            for c in text.chars() {
+                handle_key(KeyEvent::from(KeyCode::Char(c)), ui, &ctx);
+            }
+        };
+        press(&mut ui, &ctx, ":");
+        typed(&mut ui, "phr");
+        let p = ui.prompt.as_ref().expect("open");
+        assert!(
+            p.candidates().iter().any(|c| c == "phrase"),
+            "no menu as it is typed: {:?}",
+            p.menu
+        );
+        assert!(p.auto, "a menu shown as it is typed was chosen in");
+        handle_key(KeyEvent::from(KeyCode::Esc), &mut ui, &ctx);
+        assert!(
+            ui.prompt.is_none(),
+            "Esc left the line open behind a menu not asked for"
+        );
+
+        press(&mut ui, &ctx, ":");
+        typed(&mut ui, "phr");
+        press(&mut ui, &ctx, "^n");
+        let p = ui.prompt.as_ref().expect("open");
+        assert!(
+            !p.auto && p.selected == 0,
+            "C-n did not step in on the first match"
+        );
+        handle_key(KeyEvent::from(KeyCode::Esc), &mut ui, &ctx);
+        assert!(
+            ui.prompt.as_ref().is_some_and(|p| p.menu.is_none()),
+            "Esc in a chosen menu closed the line"
+        );
+        handle_key(KeyEvent::from(KeyCode::Tab), &mut ui, &ctx);
+        assert_eq!(
+            ui.prompt.as_ref().map(|p| p.buffer.trim_end()),
+            Some("phrase"),
+            "Tab did not complete the line"
+        );
+
+        handle_key(KeyEvent::from(KeyCode::Esc), &mut ui, &ctx);
+        handle_key(KeyEvent::from(KeyCode::Esc), &mut ui, &ctx);
+        press(&mut ui, &ctx, "/");
+        typed(&mut ui, "phr");
+        assert!(
+            ui.prompt.as_ref().is_some_and(|p| p.menu.is_none()),
+            "a search showed a menu"
+        );
+    }
+
+    /// **The `:` line floats in the middle, and the status stays** — #650, the author's nvim:
+    /// typed into a popup over the body, not the bottom row, which keeps saying what was said;
+    /// and the status line is still there (#425: a line that replaced it hid what was playing).
+    /// A search keeps the bottom row — it is watched as it moves through the list.
+    #[test]
+    fn the_command_line_floats_and_the_status_stays() {
         let store = fixture();
         let ctx = ctx_of(&store);
         let mut ui = ui_of(&store, true);
@@ -15018,13 +15194,32 @@ pub(crate) mod tests {
         for c in "vol 50%".chars() {
             handle_key(KeyEvent::from(KeyCode::Char(c)), &mut ui, &ctx);
         }
-        let out = render(&ui, &ctx, 100, 10);
-        let last = out.lines().last().unwrap_or_default();
+        let out = render(&ui, &ctx, 100, 14);
+        let lines: Vec<&str> = out.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.contains("│:vol 50%"))
+            .unwrap_or_else(|| panic!("the line is not in a popup:\n{out}"));
         assert!(
-            last.starts_with(":vol 50%"),
-            "the line is not the last row:\n{out}"
+            lines[at - 1].contains("command"),
+            "the popup is not titled:\n{out}"
+        );
+        assert!(at < lines.len() - 3, "the popup is at the bottom:\n{out}");
+        assert!(
+            !lines.last().unwrap_or(&"").starts_with(':'),
+            "the bottom row still has the line:\n{out}"
         );
         assert!(out.contains("7 tracks"), "the status went:\n{out}");
+        // A search keeps the bottom row.
+        handle_key(KeyEvent::from(KeyCode::Esc), &mut ui, &ctx);
+        handle_key(KeyEvent::from(KeyCode::Esc), &mut ui, &ctx);
+        press(&mut ui, &ctx, "/");
+        handle_key(KeyEvent::from(KeyCode::Char('x')), &mut ui, &ctx);
+        let out = render(&ui, &ctx, 100, 14);
+        assert!(
+            out.lines().last().unwrap_or_default().starts_with("/x"),
+            "a search left the bottom row:\n{out}"
+        );
     }
     // ---- catalogs --------------------------------------------------------
 
@@ -16168,7 +16363,10 @@ pub(crate) mod tests {
                 .iter()
                 .position(|l| l.contains("completions"))
                 .unwrap_or_else(|| panic!("no menu:\n{out}"));
-            let first = lines[title + 1]
+            // From the menu's own left border: it floats over the list now (#650).
+            let left = lines[title].chars().position(|c| c == '╭').unwrap_or(0);
+            let row: String = lines[title + 1].chars().skip(left).collect();
+            let first = row
                 .trim_matches(|c: char| c == '│' || c.is_whitespace())
                 .split_whitespace()
                 .next()

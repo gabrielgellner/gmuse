@@ -93,6 +93,17 @@ One pull request per issue. Step 1 is first because everything that draws a knob
 
 Steps 2 and 3 do not depend on step 1 and could run beside it.
 
+## 5a. The `:` line floats in the middle (#650)
+
+Decided with the author, 2026-12-06, from their nvim: noice's command-line popup, blink's menu shown as `:` is typed.
+`:` opens a bordered line titled `command`, a picker's width, its middle on the view's — the pickers already float
+there, so the two read as one family — with the matches for what is typed directly under it, shown without a `Tab`.
+Shown that way the menu takes no key: `Tab` still completes, `Esc` closes the line in one press, `Enter` runs what is
+typed; `C-n`, `C-p` and the arrows step into it, and from then it is a menu as `Tab` opens one. The bottom row keeps
+what was said. **`/` and `?` stay on the bottom row**, for the reason the author's nvim gives: a search is watched as it
+moves through the list, and a popup over the list hides what it is aiming at. It is drawn last, over everything, and
+while it is open the deck editor's smooth scroll steps aside, as for a picker (#529).
+
 ## 6. Open decisions
 
 Each has a recommendation; none blocks steps 1–3.
