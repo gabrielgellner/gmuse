@@ -561,6 +561,7 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
         looping: rgb(theme::Role::Loop),
     };
     let head = super::waveform::Line {
+        cap: false,
         pixel: 0,
         line: rgb(theme::Role::Playhead),
         edge: theme
@@ -678,6 +679,7 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
             // **The ghost's line in the ghost's colour** (#528), so a row showing it says so.
             let line = if *ghosted {
                 super::waveform::Line {
+                    cap: false,
                     pixel,
                     line: rgb(theme::Role::Ghost),
                     edge: theme

@@ -133,6 +133,10 @@ pub struct Line {
     pub pixel: usize,
     pub line: [u8; 3],
     pub edge: [u8; 3],
+    /// **Capped, and wider** — the editor's playhead and ghost (#640): a solid triangle at the
+    /// top and the bottom, and a line a third of a cell wide, so a page full of bar lines does
+    /// not hide where you are. The strips' small lines are not.
+    pub cap: bool,
 }
 
 #[cfg(test)]
@@ -171,27 +175,68 @@ pub fn head_picture(
 /// and the ghost's lines, on whatever the cell already shows: the overview's slice here, the
 /// deck editor's page there (#544). A line is kept whole inside the cell.
 pub fn ink(rgba: &mut [u8], cell: Cell, height: usize, lines: &[Line]) {
-    let wide = cell.line().min(cell.across);
-    // Where a line may start: leaving a pixel each side for its edge, where there is room.
-    let room = cell.across - wide;
-    let (first, last) = if room >= 2 { (1, room - 1) } else { (0, room) };
-    let mut set = |x: usize, rgb: [u8; 3]| {
-        for y in 0..height {
-            let at = (y * cell.across + x) * 4;
-            rgba[at..at + 3].copy_from_slice(&rgb);
-            rgba[at + 3] = 255;
-        }
+    ink_across(rgba, cell.across, cell, height, lines);
+}
+
+/// **Each of `lines` down a picture `width` pixels across** — [`ink`] for a picture of several
+/// cells, as the editor's capped lines are (#640): each line's `pixel` counts from the
+/// picture's left edge, and a cap spreads two cells wide, clipped only at the picture's edges.
+pub fn ink_across(rgba: &mut [u8], width: usize, cell: Cell, height: usize, lines: &[Line]) {
+    let mut set = |x: usize, y: usize, rgb: [u8; 3]| {
+        let at = (y * width + x) * 4;
+        rgba[at..at + 3].copy_from_slice(&rgb);
+        rgba[at + 3] = 255;
     };
-    for Line { pixel, line, edge } in lines {
+    for Line {
+        pixel,
+        line,
+        edge,
+        cap,
+    } in lines
+    {
+        let wide = if *cap {
+            (cell.across / 3).max(3)
+        } else {
+            cell.line()
+        }
+        .min(width);
+        // Where a line may start: leaving a pixel each side for its edge, where there is room.
+        let room = width - wide;
+        let (first, last) = if room >= 2 { (1, room - 1) } else { (0, room) };
         let start = pixel.saturating_sub(wide / 2).clamp(first, last);
-        if start > 0 {
-            set(start - 1, *edge);
+        // A capped line's edge is two pixels, so it stands off a pale waveform as well as a dark
+        // ground.
+        let rim = if *cap { 2 } else { 1 };
+        for y in 0..height {
+            for k in 1..=rim {
+                if start >= k {
+                    set(start - k, y, *edge);
+                }
+                if start + wide + k - 1 < width {
+                    set(start + wide + k - 1, y, *edge);
+                }
+            }
+            for x in start..start + wide {
+                set(x, y, *line);
+            }
         }
-        if start + wide < cell.across {
-            set(start + wide, *edge);
-        }
-        for x in start..start + wide {
-            set(x, *line);
+        // **The caps** (#640): a triangle two cells wide and a row tall, pointing in from the
+        // top and the bottom, centred on the line and outlined — found at a glance, as a
+        // cursor is.
+        if *cap {
+            let centre = start as f64 + wide as f64 / 2.0;
+            let tall = cell.down.max(3).min(height / 3);
+            for r in 0..tall {
+                let half = cell.across as f64 * (tall - r) as f64 / tall as f64;
+                let from = (centre - half).floor().max(0.0) as usize;
+                let to = ((centre + half).ceil() as usize).min(width);
+                for x in from..to {
+                    let inside = x > from && x + 1 < to && r + 1 < tall;
+                    let ink = if inside { *line } else { *edge };
+                    set(x, r, ink);
+                    set(x, height - 1 - r, ink);
+                }
+            }
         }
     }
 }
@@ -351,6 +396,43 @@ mod tests {
         down: 16,
     };
 
+    /// **The editor's playhead is capped and wider** — #640. In a 16 by 32 cell, a capped line at
+    /// pixel 8 fills the cell's top and bottom rows nearly across — the triangles — and is five
+    /// pixels wide in its middle; an uncapped one is its usual three in the middle (16 / 5) and
+    /// nothing wider at the top. Counted on what the line's colour covers, row by row.
+    #[test]
+    fn the_editors_playhead_is_capped_and_wider() {
+        let cell = Cell {
+            across: 16,
+            down: 32,
+        };
+        let lit = |cap: bool, row: usize| {
+            let mut rgba = vec![0u8; 16 * 32 * 4];
+            ink(
+                &mut rgba,
+                cell,
+                32,
+                &[Line {
+                    pixel: 8,
+                    line: [9, 9, 9],
+                    edge: [5, 5, 5],
+                    cap,
+                }],
+            );
+            (0..16)
+                .filter(|x| rgba[(row * 16 + x) * 4..][..3] == [9, 9, 9])
+                .count()
+        };
+        assert_eq!(lit(false, 16), 3, "the plain line is not its usual width");
+        assert_eq!(lit(false, 0), 3, "the plain line has a cap");
+        assert_eq!(lit(true, 16), 5, "the capped line is not wider");
+        assert!(lit(true, 0) >= 14, "no cap at the top: {}", lit(true, 0));
+        assert!(
+            lit(true, 31) >= 14,
+            "no cap at the bottom: {}",
+            lit(true, 31)
+        );
+    }
     #[test]
     fn the_picture_is_full_where_the_track_is_loud_and_clear_where_it_is_silent() {
         let p = picture(&half(), 4, 2, CELL, [1, 2, 3]);
@@ -444,6 +526,7 @@ mod tests {
                 pixel,
                 line: [9, 9, 9],
                 edge: [5, 5, 5],
+                cap: false,
             }]
         };
         let whole = picture(&half(), 4, 2, CELL, rgb);
@@ -506,11 +589,13 @@ mod tests {
             pixel: 2,
             line: [7, 7, 7],
             edge: [5, 5, 5],
+            cap: false,
         };
         let head = Line {
             pixel: 5,
             line: [9, 9, 9],
             edge: [5, 5, 5],
+            cap: false,
         };
         let p = head_picture(&half(), 4, 2, CELL, [1, 2, 3], 3, &[ghost, head]);
         let at = |x: usize| p.rgba[x * 4..x * 4 + 3].to_vec();
