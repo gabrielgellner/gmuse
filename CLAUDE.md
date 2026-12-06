@@ -80,10 +80,15 @@ move, replayable to the same audio. Read it before logging or replaying anything
 is the moves as the engine made them, not as they were asked**: concrete decks, absolute values, toggles as what they
 did, so a log replays the mix and not the keys.
 
-[`docs/design/phrasing.md`](docs/design/phrasing.md) is a **proposal, not built**: mixing in phrases — how much room a
-mix has, where a moment on one deck lands on the other, and starts and fixes that keep two phrase grids together. Read
-it before showing a distance or quantizing a move to the other deck — the rule it turns on is that **a distance is
-phrases and bars, counted on the grid**, and that a landing is scheduled by the render step, never timed by hand.
+[`docs/design/phrasing.md`](docs/design/phrasing.md) is **built** (#621–#625): mixing in phrases — how much room a mix
+has, where a moment on one deck lands on the other, and starts and fixes that keep two phrase grids together. Read it
+before showing a distance or quantizing a move to the other deck — the rule it turns on is that **a distance is phrases
+and bars, counted on the grid**, and that a landing is scheduled by the render step, never timed by hand.
+
+[`docs/design/sections.md`](docs/design/sections.md) is a **proposal, not built** (#626): breakdowns, intros and outros
+measured from a track's low end and kept as an analysis fact beside its grid. Read it before showing or acting on where
+a track's sections are — the rule it turns on is that **a hint is shown, never acted on**: nothing lands on a section
+until a person makes it a mark.
 
 [`docs/design/midi.md`](docs/design/midi.md) is **built** (#604–#613): the Midi Fighter Twister, set up by default for
 DJ mode. Read it before binding a controller to anything — the rule it turns on is that **the ring is the parameter,
