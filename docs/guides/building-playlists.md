@@ -1,6 +1,7 @@
 # Building playlists
 
-View 3 has two panes: the playlists on the left, the open one's tracks on the right. `tab` swaps between them.
+View 3 has two panes: the playlists on the left, the open one's tracks on the right. `l` (or `enter`) on a playlist
+opens it and moves into its tracks; `h` comes back to the list.
 
     ┌ playlists ────────┐┌ some-beats ──────────────┐
     │  electronic  rule ││   1  The Bug — Poison…   │
@@ -42,7 +43,7 @@ is no separate "move up" key.
 To move a track to another playlist:
 
     dd                      cut it here
-    tab, j, Enter           open the other playlist
+    h, j, l                 open the other playlist
     p                       put it there
 
 `yy` instead of `dd` copies rather than moves, which is usually what you want — a track can live in several playlists.

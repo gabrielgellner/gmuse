@@ -14573,19 +14573,45 @@ pub(crate) mod tests {
         assert_ne!(after, render(&ui, &ctx, 56, 10), "the pane did not scroll");
     }
 
+    /// **`l` into the right pane, `h` back** — the author's (2026-12-06), as the mixer's strips:
+    /// view 3's playlists, and view 7's topics. `l` on the left opens what it is on and moves
+    /// right; `h` on the right comes back; `tab` swaps nothing now. The instrument is that view 3
+    /// has a playlist to open, or `l` would have nothing to move into.
     #[test]
-    fn tab_swaps_the_two_panes_of_view_three() {
+    fn h_and_l_cross_the_two_panes_of_views_three_and_seven() {
         let store = genre_fixture();
         let ctx = ctx_of(&store);
         let (mut ui, _) = ui_with_saved(&store, "panes");
         press(&mut ui, &ctx, ":");
         type_line(&mut ui, &ctx, "view 3");
         assert_eq!(ui.playlist_pane, Pane::Tree, "the list has focus first");
-
+        assert!(!ui.playlist_rows.is_empty(), "no playlist to open");
+        press(&mut ui, &ctx, "l");
+        assert_eq!(
+            ui.playlist_pane,
+            Pane::Tracks,
+            "l did not move into the playlist"
+        );
+        press(&mut ui, &ctx, "h");
+        assert_eq!(ui.playlist_pane, Pane::Tree, "h did not come back");
         handle_key(KeyEvent::from(KeyCode::Tab), &mut ui, &ctx);
-        assert_eq!(ui.playlist_pane, Pane::Tracks);
-        execute(&mut ui, &ctx, Command::PaneLeft);
-        assert_eq!(ui.playlist_pane, Pane::Tree);
+        assert_eq!(ui.playlist_pane, Pane::Tree, "tab still swaps the panes");
+
+        press(&mut ui, &ctx, ":");
+        type_line(&mut ui, &ctx, "view 7");
+        assert_eq!(ui.guide_pane, Pane::Tree);
+        press(&mut ui, &ctx, "l");
+        assert_eq!(
+            ui.guide_pane,
+            Pane::Tracks,
+            "l did not move into the guide's page"
+        );
+        press(&mut ui, &ctx, "h");
+        assert_eq!(
+            ui.guide_pane,
+            Pane::Tree,
+            "h did not come back to the topics"
+        );
     }
 
     /// `j` moves within whichever pane has focus, so the two cursors are
