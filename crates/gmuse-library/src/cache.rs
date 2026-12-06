@@ -183,7 +183,9 @@ pub fn projection_path(data_dir: &Path) -> PathBuf {
 /// 4 — #323. `Catalogue` holds saved rules beside saved views.
 ///
 /// 5 — #538. `Catalogue` holds each recording's phrase beside its tempo.
-const PROJECTION_VERSION: u32 = 5;
+///
+/// 6 — #635. And its phrase starts beside its phrase.
+const PROJECTION_VERSION: u32 = 6;
 
 /// **What the logs looked like when a snapshot was taken** — #194.
 ///

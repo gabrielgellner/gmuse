@@ -128,6 +128,8 @@ pub struct Buffer {
     /// **The phrase it arrives with**, in bars — #538: what the library keeps for it, or 0 for
     /// [`PHRASE_BARS`]. Set on the deck when the buffer is, as the trim is.
     pub phrase: u8,
+    /// **Where its phrase count restarts** — #635, as the library keeps them.
+    pub phrase_starts: PhraseStarts,
     /// **Taking over from the player** (#453): when it lands it starts at the player's
     /// position, in the buffer that stops the player, rather than paused at its top.
     pub handover: bool,
@@ -235,6 +237,14 @@ pub struct DeckShared {
     /// **This deck's phrase, in bars** — #518, `deck-navigation.md` N-10: 0 for
     /// [`PHRASE_BARS`], else what `:phrase` set. A load puts the default back.
     pub phrase_bars: AtomicU8,
+    /// **Where this deck's phrase count restarts** — #635, `phrasing.md` §9: each a place in
+    /// the track in seconds as `f32` bits, NaN for none. A load sets the track's own; `:phrase
+    /// start` adds and takes away.
+    pub phrase_starts: [AtomicU32; gmuse_ids::phrasing::MOST],
+    /// **A jump waiting for a beat rather than a unit** — #635: the beat, in the deck's grid, as
+    /// `f64` bits, NaN for none. A runway's jump waits for the next phrase boundary, which phrase
+    /// starts make something only the control side can work out.
+    pub jump_at: AtomicU64,
     /// **The last of `ghost_seq` the render step has done** (#517), so the handle can tell a
     /// move still on its way from one that has landed, and move on from where it is going.
     pub ghost_done: AtomicU64,
@@ -363,6 +373,8 @@ impl DeckShared {
             jump_unit: AtomicU32::new(1),
             jump_done: AtomicU64::new(0),
             phrase_bars: AtomicU8::new(0),
+            phrase_starts: std::array::from_fn(|_| AtomicU32::new(f32::NAN.to_bits())),
+            jump_at: AtomicU64::new(f64::NAN.to_bits()),
         }
     }
 
@@ -415,6 +427,8 @@ impl DeckShared {
                 unit.max(self.jump_unit.load(Ordering::Relaxed)),
             )
         } else {
+            // A beat to wait for is a jump's that has been made (#635).
+            self.jump_at.store(f64::NAN.to_bits(), Ordering::Relaxed);
             (0.0, unit)
         };
         self.jump_by
@@ -432,6 +446,43 @@ impl DeckShared {
             return 0.0;
         }
         f64::from_bits(self.jump_by.load(Ordering::Relaxed)) / f64::from(rate)
+    }
+
+    /// **Where this deck's phrase count restarts** (#635), as the library keeps them.
+    pub fn phrase_starts(&self) -> PhraseStarts {
+        std::array::from_fn(|i| {
+            let at = f32::from_bits(self.phrase_starts[i].load(Ordering::Relaxed));
+            at.is_finite().then_some(at)
+        })
+    }
+
+    /// Put a deck's phrase starts, all of them.
+    pub fn set_phrase_starts(&self, starts: &PhraseStarts) {
+        for (slot, at) in self.phrase_starts.iter().zip(starts) {
+            slot.store(at.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// **Post a jump for a beat** (#635): `by` source frames when the deck reaches beat `at` of
+    /// its grid. One not yet made is added to, and waits for the later beat.
+    pub fn jump_at_the_beat(&self, by: f64, at: f64) {
+        let pending =
+            self.jump_seq.load(Ordering::Acquire) != self.jump_done.load(Ordering::Acquire);
+        let before = if pending {
+            f64::from_bits(self.jump_by.load(Ordering::Relaxed))
+        } else {
+            0.0
+        };
+        let held = f64::from_bits(self.jump_at.load(Ordering::Relaxed));
+        let at = if pending && held.is_finite() {
+            at.max(held)
+        } else {
+            at
+        };
+        self.jump_by
+            .store((before + by).to_bits(), Ordering::Relaxed);
+        self.jump_at.store(at.to_bits(), Ordering::Relaxed);
+        self.jump_seq.fetch_add(1, Ordering::Release);
     }
 
     /// **This deck's phrase, in bars** — #518: what `:phrase` set, or [`PHRASE_BARS`].
@@ -591,7 +642,12 @@ pub struct Known {
     pub trim_db: f32,
     /// **What it phrases in, in bars**, as the library keeps it (#538): `:phrase keep` wrote it.
     pub phrase: Option<u8>,
+    /// **Where its phrase count restarts** (#635), as `:phrase keep` kept them.
+    pub phrase_starts: PhraseStarts,
 }
+
+/// A track's phrase starts (#635): places in it in seconds, `None` where there is none.
+pub type PhraseStarts = gmuse_ids::phrasing::Starts;
 
 /// A recording's id, as the library names it.
 pub type Recording = gmuse_ids::id::Id<gmuse_ids::entity::Recording>;
@@ -645,6 +701,8 @@ pub enum LoadCmd {
         recording: Option<Recording>,
         /// Its phrase in bars, as the library keeps it (#538), or 0 for the default.
         phrase: u8,
+        /// Where its phrase count restarts (#635).
+        phrase_starts: PhraseStarts,
     },
 }
 
@@ -705,6 +763,7 @@ pub(super) fn run(
                 handover,
                 recording,
                 phrase,
+                phrase_starts,
             }) => match super::decode::whole(&path) {
                 Ok((samples, rate)) => {
                     let glance = (
@@ -719,6 +778,7 @@ pub(super) fn run(
                         grid,
                         trim_db,
                         phrase,
+                        phrase_starts,
                         handover,
                     });
                     next_id += 1;
@@ -1024,6 +1084,10 @@ impl Decks {
             // **This track's phrase** (#538), as the library keeps it — or the default again
             // (#518): the last track's was a fact about it.
             to.phrase_bars.store(buffer.phrase, Ordering::Relaxed);
+            // **And its phrase starts** (#635), the same way.
+            for (slot, at) in to.phrase_starts.iter().zip(&buffer.phrase_starts) {
+                slot.store(at.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
+            }
             slot.playhead = 0.0;
             slot.held = None;
             slot.unlock();
@@ -1317,8 +1381,15 @@ impl Decks {
         let step = plans[i].rate.max(0.0) * source / f64::from(device_rate.max(1));
         let now = grid.beats_at(deck.playhead / source);
         let then = grid.beats_at((deck.playhead + step * frames as f64) / source);
-        // **The next boundary at or after now**: a playhead on a beat makes it there.
-        let next = ((now - phase) / unit - 1e-9).ceil() * unit + phase;
+        // **The next boundary at or after now**: a playhead on a beat makes it there — or the
+        // beat the jump was given (#635), which is a phrase boundary only the control side can
+        // find; one already passed is made at once.
+        let given = f64::from_bits(s.jump_at.load(Ordering::Relaxed));
+        let next = if given.is_finite() {
+            given.max(now)
+        } else {
+            ((now - phase) / unit - 1e-9).ceil() * unit + phase
+        };
         if next >= then {
             return None;
         }
@@ -1935,6 +2006,7 @@ mod tests {
             grid: None,
             trim_db: 0.0,
             phrase: 0,
+            phrase_starts: Default::default(),
             handover: false,
         })
     }
@@ -2113,6 +2185,7 @@ mod tests {
             grid: None,
             trim_db: 0.0,
             phrase: 0,
+            phrase_starts: Default::default(),
             handover: false,
         })
     }
@@ -2388,6 +2461,41 @@ mod tests {
             analyser: 1,
         });
         buffer
+    }
+
+    /// **A jump given a beat waits for that beat** — #635: a runway's, whose boundary the
+    /// control side works out through the phrase starts. A deck at 120 playing from its top is
+    /// given beat 12 (6 s, 288,000 frames) — not a bar's or a phrase's multiple from anything the
+    /// render step knows — and must play on to it, then be 5 s on from there.
+    #[test]
+    fn a_jump_given_a_beat_waits_for_that_beat() {
+        let (mut rt, mut handoff, shared) = renderer(2);
+        put(&mut handoff, DeckId::A, measured(120.0, 0.0, 40, 1));
+        run(&mut rt, 2, 1);
+        let a = &shared.decks[0];
+        a.playing.store(true, Ordering::Relaxed);
+        let start = a.playhead();
+        a.jump_at_the_beat(240_000.0, 12.0);
+        let beat = 288_000.0;
+        let mut seen = false;
+        for k in 0..600 {
+            run(&mut rt, 2, 1);
+            let played_to = start + ((k + 1) * PERIOD) as f64;
+            let made = a.jump_seq.load(Ordering::Acquire) == a.jump_done.load(Ordering::Acquire);
+            if played_to <= beat {
+                assert!(!made, "jumped at {played_to}, before beat 12");
+            } else {
+                assert!(made, "beat 12 passed in period {k} and no jump");
+                seen = true;
+            }
+        }
+        assert!(seen, "never reached beat 12");
+        let played_to = start + (600 * PERIOD) as f64;
+        assert!(
+            (a.playhead() - (played_to + 240_000.0)).abs() < 1e-6,
+            "playhead {} after the jump",
+            a.playhead()
+        );
     }
 
     /// **A runway's jump waits for the phrase** — #624, PH-4. A deck at 120 with its 1 on its
@@ -3072,11 +3180,21 @@ mod tests {
         assert_eq!(a.phrase(), 4, "the fixture did not set the deck");
         let mut kept = tone(440.0, 48_000, 4_800, 1);
         kept.phrase = 16;
+        kept.phrase_starts = gmuse_ids::phrasing::starts_of(&[5_900]);
         put(&mut handoff, DeckId::A, kept);
         run(&mut rt, 2, 1);
         assert_eq!(a.phrase(), 16, "the track did not land at its kept phrase");
+        assert_eq!(
+            a.phrase_starts()[0],
+            Some(5.9),
+            "nor with its phrase starts (#635)"
+        );
         put(&mut handoff, DeckId::A, tone(440.0, 48_000, 4_800, 2));
         run(&mut rt, 2, 1);
+        assert!(
+            a.phrase_starts().iter().all(Option::is_none),
+            "a track with no starts kept the last one's"
+        );
         assert_eq!(
             a.phrase(),
             PHRASE_BARS,
@@ -3629,6 +3747,7 @@ mod tests {
                 grid: None,
                 trim_db: 0.0,
                 phrase: 0,
+                phrase_starts: Default::default(),
                 handover: false,
             }),
         );
@@ -3776,6 +3895,7 @@ mod tests {
                 grid: None,
                 trim_db: 0.0,
                 phrase: 0,
+                phrase_starts: Default::default(),
                 handover: false,
             }),
         );

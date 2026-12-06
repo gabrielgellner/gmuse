@@ -348,6 +348,8 @@ pub struct Tile {
     pub to: f64,
     pub grid: Option<Grid>,
     pub phrase: u8,
+    /// **Where the phrase count restarts** (#635), so a phrase's tick is on a start too.
+    pub phrase_starts: gmuse_ids::phrasing::Starts,
     /// Deck a's waveform stands on its ticks, deck b's hangs from them, so the two tick rows
     /// meet in the middle as the text's do.
     pub upward: bool,
@@ -368,6 +370,9 @@ impl Tile {
         peaks.hash(&mut hasher);
         (self.from.to_bits(), self.to.to_bits()).hash(&mut hasher);
         (self.grid, self.phrase, self.upward).hash(&mut hasher);
+        for at in &self.phrase_starts {
+            at.map(f32::to_bits).hash(&mut hasher);
+        }
         self.looped
             .map(|(a, b)| (a.to_bits(), b.to_bits()))
             .hash(&mut hasher);
@@ -409,12 +414,14 @@ impl Tile {
             let first = grid.beats_at(self.from).ceil() as i64;
             let last = grid.beats_at(self.to).floor() as i64;
             let phase = i64::from(grid.bar_phase);
+            let phrasing =
+                gmuse_ids::phrasing::Phrasing::new(&grid, self.phrase, &self.phrase_starts);
             for beat in first..=last {
                 let Some(x) = pixel(grid.beat(beat)) else {
                     continue;
                 };
                 let bar = (beat - phase).rem_euclid(4) == 0;
-                let phrase = (beat - phase).rem_euclid(4 * i64::from(self.phrase.max(1))) == 0;
+                let phrase = phrasing.is_boundary(beat as f64);
                 // **Closer than four pixels is a wash**: beats go first.
                 if !bar && per_beat < 4.0 || bar && per_beat * 4.0 < 4.0 {
                     continue;
@@ -637,6 +644,7 @@ fn draw_pixels(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mixing
                 to,
                 grid: d.grid,
                 phrase: d.phrase,
+                phrase_starts: d.phrase_starts,
                 upward: i == 0,
                 looped: d.looped.filter(|l| l.on).map(|l| (l.from, l.to)),
                 columns: tile_columns,
@@ -1060,6 +1068,7 @@ mod tests {
                 to: 5.0,
                 grid: Some(grid),
                 phrase: 8,
+                phrase_starts: Default::default(),
                 upward,
                 looped: None,
                 columns: 8,

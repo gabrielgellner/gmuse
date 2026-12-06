@@ -32,6 +32,7 @@ pub mod entity;
 pub mod id;
 pub mod mint;
 pub mod minted;
+pub mod phrasing;
 pub mod spine;
 
 /// Fold a name the way every derived id folds it.

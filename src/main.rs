@@ -4771,6 +4771,16 @@ fn run_engine(
                             .recordings
                             .get(&recording)
                             .and_then(|r| r.phrase),
+                        // **And where its phrases start** (#635).
+                        phrase_starts: gmuse_ids::phrasing::starts_of(
+                            &answer
+                                .library
+                                .spine
+                                .recordings
+                                .get(&recording)
+                                .map(|r| r.phrase_starts.clone())
+                                .unwrap_or_default(),
+                        ),
                     };
                     let (tx, rx) = crossbeam_channel::bounded(1);
                     if !self.control.ask(gmuse::engine::control::Ask::LoadDeck {

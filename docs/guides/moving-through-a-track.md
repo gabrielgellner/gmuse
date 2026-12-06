@@ -148,6 +148,7 @@ deck's.
 
     :phrase 16       this deck phrases in sixteens, until the next load
     K                pick it: 4, 8, 16 or 32 bars
+    :phrase start    a phrase starts at this bar — or, on a bar that has one, no longer does
     :phrase keep     keep this deck's phrase as its track's, for every load after
 
 A phrase is eight bars. When a track is heard phrasing in sixteens, `:phrase 16` says so for the focused deck, the beat
@@ -156,6 +157,13 @@ line shows `phrase 16`, and `{` and `}` move by it until another track is loaded
 **A phrase is the deck's until you keep it.** `:phrase keep` writes the focused deck's phrase into the library as its
 track's, and every later load of that track starts there; `:phrase 16 keep` sets it and keeps it at once. Picking a
 length to try something writes nothing, so trying never changes what the library says.
+
+**Phrases count from the first downbeat, unless you say where one starts.** A track with a three-bar lead-in, or a
+four-bar break before its drop, puts every phrase after it in the wrong place. `:phrase start` on the bar where the
+music starts a phrase restarts the count there: the phrase before it is as short as it is — three bars, three pips — and
+the count goes on in eights from the start. The bar under the ghost if the deck has one, else under the playhead; on a
+bar that has a start, it takes it away. The first bar always starts a phrase. The meter, the bands, `{ }`, `land` and
+`runway` all count through them, and `:phrase keep` keeps them with the length.
 
 ## The editor
 

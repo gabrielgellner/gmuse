@@ -167,6 +167,7 @@ mod tests {
             recorded: None,
             bpm: None,
             phrase: None,
+            phrase_starts: Default::default(),
             length: Duration::from_secs(1),
             pinned: None,
         }

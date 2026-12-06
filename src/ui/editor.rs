@@ -106,7 +106,14 @@ impl Window {
     /// starting on a phrase's first downbeat counted from the grid's first bar — or sixteen
     /// seconds from the top with no grid. So a target walking across a page turns it at the next
     /// boundary, and a phrase's page starts on a 1. `Whole` is the track, top to end.
-    pub fn of(grid: Option<&Grid>, phrase: u8, at: f64, zoom: Zoom, length: f64) -> Window {
+    pub fn of(
+        grid: Option<&Grid>,
+        phrase: u8,
+        starts: &gmuse_ids::phrasing::Starts,
+        at: f64,
+        zoom: Zoom,
+        length: f64,
+    ) -> Window {
         if zoom == Zoom::Whole {
             return Window {
                 start: 0.0,
@@ -116,7 +123,14 @@ impl Window {
         let scale = 2f64.powi(-zoom.halvings());
         let (origin, page) = match grid {
             Some(grid) => (
-                grid.beat_seconds(f64::from(grid.bar_phase)),
+                // **A phrase or closer, from the phrase `at` is in** (#635), so a page starts on
+                // a phrase start as on any other phrase's 1; zoomed out, from the first downbeat.
+                if zoom.halvings() >= 0 {
+                    let phrasing = gmuse_ids::phrasing::Phrasing::new(grid, phrase, starts);
+                    grid.beat_seconds(phrasing.phrase_at(grid.beats_at(at)).start)
+                } else {
+                    grid.beat_seconds(f64::from(grid.bar_phase))
+                },
                 4.0 * f64::from(phrase.max(1)) * grid.period() * scale,
             ),
             None => (0.0, SECONDS_A_PAGE * scale),
@@ -178,6 +192,8 @@ pub struct Page {
     pub window: Window,
     pub grid: Option<Grid>,
     pub phrase: u8,
+    /// **Where the phrase count restarts** (#635).
+    pub phrase_starts: gmuse_ids::phrasing::Starts,
     pub cue: f64,
     pub marks: crate::audio::Marks,
     /// **Visual mode's selection** (#537), from and to in seconds, or `None`.
@@ -199,6 +215,9 @@ impl Page {
         self.window.length.to_bits().hash(&mut hasher);
         self.grid.hash(&mut hasher);
         self.phrase.hash(&mut hasher);
+        for at in &self.phrase_starts {
+            at.map(f32::to_bits).hash(&mut hasher);
+        }
         self.cue.to_bits().hash(&mut hasher);
         self.selection
             .map(|(a, b)| (a.to_bits(), b.to_bits()))
@@ -259,6 +278,8 @@ impl Page {
         // The grid, behind.
         let mut phrases = Vec::new();
         if let Some(grid) = self.grid {
+            let phrasing =
+                gmuse_ids::phrasing::Phrasing::new(&grid, self.phrase, &self.phrase_starts);
             let phase = f64::from(grid.bar_phase);
             let per_beat = grid.period() / self.window.length * width as f64;
             let (beats, bars) = (per_beat >= 4.0, per_beat * 4.0 >= 4.0);
@@ -271,8 +292,8 @@ impl Page {
                     continue;
                 };
                 let in_bar = (beat as f64 - phase).rem_euclid(4.0) == 0.0;
-                let in_phrase =
-                    (beat as f64 - phase).rem_euclid(4.0 * f64::from(self.phrase.max(1))) == 0.0;
+                // Through the phrase starts (#635).
+                let in_phrase = phrasing.is_boundary(beat as f64);
                 if in_phrase {
                     phrases.push(x);
                 } else if in_bar {
@@ -339,7 +360,13 @@ impl Page {
                 height,
                 self.window.start,
                 end,
-                &waveform::phrase_bands(self.grid.as_ref(), self.phrase, self.window.start, end),
+                &waveform::phrase_bands(
+                    self.grid.as_ref(),
+                    self.phrase,
+                    &self.phrase_starts,
+                    self.window.start,
+                    end,
+                ),
                 None,
                 self.ink.ground,
             );
@@ -430,7 +457,14 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         at
     };
     let zoom = ui.editor_zoom.get();
-    let window = Window::of(d.grid.as_ref(), d.phrase, target, zoom, length);
+    let window = Window::of(
+        d.grid.as_ref(),
+        d.phrase,
+        &d.phrase_starts,
+        target,
+        zoom,
+        length,
+    );
     let across = if ui.graphics {
         columns * ui.cell.across
     } else {
@@ -512,6 +546,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
         window,
         grid: d.grid,
         phrase: d.phrase,
+        phrase_starts: d.phrase_starts,
         cue: d.cue,
         marks: d.marks,
         selection,
@@ -736,6 +771,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, mi
             loop_ink: rgb(theme::Role::Loop),
             grid: d.grid,
             phrase: d.phrase,
+            phrase_starts: d.phrase_starts,
             length,
             runway: super::mixer::runway(&d, columns),
             ground: super::mixer::ground(theme),
@@ -786,6 +822,7 @@ pub struct Map {
     /// track by, its length, and the playhead's cell to the out, in seconds.
     pub grid: Option<Grid>,
     pub phrase: u8,
+    pub phrase_starts: gmuse_ids::phrasing::Starts,
     pub length: f64,
     pub runway: Option<(f64, f64)>,
     pub ground: waveform::Ground,
@@ -802,6 +839,9 @@ impl Map {
         )
             .hash(&mut hasher);
         (self.grid, self.phrase, self.length.to_bits(), self.ground).hash(&mut hasher);
+        for at in &self.phrase_starts {
+            at.map(f32::to_bits).hash(&mut hasher);
+        }
         self.runway
             .map(|(a, b)| (a.to_bits(), b.to_bits()))
             .hash(&mut hasher);
@@ -846,7 +886,13 @@ impl Map {
             height,
             0.0,
             self.length,
-            &waveform::phrase_bands(self.grid.as_ref(), self.phrase, 0.0, self.length),
+            &waveform::phrase_bands(
+                self.grid.as_ref(),
+                self.phrase,
+                &self.phrase_starts,
+                0.0,
+                self.length,
+            ),
             self.runway,
             self.ground,
         );
@@ -1081,7 +1127,7 @@ fn readouts(
                 beat + 1,
                 super::mixer::in_bar(&grid, length).1,
                 grid.bpm() * d.rate,
-                super::mixer::phrase_at(&grid, at, d.phrase)
+                super::mixer::phrase_at(&grid, at, d.phrase, &d.phrase_starts)
             ),
             dim,
         ));
@@ -1181,6 +1227,9 @@ fn readouts(
 
 #[cfg(test)]
 mod tests {
+    /// No phrase starts (#635): phrases from the first downbeat alone.
+    const NO_STARTS: gmuse_ids::phrasing::Starts = [None; gmuse_ids::phrasing::MOST];
+
     use super::*;
 
     const GRID: Grid = Grid {
@@ -1196,33 +1245,33 @@ mod tests {
     #[test]
     fn a_page_is_a_phrase_from_its_first_downbeat() {
         assert_eq!(
-            Window::of(Some(&GRID), 8, 10.0, Zoom::Phrase, 300.0),
+            Window::of(Some(&GRID), 8, &NO_STARTS, 10.0, Zoom::Phrase, 300.0),
             Window {
                 start: 0.5,
                 length: 16.0
             }
         );
         assert_eq!(
-            Window::of(Some(&GRID), 8, 16.4, Zoom::Phrase, 300.0).start,
+            Window::of(Some(&GRID), 8, &NO_STARTS, 16.4, Zoom::Phrase, 300.0).start,
             0.5
         );
         assert_eq!(
-            Window::of(Some(&GRID), 8, 16.5, Zoom::Phrase, 300.0).start,
+            Window::of(Some(&GRID), 8, &NO_STARTS, 16.5, Zoom::Phrase, 300.0).start,
             16.5,
             "the page turns"
         );
         assert_eq!(
-            Window::of(Some(&GRID), 16, 20.0, Zoom::Phrase, 300.0).length,
+            Window::of(Some(&GRID), 16, &NO_STARTS, 20.0, Zoom::Phrase, 300.0).length,
             32.0,
             "a phrase of sixteen"
         );
         assert_eq!(
-            Window::of(Some(&GRID), 8, 0.2, Zoom::Phrase, 300.0).start,
+            Window::of(Some(&GRID), 8, &NO_STARTS, 0.2, Zoom::Phrase, 300.0).start,
             -15.5,
             "the lead-in's page"
         );
         assert_eq!(
-            Window::of(None, 8, 37.0, Zoom::Phrase, 300.0),
+            Window::of(None, 8, &NO_STARTS, 37.0, Zoom::Phrase, 300.0),
             Window {
                 start: 32.0,
                 length: 16.0
@@ -1241,6 +1290,7 @@ mod tests {
             window: Window { start, length },
             grid: Some(GRID),
             phrase: 8,
+            phrase_starts: NO_STARTS,
             cue: -1.0,
             marks: crate::audio::Marks::default(),
             selection: None,
@@ -1327,6 +1377,7 @@ mod tests {
             },
             grid: Some(GRID),
             phrase: 8,
+            phrase_starts: NO_STARTS,
             cue: -1.0,
             marks: crate::audio::Marks::default(),
             selection: None,
@@ -1341,6 +1392,19 @@ mod tests {
         assert_eq!(at(41), [3, 3, 3], "the bar at 20.5 s is not drawn");
         assert_eq!(at(40), [13, 13, 13], "phrase 2 is not shaded");
         assert_eq!(at(20), [0, 0, 0], "phrase 1 is shaded");
+        // **A phrase start draws as a phrase's line** (#635): bar 4's 1 is 6.5 s, pixel 13 — a
+        // bar's line with no start, the phrase's with one.
+        assert_eq!(at(13), [3, 3, 3], "bar 4 without a start is not a bar");
+        let started = Page {
+            phrase_starts: gmuse_ids::phrasing::starts_of(&[6_500]),
+            ..page
+        };
+        let p = started.picture(&[0u8; 128]);
+        assert_eq!(
+            p.rgba[(16 * p.width + 13) * 4..][..3].to_vec(),
+            [4, 4, 4],
+            "a phrase start is not drawn as a phrase's 1"
+        );
         // A page of phrase 2 alone is not: all of it would be band.
         let one = Page {
             window: Window {
@@ -1369,6 +1433,7 @@ mod tests {
             loop_ink: [3, 3, 3],
             grid: None,
             phrase: 8,
+            phrase_starts: NO_STARTS,
             length: 100.0,
             runway: Some((25.0, 50.0)),
             ground: waveform::Ground {
@@ -1411,9 +1476,10 @@ mod tests {
         let mut marks = crate::audio::Marks::default();
         marks[0] = Some(5.0);
         let page = Page {
-            window: Window::of(Some(&GRID), 8, 1.0, Zoom::Phrase, 300.0),
+            window: Window::of(Some(&GRID), 8, &NO_STARTS, 1.0, Zoom::Phrase, 300.0),
             grid: Some(GRID),
             phrase: 8,
+            phrase_starts: NO_STARTS,
             cue: 3.0,
             marks,
             selection: None,
@@ -1446,7 +1512,7 @@ mod tests {
         // **Zoomed out to the whole track a beat is under a pixel**, and only the bars and
         // phrases that are four pixels apart are drawn: here none of the beats.
         let whole = Page {
-            window: Window::of(Some(&GRID), 8, 1.0, Zoom::Whole, 300.0),
+            window: Window::of(Some(&GRID), 8, &NO_STARTS, 1.0, Zoom::Whole, 300.0),
             ..page
         };
         let p = whole.picture(&silent);
@@ -1516,7 +1582,7 @@ mod tests {
     /// once, 32 s from 0.5 s; the whole track is the track. With no grid, 16 s halved is 8.
     #[test]
     fn zoom_halves_and_doubles_the_page_from_the_phrase() {
-        let at = |zoom| Window::of(Some(&GRID), 8, 10.0, zoom, 300.0);
+        let at = |zoom| Window::of(Some(&GRID), 8, &NO_STARTS, 10.0, zoom, 300.0);
         assert_eq!(
             at(Zoom::By(1)),
             Window {
@@ -1539,7 +1605,7 @@ mod tests {
             }
         );
         assert_eq!(
-            Window::of(None, 8, 10.0, Zoom::By(1), 300.0),
+            Window::of(None, 8, &NO_STARTS, 10.0, Zoom::By(1), 300.0),
             Window {
                 start: 8.0,
                 length: 8.0
@@ -1589,6 +1655,7 @@ mod tests {
             loop_ink: [3, 3, 3],
             grid: None,
             phrase: 8,
+            phrase_starts: NO_STARTS,
             length: 100.0,
             runway: None,
             ground: waveform::Ground {

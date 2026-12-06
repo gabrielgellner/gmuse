@@ -179,6 +179,9 @@ pub enum DeckOp {
     /// so the runway to its out is that many phrases longer or shorter and its phrases stay on
     /// the grid they were on.
     Runway(i32),
+    /// **A phrase starts here, or no longer does** — #635, `phrasing.md` §9: the bar under the
+    /// ghost, or the playhead, toggled as a phrase start.
+    PhraseStart,
 }
 
 /// **What to do to a deck's loop** — #574.

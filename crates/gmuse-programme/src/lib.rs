@@ -1307,6 +1307,8 @@ pub struct Cued {
     /// **What it phrases in, in bars**, as the library keeps it (#538), for a handover to a
     /// deck: a kept phrase comes with the track whichever way it reaches one.
     pub phrase: Option<u8>,
+    /// **Where its phrase count restarts**, in milliseconds (#635), for the same handover.
+    pub phrase_starts: Vec<u32>,
 }
 
 /// One entry, for a surface that draws the programme rather than plays it.

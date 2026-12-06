@@ -462,6 +462,13 @@ fn cues_for(
                     .recordings
                     .get(&recording)
                     .and_then(|r| r.phrase),
+                // **And where its phrases start** (#635).
+                phrase_starts: library
+                    .spine
+                    .recordings
+                    .get(&recording)
+                    .map(|r| r.phrase_starts.clone())
+                    .unwrap_or_default(),
             })
         })
         .collect()

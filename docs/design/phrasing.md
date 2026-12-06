@@ -134,7 +134,40 @@ by itself (PH-5): a wrong one presented as fact is worse than none. Its own desi
    which. Text terminals have none of it.
 6. **Later** (§7): sections found as hints — designed in `sections.md`, not built.
 
-## 9. Open
+## 9. Phrase starts: where the count restarts (#635)
+
+**Measured on a track before it was designed.** &ME's _After Dark_ has a grid whose downbeat is right — the low end
+drops out on a bar's 1 every time — and whose phrases were heard a bar and four bars off. Its two breakdowns end with
+the drop on grid bars 196 and 212: bars 4 + 8k. The music's phrases start on bars 4, 12, 20…; the count from the first
+downbeat put them on 1, 9, 17…, five bars late. `:phrase` said how long a phrase is and nothing could say where one
+starts.
+
+**PH-6. A phrase start restarts the count; nothing else moves.** As a warp marker anchors a beat, a phrase start anchors
+a phrase's 1 — but the grid, the tempo and the audio are untouched. The first is implicit, at the grid's first downbeat,
+and never stored. Each start restarts the count from its bar, so the phrase before it is whatever is left: the short
+phrase between normal ones — a three-bar lead-in, a four-bar break before a drop. A single offset would fix the first of
+those and nothing after it.
+
+- **On a bar's 1, always**: a start is put on the downbeat nearest it. Phrases are whole bars; `bar_phase` places the
+  downbeat.
+- **Bar numbers never reset; phrase numbers climb.** The short phrase has its own number and as many pips as it has
+  bars.
+- **Counted in one place** (`gmuse_ids::phrasing`), for the engine and the views, so the meter, the strip's lines and
+  bands, the editor's pages, the in-time panel's ticks, a landing's text, `land`'s target, `runway`'s jump and a paused
+  `{ }` cannot disagree. A distance (`→ out 2 ph 3 bars`) is still a length, phrases of the deck's length and bars, not
+  a count of boundaries crossed.
+- **The engine is handed the beat.** A runway's jump waits for a beat the control side works out through the starts
+  (`jump_at`), rather than for a multiple of the phrase from the first downbeat, which only the render step could know.
+- **`:phrase start`** puts one on the bar under the ghost while the deck has one, else under the playhead; on a bar that
+  has one, it takes it away. **`:phrase keep`** keeps them with the length, as `RecordingPhraseStartsAsserted` — the
+  whole list, the latest replacing it, a person's outranking an analyser's.
+- **Of the recording, not the encoding**, though a place is a file's: a start goes on the nearest downbeat of whichever
+  file's grid it is read against, so two files of one recording that start up to half a bar apart count the same
+  phrases, and a deck knows its recording where it would need asking which file.
+- **Later, proposed by the sections pass** (`sections.md`) from where the low end changes — the measurement that found
+  _After Dark_'s — as an analyser's claim beneath a person's.
+
+## 10. Open
 
 - **Which boundary does `land` aim for** — the other deck's next phrase, or the one after its out? The next is simpler
   and what a hand does; the out is what an outro-over-intro wants. Proposed: next, with `land d o` for "on its out".
