@@ -53,6 +53,7 @@ pub const VERBS: &[&str] = &[
     "bottom",
     "clear-queue",
     "collect",
+    "delmarks",
     "down",
     "downbeat",
     "eq",
@@ -291,6 +292,11 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         // **Rehearse against the focused deck's ghost** (#532): `:rehearse`, `:rehearse off`.
         "rehearse" => Command::FocusedDeck(crate::cmd::DeckVerb::Rehearse(rehearse_spec(rest)?)),
         // **This beat is the 1** (#638), on the focused deck.
+        // **Hot cues taken away** (vim's `:delmarks`), on the focused deck; `!` all but `o`.
+        "delmarks" => Command::FocusedDeck(crate::cmd::DeckVerb::DelMarks(marks_spec(rest)?)),
+        "delmarks!" => {
+            Command::FocusedDeck(crate::cmd::DeckVerb::DelMarks(crate::cmd::ALL_BUT_THE_OUT))
+        }
         "downbeat" => match rest.trim() {
             "" => Command::FocusedDeck(crate::cmd::DeckVerb::Downbeat),
             other => return Err(ParseError::Bad(other.into(), "downbeat takes nothing")),
@@ -941,6 +947,8 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         }
         "phrase" if arg.trim() == "start" => DeckVerb::PhraseStart,
         "downbeat" => DeckVerb::Downbeat,
+        "delmarks" => DeckVerb::DelMarks(marks_spec(arg)?),
+        "delmarks!" => DeckVerb::DelMarks(crate::cmd::ALL_BUT_THE_OUT),
         "phrase" => DeckVerb::Phrase(phrase_spec(arg)?),
         "go" => DeckVerb::Go(go_spec(arg)?),
         "back" => bare(DeckVerb::Back)?,
@@ -1035,6 +1043,45 @@ fn step_spec(rest: &str) -> Result<Command, ParseError> {
 
 /// `pfl`, `pfl on`, `pfl off` — #412. Bare flips it.
 /// **A mark's letter** — #467: none, or one of `a` to `z`.
+/// **Which hot cues `delmarks` takes away**: letters and ranges, as vim's `:delmarks` reads
+/// them — `d`, `abc`, `a-d`, `a-c x` — as a bit a letter, `a` the lowest. Nothing named is a
+/// mistake, not a request for nothing.
+fn marks_spec(rest: &str) -> Result<u32, ParseError> {
+    let bad = || {
+        ParseError::Bad(
+            rest.trim().into(),
+            "delmarks and letters: d, a-d, or delmarks!",
+        )
+    };
+    let letters: Vec<char> = rest.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut mask = 0u32;
+    let mut i = 0;
+    while i < letters.len() {
+        let from = letters[i];
+        if !from.is_ascii_lowercase() {
+            return Err(bad());
+        }
+        let to = if letters.get(i + 1) == Some(&'-') {
+            let to = *letters.get(i + 2).ok_or_else(bad)?;
+            if !to.is_ascii_lowercase() || to < from {
+                return Err(bad());
+            }
+            i += 3;
+            to
+        } else {
+            i += 1;
+            from
+        };
+        for c in from..=to {
+            mask |= 1 << (c as u8 - b'a');
+        }
+    }
+    if mask == 0 {
+        return Err(bad());
+    }
+    Ok(mask)
+}
+
 fn letter_spec(rest: &str) -> Result<Option<char>, ParseError> {
     let text = rest.trim();
     let mut chars = text.chars();
@@ -1683,6 +1730,16 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Phrase(bars) => format!("phrase {bars}"),
                 DeckVerb::PhraseStart => "phrase start".into(),
                 DeckVerb::Downbeat => "downbeat".into(),
+                DeckVerb::DelMarks(mask) if *mask == crate::cmd::ALL_BUT_THE_OUT => {
+                    "delmarks!".into()
+                }
+                DeckVerb::DelMarks(mask) => format!(
+                    "delmarks {}",
+                    (b'a'..=b'z')
+                        .filter(|c| mask & (1 << (c - b'a')) != 0)
+                        .map(char::from)
+                        .collect::<String>()
+                ),
                 DeckVerb::Go(address) => format!("go {}", address.label()),
                 DeckVerb::Back => "back".into(),
                 DeckVerb::Older => "older".into(),
@@ -1972,6 +2029,18 @@ mod tests {
     /// **`deck` parses, writes itself back, and refuses what it cannot mean** — #416. The
     /// arguments are the player's own verbs' spellings, so each is checked against what that
     /// verb parses to on its own rather than against a value written out here.
+    /// **`delmarks` names letters, and refuses what is not one** — nothing named, a range run
+    /// backwards, a digit; and `!` is every letter but `o`, the mix out.
+    #[test]
+    fn delmarks_names_letters_and_refuses_what_is_not_one() {
+        for bad in ["delmarks", "delmarks d-a", "delmarks 1", "delmarks a-"] {
+            assert!(super::command(bad).is_err(), "{bad} parsed");
+        }
+        let o = 1u32 << (b'o' - b'a');
+        assert_eq!(crate::cmd::ALL_BUT_THE_OUT & o, 0, "! takes the out");
+        assert_eq!(crate::cmd::ALL_BUT_THE_OUT.count_ones(), 25);
+    }
+
     #[test]
     fn deck_parses_and_round_trips() {
         use crate::audio::deck::DeckId;
@@ -2057,6 +2126,22 @@ mod tests {
             ("phrase 32", Command::FocusedDeck(DeckVerb::Phrase(32))),
             ("phrase start", Command::FocusedDeck(DeckVerb::PhraseStart)),
             ("downbeat", Command::FocusedDeck(DeckVerb::Downbeat)),
+            (
+                "delmarks d",
+                Command::FocusedDeck(DeckVerb::DelMarks(1 << 3)),
+            ),
+            (
+                "delmarks a-c x",
+                Command::FocusedDeck(DeckVerb::DelMarks(0b111 | 1 << 23)),
+            ),
+            (
+                "delmarks!",
+                Command::FocusedDeck(DeckVerb::DelMarks(crate::cmd::ALL_BUT_THE_OUT)),
+            ),
+            (
+                "deck b delmarks o",
+                Command::Deck(DeckId::B, DeckVerb::DelMarks(1 << 14)),
+            ),
             (
                 "deck a downbeat",
                 Command::Deck(DeckId::A, DeckVerb::Downbeat),
@@ -2928,6 +3013,7 @@ mod tests {
                 "deck" => "deck a play".to_string(),
                 "step" => "step +".to_string(),
                 "kill" => "kill low".to_string(),
+                "delmarks" => "delmarks d".to_string(),
                 "search" | "rsearch" => format!("{verb} text"),
                 other => other.to_string(),
             };

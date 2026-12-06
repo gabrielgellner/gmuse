@@ -1370,6 +1370,7 @@ impl PlayerHandle {
                 None => self.deck_seek_by(deck, by),
             },
             DeckOp::Mark(letter) => return self.set_deck_mark(deck, letter),
+            DeckOp::Unmark(letters) => self.unmark_deck(deck, letters),
             DeckOp::Recall(letter) => return self.recall_deck_mark(deck, letter),
             DeckOp::Seek(SeekTo::Absolute(to)) => self.deck_seek(deck, to),
             DeckOp::Seek(SeekTo::Relative(by)) => self.deck_seek_by(deck, by),
@@ -2514,6 +2515,23 @@ impl PlayerHandle {
             marks[slot] = Some(at);
         }
         Ok(())
+    }
+
+    /// **Take hot cues away**, as vim's `:delmarks` does: each letter whose bit is set, `a` the
+    /// lowest, on the track the deck holds now. A mark of the track before is already gone.
+    pub fn unmark_deck(&self, deck: deck::DeckId, letters: u32) {
+        let on = self.deck(deck).loaded.load(Ordering::Acquire);
+        if let Ok(mut held) = self.marks.lock() {
+            let (load, marks) = &mut held[deck.index()];
+            if *load != on {
+                return;
+            }
+            for (slot, mark) in marks.iter_mut().enumerate() {
+                if letters & (1 << slot) != 0 {
+                    *mark = None;
+                }
+            }
+        }
     }
 
     /// **Go to a hot cue**, as vim's `'` goes to a mark — #467. A seek, under the deck's
@@ -5640,6 +5658,59 @@ pub(crate) mod tests {
             "+2 posted {by} s, not -20: the short phrase"
         );
         assert_eq!(beat, 52.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Hot cues are taken away by letter, and only those** — vim's `:delmarks`. Marks a, b and o
+    /// set on a loaded deck; taking a and o leaves b alone, and taking b, which is there, and c,
+    /// which never was, leaves none. The instrument is the first read: all three were set.
+    #[test]
+    fn hot_cues_are_taken_away_by_letter_and_only_those() {
+        use crate::instruction::DeckOp;
+        use deck::{DeckId, DeckNews};
+        let dir = std::env::temp_dir().join(format!("gmuse-unmark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 10);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        player
+            .load_deck(DeckId::A, track.clone(), deck::Known::default(), true)
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        let a = DeckId::A;
+        for (letter, at) in [('a', 1.0), ('b', 2.0), ('o', 3.0)] {
+            player.set_deck_mark_at(a, letter, at).unwrap();
+        }
+        let set = || -> Vec<char> {
+            player
+                .deck_marks(a)
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.is_some())
+                .map(|(i, _)| char::from(b'a' + i as u8))
+                .collect()
+        };
+        assert_eq!(set(), ['a', 'b', 'o'], "the fixture's marks are not set");
+        let bit = |c: char| 1u32 << (c as u8 - b'a');
+        player
+            .deck_do(a, DeckOp::Unmark(bit('a') | bit('o')))
+            .unwrap();
+        assert_eq!(set(), ['b'], "not a and o alone");
+        player
+            .deck_do(a, DeckOp::Unmark(bit('b') | bit('c')))
+            .unwrap();
+        assert!(set().is_empty(), "b is still there: {:?}", set());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
