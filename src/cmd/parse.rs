@@ -54,6 +54,7 @@ pub const VERBS: &[&str] = &[
     "clear-queue",
     "collect",
     "down",
+    "downbeat",
     "eq",
     "file",
     "edit",
@@ -290,9 +291,10 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         // **Rehearse against the focused deck's ghost** (#532): `:rehearse`, `:rehearse off`.
         "rehearse" => Command::FocusedDeck(crate::cmd::DeckVerb::Rehearse(rehearse_spec(rest)?)),
         // **This beat is the 1** (#638), on the focused deck.
-        "downbeat" if rest.trim().is_empty() => {
-            Command::FocusedDeck(crate::cmd::DeckVerb::Downbeat)
-        }
+        "downbeat" => match rest.trim() {
+            "" => Command::FocusedDeck(crate::cmd::DeckVerb::Downbeat),
+            other => return Err(ParseError::Bad(other.into(), "downbeat takes nothing")),
+        },
         "phrase" if rest.trim() == "start" => {
             Command::FocusedDeck(crate::cmd::DeckVerb::PhraseStart)
         }

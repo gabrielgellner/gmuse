@@ -269,6 +269,11 @@ pub const DEFAULTS: &[&str] = &[
     // `i` no longer enters it (#462): it types into a field, as vimtracker's does, and the
     // mode is `:mode transport`.
     "bind transport escape mode normal",
+    // **`<leader>i` enters it** (the author's, 2026-12-06): `i` is vim's insert, so the leader's
+    // `i` is the mode's spelling now that bare `i` types into a field (#462) and the info
+    // window it once opened is `<leader>K` (#286). While mixing it lands on the focused deck's
+    // editor, as `:mode transport` does (#544).
+    "bind common \"<leader> i\" mode transport",
     // The letters are the same alphabet as `<leader>x` and friends, bare. One
     // alphabet learned once; only the prefix changes with the mode.
     "bind transport z prev",

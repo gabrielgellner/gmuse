@@ -10,7 +10,7 @@ track with no grid a beat is a second and a bar four, and the editor says `no be
 
 ## Deck mode
 
-    :mode transport  deck mode, while mixing — the badge says DECK a
+    <leader>i        deck mode, while mixing — the focused deck's editor; the badge says DECK a
     escape           back to normal mode
     tab              the focus to the next deck or ghost
     <leader><Tab>    the same, from normal mode

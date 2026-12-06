@@ -123,6 +123,13 @@ fn candidates_for(head: &str, _word: &str, world: &World) -> Vec<String> {
             .map(|s| s.to_string())
             .collect(),
         "queue" if words.len() == 1 => vec!["save".to_string()],
+        // `:phrase <Tab>` (#538, #635): what it does — keep it, start one here — then the
+        // lengths a track phrases in; and after a length, `keep`.
+        "phrase" if words.len() == 1 => ["keep", "start", "4", "8", "16", "32"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        "phrase" if words.len() == 2 && words[1].parse::<u8>().is_ok() => vec!["keep".to_string()],
         // `save` and `rule` complete existing names too: overwriting one is a
         // normal thing to want, and typing it out again is not.
         "playlist" if words.len() == 2 && matches!(words[1], "open" | "save" | "rule" | "drop") => {
@@ -360,6 +367,25 @@ mod tests {
         assert_eq!(c.options, ["1", "2", "3", "4", "5", "6", "7", "8"]);
     }
 
+    /// **`:phrase` completes what it does** — `phrase k` to `phrase keep`, `phrase s` to
+    /// `phrase start`, and after a length, `keep`. Each completion parses, so what is offered is
+    /// a command and not only a word.
+    #[test]
+    fn phrase_completes_keep_and_start() {
+        let line = |c: Completion| format!("phrase {}", c.options[0]);
+        let keep = complete("phrase k", &world()).expect("phrase k completes");
+        assert_eq!(keep.options, ["keep"]);
+        let start = complete("phrase s", &world()).expect("phrase s completes");
+        assert_eq!(start.options, ["start"]);
+        let after = complete("phrase 16 k", &world()).expect("phrase 16 k completes");
+        assert_eq!(after.options, ["keep"]);
+        for c in [line(keep), line(start), "phrase 16 keep".into()] {
+            assert!(crate::cmd::parse::command(&c).is_ok(), "{c} does not parse");
+        }
+        let downbeat = complete("downb", &world()).expect("downb completes");
+        assert!(downbeat.options.iter().any(|o| o == "downbeat"));
+    }
+
     #[test]
     fn catalogs_come_from_the_running_application() {
         let c = complete("catalog ", &world()).unwrap();
@@ -436,9 +462,9 @@ mod tests {
         let c = complete("in ", &world()).unwrap();
         assert_eq!(c.options, ["tree", "tracks"]);
 
-        // `do`, because `d` also starts `deck` now (#416).
-        let c = complete("in tree do", &world()).unwrap();
-        assert_eq!(c.line, "in tree down ");
+        // `bo`: `d` starts `deck` (#416) and `dow` both `down` and `downbeat` (#638).
+        let c = complete("in tree bo", &world()).unwrap();
+        assert_eq!(c.line, "in tree bottom ");
     }
 
     #[test]
