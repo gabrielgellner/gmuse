@@ -86,12 +86,14 @@ keeps the phase and waits for the next 1.
     ' a              back to its hot cue a
     ]'               the next hot cue
     ['               the hot cue before
+    :delmarks d      take hot cue d away — or a-d for several, or delmarks! for all but o
     ''               back to before the last jump, and '' again to return
     C-o              an older jump
 
 **Hot cues are vim's marks**: `m` and a letter sets one, `'` and the letter goes there, `]'` and `['` go to the next and
 previous by time. They show on the waveform and belong to the deck's track — focused on its ghost, `m a` still marks the
-deck's own playhead — and loading another track clears them.
+deck's own playhead — and loading another track clears them. `:delmarks` takes them away as vim's does: `:delmarks d`,
+`:delmarks a-c x`, or `:delmarks!` for every one but `o`, the mix out that `→ out` and a landing count to.
 
 **Jumps are remembered**, as vim's jumplist remembers them. A phrase, a bar by number, a hot cue — each notes where the
 deck was before it. `''` goes back there, and `''` again comes back, so you can flick between the outro you are cueing

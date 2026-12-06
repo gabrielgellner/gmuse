@@ -150,6 +150,9 @@ pub enum DeckOp {
     Jog(f64),
     /// **A hot cue, as a vim mark** — #467: set the letter at the playhead.
     Mark(char),
+    /// **Hot cues taken away, as vim's `:delmarks`**: a bit a letter, `a` the lowest. One not
+    /// set is nothing to take away.
+    Unmark(u32),
     /// Go to the letter's mark — refused if this track has none.
     Recall(char),
     /// **Key lock** — #482: the deck's speed moves without its pitch.

@@ -216,6 +216,9 @@ pub enum DeckVerb {
     Jog(f64),
     /// **A hot cue, as a vim mark** — #467: `mark a` sets it at the playhead.
     Mark(char),
+    /// **Hot cues taken away**, vim's `:delmarks`: `delmarks d`, `delmarks a-d`, or `delmarks!`
+    /// for every one but `o`, the mix out, which a distance and a landing read. A bit a letter.
+    DelMarks(u32),
     /// `recall a` goes to it.
     Recall(char),
     /// **A motion** — #518: `move bar +4`, `move beat -1`, `move phrase 2`. Signed steps of a
@@ -526,6 +529,10 @@ impl SettingKey {
         SettingKey::SyncOnLoad,
     ];
 }
+
+/// **Every hot cue but the mix out** — `delmarks!`: `o` is where `→ out` and a landing are
+/// counted to (#533), so clearing a track's cues to start again keeps it (the author's).
+pub const ALL_BUT_THE_OUT: u32 = ((1 << 26) - 1) & !(1 << (b'o' - b'a'));
 
 /// **How the editor follows its target** — #548: a page at a time (E-2), or scrolling under a
 /// fixed centre, a column at a time. `zz` turns one into the other.
