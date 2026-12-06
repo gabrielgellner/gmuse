@@ -174,8 +174,11 @@ pitch.
 
 **Sync and key lock are on to start with.** A track loaded onto a deck beside one with a grid comes in synced to it
 (`sync_on_load`, in view 5's sound settings, turns that off), and both decks start with key lock on, so a speed change
-does not move the key. Either is a field on the deck to turn off, and Cmd-h or Cmd-l on any on/off or list field steps
-it — round from the last value to the first — without `K`'s picker.
+does not move the key. The first track onto an empty pair is synced too, waiting at its own speed, and the second
+follows it — loaded first, it is the one the mix is set to. Starting a mix from the player keeps the deck's key lock
+unless the player was playing off its own speed, when the player's goes with it. Either is a field on the deck to turn
+off, and Cmd-h or Cmd-l on any on/off or list field steps it — round from the last value to the first — without `K`'s
+picker.
 
 **Sync** sets a deck's speed so its tempo is the other deck's — at half or double where that is the one in reach, so a
 70 can follow a 140 — and, while both play, keeps its beats on the other's. A small slip is pulled in by a nudge of the

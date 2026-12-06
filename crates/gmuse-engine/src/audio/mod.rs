@@ -2400,8 +2400,13 @@ impl PlayerHandle {
         d.pfl.store(false, Ordering::Relaxed);
         self.set_deck_rate(deck, self.speed());
         // **And its key lock** (#501): a track going into a mix at +4% without its pitch keeps
-        // its pitch on the deck. The player's is only ever on where the build has it.
-        d.keylock.store(self.keylock(), Ordering::Relaxed);
+        // its pitch on the deck — changing it there would move the pitch you were hearing. **At
+        // its own speed there is no pitch to keep**, so the deck keeps its own, on by default
+        // (the author's, 2026-12-06): the player's is off unless asked, and copied every time it
+        // took key lock off every deck a handover started.
+        if (self.speed() - 1.0).abs() > 1e-9 {
+            d.keylock.store(self.keylock(), Ordering::Relaxed);
+        }
         // **The level carries**: the fader where the player's was, and what the deck's
         // fader cannot reach — it stops at unity, the player's volume does not — in the trim.
         let volume = self.volume();
@@ -5658,6 +5663,91 @@ pub(crate) mod tests {
             "+2 posted {by} s, not -20: the short phrase"
         );
         assert_eq!(beat, 52.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Two fresh loads, the second follows the first** — the author's default (2026-12-06):
+    /// sync on as each lands, deck a loaded at 120 and then deck b at 124, neither played. Deck b
+    /// takes a's tempo, as a track loaded beside the master does; it was the other way round,
+    /// and deck a's sync was off besides, because it landed with nothing to follow.
+    #[test]
+    fn two_fresh_loads_have_the_second_follow_the_first() {
+        use deck::{DeckId, Grid};
+        let dir = std::env::temp_dir().join(format!("gmuse-twofresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 4);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let load = |deck: DeckId, bpm: u32| {
+            let known = deck::Known {
+                grid: Some(Grid {
+                    bpm_milli: bpm * 1000,
+                    first_beat_us: 0,
+                    bar_phase: 0,
+                    analyser: 1,
+                }),
+                ..Default::default()
+            };
+            player.load_deck(deck, track.clone(), known, true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while player.deck_grid(deck).is_none() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{deck:?} never landed"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        load(DeckId::A, 120);
+        std::thread::sleep(Duration::from_millis(50));
+        load(DeckId::B, 124);
+        let bpm = |deck: DeckId| player.deck_grid(deck).unwrap().bpm() * player.deck_rate(deck);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while (bpm(DeckId::B) - 120.0).abs() > 0.01 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "deck b is at {:.2} and deck a at {:.2}",
+                bpm(DeckId::B),
+                bpm(DeckId::A)
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(player.deck_sync(DeckId::A), "deck a's sync came off");
+        assert!(
+            (bpm(DeckId::A) - 120.0).abs() < 0.01,
+            "deck a moved to {:.2}",
+            bpm(DeckId::A)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A handover at the player's own speed keeps the deck's key lock** — the author's (2026-12-06):
+    /// the player's is off unless asked, and copied it took key lock off every deck a mix began
+    /// on. At its own speed there is no pitch to keep, so the deck keeps its own, on by default.
+    /// Only where the build has key lock; the instrument is the deck's being on before.
+    #[test]
+    fn a_handover_at_its_own_speed_keeps_the_decks_key_lock() {
+        use deck::DeckId;
+        if !deck::KEY_LOCK {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("gmuse-handlock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 4);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        assert!(
+            player.deck_keylock(DeckId::A),
+            "the deck's key lock is not on to start with"
+        );
+        assert!(!player.keylock(), "the player's key lock is on");
+        player.hand_over(DeckId::A, track.clone(), deck::Known::default());
+        assert!(
+            player.deck_keylock(DeckId::A),
+            "the handover took the deck's key lock off"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
