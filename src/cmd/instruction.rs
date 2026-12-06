@@ -213,6 +213,13 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                         Switch::Off
                     }))
                 }
+                (None, SettingValue::Bool(on)) if *key == crate::cmd::SettingKey::SyncOnLoad => {
+                    Ok(Instruction::SyncOnLoad(if *on {
+                        Switch::On
+                    } else {
+                        Switch::Off
+                    }))
+                }
                 (None, SettingValue::Percent(p)) if *key == crate::cmd::SettingKey::CueMix => {
                     Ok(Instruction::CueMix(f32::from(*p) / 100.0))
                 }
@@ -239,6 +246,9 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                 // engine setting would have toggled the scope.
                 (None, crate::cmd::SettingKey::Scope) => Ok(Instruction::Scope(ScopeTo::Cycle)),
                 (None, crate::cmd::SettingKey::SyncBars) => Ok(Instruction::SyncBars(Switch::Flip)),
+                (None, crate::cmd::SettingKey::SyncOnLoad) => {
+                    Ok(Instruction::SyncOnLoad(Switch::Flip))
+                }
                 (None, _) => Err("that setting is set, not toggled"),
             }
         }
@@ -355,6 +365,14 @@ mod tests {
         assert!(matches!(
             of("toggle sync_bars"),
             Ok(Instruction::SyncBars(Switch::Flip))
+        ));
+        assert!(matches!(
+            of("set sync_on_load=false"),
+            Ok(Instruction::SyncOnLoad(Switch::Off))
+        ));
+        assert!(matches!(
+            of("toggle sync_on_load"),
+            Ok(Instruction::SyncOnLoad(Switch::Flip))
         ));
         assert!(of("toggle routing").is_err());
         assert!(matches!(of("record"), Ok(Instruction::Record(true))));

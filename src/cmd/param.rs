@@ -211,6 +211,11 @@ impl Knob {
                             on(true),
                             "a synced start comes in 1 on 1; off, on the next beat",
                         ),
+                        K::SyncOnLoad => (
+                            Kind::Switch,
+                            on(true),
+                            "a track loaded on a deck is synced to the other",
+                        ),
                     };
                     (key.name().to_string(), kind, default, meaning)
                 }
@@ -446,13 +451,17 @@ impl Knob {
         }
         let to = match (self.param().kind, now) {
             (Kind::Switch, Reading::Switch(on)) => Reading::Switch(!on),
+            // **A list goes round** (the author's, 2026-12-06): a step past its last value is its
+            // first, so Cmd-l on a field of three cycles through them without `K`'s picker; a
+            // large step goes to the end it points at.
             (Kind::Listed(words), Reading::Choice(word)) => {
                 let at = words.iter().position(|w| w == word)?;
-                let by = if large { words.len() } else { count };
-                let to = if up {
-                    (at + by).min(words.len() - 1)
-                } else {
-                    at.saturating_sub(by)
+                let len = words.len();
+                let to = match (large, up) {
+                    (true, true) => len - 1,
+                    (true, false) => 0,
+                    (false, true) => (at + count) % len,
+                    (false, false) => (at + len - count % len) % len,
                 };
                 Reading::Choice(words[to])
             }
@@ -769,8 +778,12 @@ mod tests {
         );
     }
 
+    /// **A list goes round, and a switch flips** — the author's (2026-12-06), replacing the
+    /// rule that a list stopped at its ends: a small step past the last value is the first and
+    /// back past the first is the last, so Cmd-l cycles a field without `K`; a large step goes to
+    /// the end it points at.
     #[test]
-    fn a_list_stops_at_its_ends_and_a_switch_flips() {
+    fn a_list_goes_round_and_a_switch_flips() {
         let quality = Knob::Setting(SettingKey::ResampleQuality);
         let at = |w| Reading::Choice(w);
         let set =
@@ -781,12 +794,21 @@ mod tests {
         );
         assert_eq!(
             quality.step(&at("high"), true, false, 1),
+            Some(set("fast")),
+            "past the last is not the first"
+        );
+        assert_eq!(
+            quality.step(&at("fast"), false, false, 1),
             Some(set("high")),
-            "it wrapped"
+            "back past the first is not the last"
         );
         assert_eq!(
             quality.step(&at("balanced"), false, true, 1),
             Some(set("fast"))
+        );
+        assert_eq!(
+            quality.step(&at("balanced"), true, true, 1),
+            Some(set("high"))
         );
         assert_eq!(
             Knob::Pfl.step(&Reading::Switch(false), false, false, 1),

@@ -1519,6 +1519,14 @@ fn apply(
             });
             false
         }
+        Instruction::SyncOnLoad(to) => {
+            player.set_sync_on_load(match to {
+                crate::instruction::Switch::On => true,
+                crate::instruction::Switch::Off => false,
+                crate::instruction::Switch::Flip => !player.sync_on_load(),
+            });
+            false
+        }
         Instruction::Enter(to) => {
             // The loop above takes modes first, to say a refusal; this is for any other caller.
             let _ = enter(player, held, to);
@@ -2211,6 +2219,12 @@ mod tests {
         // **Key lock goes with it** (#501), where the build has it.
         let lock = crate::audio::deck::KEY_LOCK;
         assert_eq!(player.set_keylock(lock), Ok(()));
+        // Deck a unlocked first — key lock is on by default where the build has it — so the
+        // lock it has after the handover is the one the player handed over.
+        let _ = player.deck_do(
+            DeckId::A,
+            crate::instruction::DeckOp::KeyLock(crate::instruction::Switch::Off),
+        );
         assert!(!player.deck_keylock(DeckId::A), "deck a was locked already");
 
         assert_eq!(enter(&player, &mut held, Mode::Dj), Ok(()));

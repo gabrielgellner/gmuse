@@ -435,6 +435,10 @@ pub trait Transport {
     /// **Whether a synced start lands 1 on 1** — #509. An attached view's goes as a `set` line.
     fn set_sync_bars(&self, _on: bool) {}
 
+    /// **Whether a track landing on a deck is synced to the other** — on by default. An
+    /// attached view's goes as a `set` line, as [`Self::set_sync_bars`]'s does.
+    fn set_sync_on_load(&self, _on: bool) {}
+
     /// **How many outputs the device has**, where this process can see it — #412. `None`
     /// over a socket, where the engine's device is not this view's to count.
     fn outputs(&self) -> Option<usize> {
@@ -596,6 +600,9 @@ impl Transport for crate::audio::PlayerHandle {
     }
     fn set_sync_bars(&self, on: bool) {
         crate::audio::PlayerHandle::set_sync_bars(self, on);
+    }
+    fn set_sync_on_load(&self, on: bool) {
+        crate::audio::PlayerHandle::set_sync_on_load(self, on);
     }
     fn outputs(&self) -> Option<usize> {
         Some(crate::audio::PlayerHandle::outputs(self))

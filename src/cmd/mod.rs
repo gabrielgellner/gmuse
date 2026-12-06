@@ -360,6 +360,8 @@ pub enum SettingKey {
     CueMix,
     /// Whether a synced start lands 1 on 1 — #509.
     SyncBars,
+    /// Whether a track landing on a deck is synced to the other — on by default.
+    SyncOnLoad,
 }
 
 /// Which loudness tag to follow, per ReplayGain 2.0.
@@ -433,7 +435,10 @@ impl SettingKey {
             // **The playhead's**, which the engine holds — #391.
             SettingKey::PrevRestartsAfter => None,
             // **The mixer's**, which the engine's render step runs — #412.
-            SettingKey::Routing | SettingKey::CueMix | SettingKey::SyncBars => None,
+            SettingKey::Routing
+            | SettingKey::CueMix
+            | SettingKey::SyncBars
+            | SettingKey::SyncOnLoad => None,
 
             // **A view's own**, and meaningless to a process with no screen.
             SettingKey::AlbumHeaders => Some("album headers are a view's layout"),
@@ -474,6 +479,7 @@ impl SettingKey {
             SettingKey::Routing => "routing",
             SettingKey::CueMix => "cue_mix",
             SettingKey::SyncBars => "sync_bars",
+            SettingKey::SyncOnLoad => "sync_on_load",
         }
     }
 
@@ -495,6 +501,7 @@ impl SettingKey {
             "routing" => SettingKey::Routing,
             "cue_mix" => SettingKey::CueMix,
             "sync_bars" => SettingKey::SyncBars,
+            "sync_on_load" => SettingKey::SyncOnLoad,
             _ => return None,
         })
     }
@@ -516,6 +523,7 @@ impl SettingKey {
         SettingKey::Routing,
         SettingKey::CueMix,
         SettingKey::SyncBars,
+        SettingKey::SyncOnLoad,
     ];
 }
 

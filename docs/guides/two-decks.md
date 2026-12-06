@@ -172,6 +172,11 @@ pitch.
     <leader>a s      deck a on deck b's beat, or free
     <leader>b s      deck b on deck a's beat, or free
 
+**Sync and key lock are on to start with.** A track loaded onto a deck beside one with a grid comes in synced to it
+(`sync_on_load`, in view 5's sound settings, turns that off), and both decks start with key lock on, so a speed change
+does not move the key. Either is a field on the deck to turn off, and Cmd-h or Cmd-l on any on/off or list field steps
+it — round from the last value to the first — without `K`'s picker.
+
 **Sync** sets a deck's speed so its tempo is the other deck's — at half or double where that is the one in reach, so a
 70 can follow a 140 — and, while both play, keeps its beats on the other's. A small slip is pulled in by a nudge of the
 speed too small to hear; a large one, which is what starting a synced deck or syncing mid-track finds, is a jump to the

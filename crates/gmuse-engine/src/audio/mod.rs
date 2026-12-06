@@ -2985,6 +2985,18 @@ impl PlayerHandle {
 
     /// **Whether a synced start waits for the same place in the bar** — #509: on, 1 on 1; off,
     /// the other deck's next beat.
+    /// **Sync a deck as a track lands on it** — the `sync_on_load` setting, on by default.
+    pub fn set_sync_on_load(&self, on: bool) {
+        for d in &self.shared.decks {
+            d.sync_on_load.store(on, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether a track landing on a deck is synced to the other.
+    pub fn sync_on_load(&self) -> bool {
+        self.shared.decks[0].sync_on_load.load(Ordering::Relaxed)
+    }
+
     pub fn set_sync_bars(&self, on: bool) {
         self.shared.sync_bars.store(on, Ordering::Relaxed);
     }
@@ -3087,6 +3099,7 @@ impl PlayerHandle {
             keylock: self.keylock(),
             cue_mix: self.cue_mix(),
             sync_bars: self.sync_bars(),
+            sync_on_load: self.sync_on_load(),
             routing: self.routing(),
             outputs: self.outputs(),
             recording: self.recording(),
@@ -3543,8 +3556,8 @@ pub(crate) mod tests {
         assert!(after.late >= 1, "the long callback was not counted late");
     }
 
-    /// **Key lock is a deck's, said, and stays across a load** — #482; and a build without
-    /// it refuses it rather than saying it is on. Asked of the handle, read back from what
+    /// **Key lock is a deck's, said, and on by default** — #482; and a build without it
+    /// refuses it rather than saying it is on. Asked of the handle, read back from what
     /// the engine says of its decks.
     #[test]
     fn key_lock_is_a_decks_and_says_so() {
@@ -3552,16 +3565,24 @@ pub(crate) mod tests {
         use deck::DeckId;
         let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
         let a = DeckId::A;
+        // **On by default** (the author's, 2026-12-06), where the build has it.
+        let both = || {
+            (
+                player.mixing().decks[0].keylock,
+                player.mixing().decks[1].keylock,
+            )
+        };
+        assert_eq!(
+            both(),
+            (deck::KEY_LOCK, deck::KEY_LOCK),
+            "not on by default"
+        );
         let asked = player.deck_do(a, DeckOp::KeyLock(Switch::Flip));
         if deck::KEY_LOCK {
             assert_eq!(asked, Ok(()));
-            assert!(player.mixing().decks[0].keylock, "key lock is not said");
-            assert!(
-                !player.mixing().decks[1].keylock,
-                "the other deck's key is locked too"
-            );
-            player.deck_do(a, DeckOp::KeyLock(Switch::Off)).unwrap();
-            assert!(!player.mixing().decks[0].keylock, "off is not off");
+            assert_eq!(both(), (false, true), "a's flip is not a's alone");
+            player.deck_do(a, DeckOp::KeyLock(Switch::On)).unwrap();
+            assert!(player.mixing().decks[0].keylock, "on is not on");
         } else {
             assert_eq!(asked, Err(DeckRefused::NoKeyLock));
             assert!(!player.mixing().decks[0].keylock);
@@ -5968,6 +5989,8 @@ pub(crate) mod tests {
         let track = dir.join("sine.wav");
         wav(&track, 48_000 * 10);
         let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        // Sync by hand here, not as tracks land: this is about the synced start.
+        player.set_sync_on_load(false);
         let slow = Grid {
             bpm_milli: 1000,
             first_beat_us: 30_000_000,
