@@ -528,6 +528,7 @@ impl Transport for crate::audio::PlayerHandle {
                 phrase: None,
                 phrase_starts: Default::default(),
                 downbeat: None,
+                cues: Default::default(),
             },
             force,
         )

@@ -2341,9 +2341,14 @@ fn keep_phrase(ui: &mut Ui, ctx: &Context<'_>, bars: Option<u8>) {
     let downbeat = d
         .downbeat
         .map(|at| (f64::from(at) * 1000.0).round().max(0.0) as u32);
+    // **And its hot cues** (#658), the whole set as the deck has it — an empty one too, so
+    // `:delmarks` and then a keep is kept.
+    let cues = gmuse_ids::phrasing::cues_of(&d.marks);
+    let marked = cues.len();
     let recorded = record(ui, now, move |log| {
         log.keep_phrase(now, recording, bars);
         log.keep_phrase_starts(now, recording, starts);
+        log.keep_cues(now, recording, cues);
         if let Some(at_ms) = downbeat {
             log.keep_downbeat(now, recording, at_ms);
         }
@@ -2357,11 +2362,18 @@ fn keep_phrase(ui: &mut Ui, ctx: &Context<'_>, bars: Option<u8>) {
         .map(|(_, name)| name.clone())
         .unwrap_or_else(|| format!("deck {}'s track", deck.label()));
     let restarts = d.phrase_starts.iter().flatten().count();
-    ui.notify(match restarts {
-        0 => format!("{name}: kept at {bars} bars a phrase"),
-        1 => format!("{name}: kept at {bars} bars a phrase, with a phrase start"),
-        n => format!("{name}: kept at {bars} bars a phrase, with {n} phrase starts"),
-    });
+    let mut said = format!("{name}: kept at {bars} bars a phrase");
+    match restarts {
+        0 => {}
+        1 => said.push_str(", a phrase start"),
+        n => said.push_str(&format!(", {n} phrase starts")),
+    }
+    match marked {
+        0 => {}
+        1 => said.push_str(", a hot cue"),
+        n => said.push_str(&format!(", {n} hot cues")),
+    }
+    ui.notify(said);
 }
 
 /// Write the history if anything changed. Failures are logged, never shown:
@@ -19908,6 +19920,7 @@ pub(crate) mod tests {
             "keep_phrase",
             "keep_phrase_starts",
             "keep_downbeat",
+            "keep_cues",
             "play_maybe",
             "name_collection",
             "add_to_collection",
@@ -20673,6 +20686,9 @@ pub(crate) mod tests {
         mixing.decks[0].phrase = 32;
         mixing.decks[0].phrase_starts = gmuse_ids::phrasing::starts_of(&[5_900]);
         mixing.decks[0].downbeat = Some(1.75);
+        // Hot cue b at 64 s and the mix out at 3:20 (#658).
+        mixing.decks[0].marks[1] = Some(64.0);
+        mixing.decks[0].marks[14] = Some(200.0);
         *noted.3.lock().unwrap() = Some(mixing);
         let ctx = Context {
             library: lib_of(&store),
@@ -20761,6 +20777,32 @@ pub(crate) mod tests {
             })
             .count();
         assert_eq!(downbeats, 2, "the 1 was not kept with each keep");
+        // **And its hot cues** (#658), the deck's whole set.
+        let cues: Vec<Vec<gmuse_ids::phrasing::HotCue>> = ui
+            .desk
+            .records()
+            .expect("a live desk answers")
+            .iter()
+            .filter_map(|r| match &r.fact {
+                crate::facts::Fact::RecordingCuesAsserted {
+                    recording: on,
+                    cues,
+                    ..
+                } if *on == recording => Some(cues.clone()),
+                _ => None,
+            })
+            .collect();
+        let both = vec![
+            gmuse_ids::phrasing::HotCue {
+                letter: 'b',
+                at_ms: 64_000,
+            },
+            gmuse_ids::phrasing::HotCue {
+                letter: 'o',
+                at_ms: 200_000,
+            },
+        ];
+        assert_eq!(cues, [both.clone(), both], "the hot cues were not kept");
 
         noted.3.lock().unwrap().as_mut().unwrap().decks[0].recording = None;
         execute(

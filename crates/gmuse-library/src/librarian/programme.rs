@@ -475,6 +475,13 @@ fn cues_for(
                     .recordings
                     .get(&recording)
                     .and_then(|r| r.downbeat_ms),
+                // **And its hot cues** (#658).
+                cues: library
+                    .spine
+                    .recordings
+                    .get(&recording)
+                    .map(|r| r.cues.clone())
+                    .unwrap_or_default(),
             })
         })
         .collect()

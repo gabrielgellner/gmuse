@@ -66,6 +66,8 @@ pub struct Cue {
     pub phrase_starts: Vec<u32>,
     /// Where a person heard its 1, in milliseconds (#638), for the same handover.
     pub downbeat_ms: Option<u32>,
+    /// Its hot cues, as a person kept them (#658), for the same handover.
+    pub cues: Vec<gmuse_ids::phrasing::HotCue>,
 }
 
 /// How short the window may get before it is worth asking for more.

@@ -680,6 +680,9 @@ pub struct Known {
     pub phrase_starts: PhraseStarts,
     /// **Where a person heard its 1** (#638), in seconds, as `:phrase keep` kept it.
     pub downbeat: Option<f32>,
+    /// **Its hot cues** (#658), in seconds, as `:phrase keep` kept them — the deck starts with
+    /// them when the track lands.
+    pub cues: gmuse_ids::phrasing::Marks,
 }
 
 /// A track's phrase starts (#635): places in it in seconds, `None` where there is none.

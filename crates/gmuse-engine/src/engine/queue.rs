@@ -624,6 +624,7 @@ fn cue_of(cued: Cued) -> Cue {
         phrase: cued.phrase,
         phrase_starts: cued.phrase_starts,
         downbeat_ms: cued.downbeat_ms,
+        cues: cued.cues,
     }
 }
 
@@ -891,6 +892,7 @@ mod tests {
             phrase: None,
             phrase_starts: Default::default(),
             downbeat_ms: None,
+            cues: Vec::new(),
         }
     }
 
@@ -910,6 +912,7 @@ mod tests {
             phrase: None,
             phrase_starts: Default::default(),
             downbeat_ms: None,
+            cues: Vec::new(),
         }
     }
 }

@@ -953,6 +953,12 @@ pub struct PlayerHandle {
     /// kept against the load they were set on, so a new track's marks start empty without
     /// anyone clearing them.
     marks: std::sync::Mutex<[(u64, Marks); deck::DECKS]>,
+    /// **The hot cues the library kept for the track each deck is loading** — #658, with the
+    /// recording they are of. The load's id is the loader's, unknown here, so they wait beside
+    /// the load and are adopted by the first look at the deck's marks after it lands — and only
+    /// if the recording that landed is theirs, so a load overtaken by another never hands its
+    /// cues to the wrong track.
+    kept_marks: std::sync::Mutex<[Option<(deck::Recording, Marks)>; deck::DECKS]>,
     /// **Each target's jumplist** — #520, `deck-navigation.md` §5: deck a, its ghost, deck b, its
     /// ghost, in [`mixing::Focus::ALL`]'s order, each kept by the buffer id its deck held when
     /// it was made, so a load starts it again as it does the marks.
@@ -1125,6 +1131,7 @@ impl PlayerHandle {
             overviews,
             grids,
             marks: std::sync::Mutex::new([(0, Marks::default()); deck::DECKS]),
+            kept_marks: std::sync::Mutex::new([None; deck::DECKS]),
             jumps: std::sync::Mutex::default(),
             load: std::sync::Mutex::new((None, Load::default())),
         })
@@ -1211,6 +1218,7 @@ impl PlayerHandle {
             overviews,
             grids,
             marks: std::sync::Mutex::new([(0, Marks::default()); deck::DECKS]),
+            kept_marks: std::sync::Mutex::new([None; deck::DECKS]),
             jumps: std::sync::Mutex::default(),
             load: std::sync::Mutex::new((None, Load::default())),
         })
@@ -1264,6 +1272,8 @@ impl PlayerHandle {
         if !force && self.deck_playing(deck) {
             return Err(DeckPlaying(deck));
         }
+        // **Its kept hot cues wait for it** (#658).
+        self.keep_marks_for(deck, &known);
         // A load takes the deck's ghost away (#514), and with it the focus on the ghost.
         self.unfocus_ghost(deck);
         // **A loop is the deck's until the next load** (#574, `loops.md` L-4): cleared here,
@@ -2395,6 +2405,8 @@ impl PlayerHandle {
     /// the two transport fades crossing. Until then the player plays on. The deck is loaded
     /// over whatever it held: this is the gesture that starts a mix.
     pub fn hand_over(&self, deck: deck::DeckId, path: PathBuf, known: deck::Known) {
+        // **Its kept hot cues wait for it** (#658), as a load's do.
+        self.keep_marks_for(deck, &known);
         let d = self.deck(deck);
         d.armed.store(false, Ordering::Relaxed);
         d.pfl.store(false, Ordering::Relaxed);
@@ -2485,11 +2497,45 @@ impl PlayerHandle {
     }
 
     pub fn deck_marks(&self, deck: deck::DeckId) -> Marks {
-        let on = self.deck(deck).loaded.load(Ordering::Acquire);
         match self.marks.lock() {
-            Ok(held) if held[deck.index()].0 == on => held[deck.index()].1,
-            _ => Marks::default(),
+            Ok(mut held) => *self.current_marks(deck, &mut held),
+            Err(_) => Marks::default(),
         }
+    }
+
+    /// **The kept hot cues waiting for this load** — #658: the library's, or none.
+    fn keep_marks_for(&self, deck: deck::DeckId, known: &deck::Known) {
+        let kept = known
+            .recording
+            .filter(|_| known.cues.iter().any(Option::is_some))
+            .map(|recording| (recording, known.cues));
+        if let Ok(mut waiting) = self.kept_marks.lock() {
+            waiting[deck.index()] = kept;
+        }
+    }
+
+    /// **The marks of the track the deck holds now**, starting them if it is new: empty, or the
+    /// kept cues waiting for it when the recording that landed is theirs (#658).
+    fn current_marks<'a>(
+        &self,
+        deck: deck::DeckId,
+        held: &'a mut [(u64, Marks); deck::DECKS],
+    ) -> &'a mut Marks {
+        let on = self.deck(deck).loaded.load(Ordering::Acquire);
+        let (load, marks) = &mut held[deck.index()];
+        if *load != on {
+            *load = on;
+            let landed = self.deck_recording(deck);
+            *marks = self
+                .kept_marks
+                .lock()
+                .ok()
+                .and_then(|waiting| waiting[deck.index()])
+                .filter(|(recording, _)| on != 0 && Some(*recording) == landed)
+                .map(|(_, cues)| cues)
+                .unwrap_or_default();
+        }
+        marks
     }
 
     /// **Set a hot cue at the playhead**, as vim's `m` sets a mark — #467.
@@ -2510,14 +2556,8 @@ impl PlayerHandle {
     ) -> Result<(), DeckRefused> {
         let slot = mark_slot(letter)?;
         let at = at as f32;
-        let on = self.deck(deck).loaded.load(Ordering::Acquire);
         if let Ok(mut held) = self.marks.lock() {
-            let (load, marks) = &mut held[deck.index()];
-            if *load != on {
-                *load = on;
-                *marks = Marks::default();
-            }
-            marks[slot] = Some(at);
+            self.current_marks(deck, &mut held)[slot] = Some(at);
         }
         Ok(())
     }
@@ -2525,13 +2565,8 @@ impl PlayerHandle {
     /// **Take hot cues away**, as vim's `:delmarks` does: each letter whose bit is set, `a` the
     /// lowest, on the track the deck holds now. A mark of the track before is already gone.
     pub fn unmark_deck(&self, deck: deck::DeckId, letters: u32) {
-        let on = self.deck(deck).loaded.load(Ordering::Acquire);
         if let Ok(mut held) = self.marks.lock() {
-            let (load, marks) = &mut held[deck.index()];
-            if *load != on {
-                return;
-            }
-            for (slot, mark) in marks.iter_mut().enumerate() {
+            for (slot, mark) in self.current_marks(deck, &mut held).iter_mut().enumerate() {
                 if letters & (1 << slot) != 0 {
                     *mark = None;
                 }
@@ -5663,6 +5698,78 @@ pub(crate) mod tests {
             "+2 posted {by} s, not -20: the short phrase"
         );
         assert_eq!(beat, 52.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A track kept with hot cues lands with them** — #658: loaded with `Known::cues`, the deck's
+    /// marks are those once it lands, and a mark set then joins them. A load of another
+    /// recording after it starts empty, and so does the same track again once its cues were
+    /// kept empty. The instrument is that the first load really landed with a recording.
+    #[test]
+    fn a_track_kept_with_hot_cues_lands_with_them() {
+        use deck::DeckId;
+        let dir = std::env::temp_dir().join(format!("gmuse-keptcues-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 4);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let song: deck::Recording = gmuse_ids::id::Id::derived(b"kept");
+        let other: deck::Recording = gmuse_ids::id::Id::derived(b"other");
+        let mut cues: Marks = Marks::default();
+        cues[1] = Some(1.5);
+        let load = |recording, cues| {
+            let before = player.deck(DeckId::A).loaded.load(Ordering::Acquire);
+            let known = deck::Known {
+                recording: Some(recording),
+                cues,
+                ..Default::default()
+            };
+            player
+                .load_deck(DeckId::A, track.clone(), known, true)
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while player.deck(DeckId::A).loaded.load(Ordering::Acquire) == before {
+                assert!(std::time::Instant::now() < deadline, "never landed");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+
+        load(song, cues);
+        assert_eq!(
+            player.deck_recording(DeckId::A),
+            Some(song),
+            "the instrument"
+        );
+        assert_eq!(
+            player.deck_marks(DeckId::A)[1],
+            Some(1.5),
+            "the kept cue is not on the deck"
+        );
+        player.set_deck_mark(DeckId::A, 'c').unwrap();
+        let marks = player.deck_marks(DeckId::A);
+        assert!(marks[2].is_some(), "the new mark was not set");
+        assert_eq!(marks[1], Some(1.5), "a new mark took the kept one away");
+
+        load(other, Marks::default());
+        assert_eq!(
+            player.deck_marks(DeckId::A),
+            Marks::default(),
+            "another track kept the last one's cues"
+        );
+        // The same track again, its cues since taken away and kept empty: none come back.
+        load(song, cues);
+        assert_eq!(
+            player.deck_marks(DeckId::A)[1],
+            Some(1.5),
+            "the instrument: kept again"
+        );
+        load(song, Marks::default());
+        assert_eq!(
+            player.deck_marks(DeckId::A),
+            Marks::default(),
+            "cues taken away came back with the track"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
