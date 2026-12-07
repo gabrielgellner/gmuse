@@ -219,6 +219,14 @@ pub struct Programme {
     /// until the next play from a view says otherwise.
     #[serde(skip)]
     within: Option<std::sync::Arc<std::collections::HashSet<CopyId>>>,
+    /// **The order shuffle was turned on over** (#299), so turning it off gives it back.
+    ///
+    /// Re-deriving the shelf's order on the way off lost whatever order a person had made,
+    /// and scattered what they queued. Kept as tokens, so an entry taken out since is simply
+    /// not there and one put in since is placed by [`Programme::unshuffle`]. A new set of
+    /// rows (`replace`) has no order before it, and forgets this.
+    #[serde(default)]
+    unshuffled: Option<Vec<EntryToken>>,
     version: Version,
     /// The next token to hand out. **Never reset**, including by [`Programme::replace`],
     /// which is what makes a token from an older version fail to match rather than
@@ -239,6 +247,7 @@ impl Default for Programme {
             scope: Scope::default(),
             shuffled: false,
             within: None,
+            unshuffled: None,
             version: Version(1),
             minting: 0,
         }
@@ -415,23 +424,6 @@ impl Programme {
         out
     }
 
-    /// **Reorder to put these rows in this order, keeping every token.**
-    ///
-    /// For a shuffle toggle: the caller computes an order of *rows* — shuffled, or the
-    /// shelf's — and the entries follow it. Rows the order does not mention keep their
-    /// relative position at the end, so an entry put in by hand is never dropped.
-    pub fn reorder_by_row(&mut self, rows: &[CopyId]) {
-        let mut rank: std::collections::HashMap<CopyId, usize> = std::collections::HashMap::new();
-        for (at, row) in rows.iter().enumerate() {
-            rank.entry(*row).or_insert(at);
-        }
-        let unknown = rows.len();
-        // Stable, so two entries holding one row keep their order relative to each other.
-        self.entries
-            .sort_by_key(|e| *rank.get(&e.row).unwrap_or(&unknown));
-        self.bump();
-    }
-
     /// The `n` entries after this one — **the refill answer**.
     ///
     /// Empty when the token is unknown, which is the stale-position case, or when a
@@ -496,6 +488,95 @@ impl Programme {
     /// guess.
     pub fn replace(&mut self, rows: impl IntoIterator<Item = CopyId>) {
         self.entries = rows.into_iter().map(|row| self.mint(row)).collect();
+        self.unshuffled = None;
+        self.bump();
+    }
+
+    /// **What a shuffle leaves where it is**, as a range of indices: the entry sounding and
+    /// the run queued by hand after it — `E`'s place and `e`'s. With nothing sounding, the
+    /// run at the head, where `E` puts a track then.
+    fn pinned(&self, anchor: Option<EntryToken>) -> std::ops::Range<usize> {
+        let start = anchor.and_then(|t| self.position(t));
+        let (start, mut end) = match start {
+            Some(at) => (at, at + 1),
+            None => (0, 0),
+        };
+        while end < self.entries.len() && self.entries[end].by_hand {
+            end += 1;
+        }
+        start..end
+    }
+
+    /// **Shuffle the rest around what is sounding** — #299.
+    ///
+    /// The entries outside [`pinned`] take the order of `rows` (a permutation of the rows,
+    /// made by the caller); the pinned run keeps its index, so what is playing plays on into
+    /// what was queued after it. The order before is kept for [`unshuffle`] — but only from
+    /// an unshuffled programme, so a second shuffle on a shuffled one still gives back the
+    /// order from before the first.
+    ///
+    /// [`pinned`]: Programme::pinned
+    /// [`unshuffle`]: Programme::unshuffle
+    pub fn shuffle_around(&mut self, anchor: Option<EntryToken>, rows: &[CopyId]) {
+        if !self.shuffled {
+            self.unshuffled = Some(self.entries.iter().map(|e| e.token).collect());
+        }
+        let rank = rank_of(rows);
+        self.arrange(anchor, |rest| {
+            rest.sort_by_key(|e| rank.get(&e.row).copied().unwrap_or(usize::MAX))
+        });
+    }
+
+    /// **Give back the order shuffle was turned on over** — #299.
+    ///
+    /// The kept order, less what was taken out since, and what was put in since at the end
+    /// in the order it is in now — except the pinned run, which goes after what is sounding,
+    /// so a track queued with `E` while shuffled still plays next. With no kept order — a
+    /// programme built shuffled — the entries take the order of `rows`, the shelf's.
+    pub fn unshuffle(&mut self, anchor: Option<EntryToken>, rows: &[CopyId]) {
+        let run = self.pinned(anchor);
+        // The run as tokens, before anything moves; the anchor itself is placed by the order.
+        let skip = usize::from(anchor.and_then(|t| self.position(t)).is_some());
+        let queued: Vec<Entry> = self.entries[run.start + skip.min(run.len())..run.end].to_vec();
+        let mut order: Vec<Entry> = match self.unshuffled.take() {
+            Some(kept) => {
+                let at: std::collections::HashMap<EntryToken, usize> =
+                    kept.iter().enumerate().map(|(i, t)| (*t, i)).collect();
+                let mut now = self.entries.clone();
+                // Stable: entries new since keep their order among themselves, at the end.
+                now.sort_by_key(|e| at.get(&e.token).copied().unwrap_or(usize::MAX));
+                now
+            }
+            None => {
+                let rank = rank_of(rows);
+                let mut now = self.entries.clone();
+                now.sort_by_key(|e| rank.get(&e.row).copied().unwrap_or(usize::MAX));
+                now
+            }
+        };
+        order.retain(|e| !queued.iter().any(|q| q.token == e.token));
+        let after = anchor
+            .and_then(|t| order.iter().position(|e| e.token == t))
+            .map_or(0, |i| i + 1);
+        order.splice(after..after, queued);
+        self.entries = order;
+        self.bump();
+    }
+
+    /// The entries outside [`pinned`] put in order by `sort`, the pinned run where it was.
+    ///
+    /// [`pinned`]: Programme::pinned
+    fn arrange(&mut self, anchor: Option<EntryToken>, sort: impl FnOnce(&mut Vec<Entry>)) {
+        let run = self.pinned(anchor);
+        let held: Vec<Entry> = self.entries[run.clone()].to_vec();
+        let mut rest: Vec<Entry> = self.entries[..run.start]
+            .iter()
+            .chain(&self.entries[run.end..])
+            .copied()
+            .collect();
+        sort(&mut rest);
+        rest.splice(run.start..run.start, held);
+        self.entries = rest;
         self.bump();
     }
 
@@ -604,6 +685,15 @@ impl Programme {
     fn bump(&mut self) {
         self.version = Version(self.version.0 + 1);
     }
+}
+
+/// Each row's first index in `rows`.
+fn rank_of(rows: &[CopyId]) -> std::collections::HashMap<CopyId, usize> {
+    let mut rank = std::collections::HashMap::new();
+    for (at, row) in rows.iter().enumerate() {
+        rank.entry(*row).or_insert(at);
+    }
+    rank
 }
 
 /// **A seed nobody chose** — for a shuffle that should differ from the last one.
@@ -821,29 +911,104 @@ mod tests {
         }
     }
 
-    /// **A partial order keeps what it does not mention, at the end.**
-    ///
-    /// `reorder_by_row`'s fallback, tested directly because no `Ask` exercises it: a
-    /// shuffle derives its order from the entries, so every one is always mentioned. The
-    /// fallback is what makes that safe to get wrong — and a guard nothing tests is a guard
-    /// that is not there.
+    fn rows_of(p: &Programme) -> Vec<CopyId> {
+        p.entries().iter().map(|e| e.row).collect()
+    }
+
+    /// **A shuffle leaves what was queued after what is playing** — #299, the issue's own
+    /// measurement: five rows, the second sounding, `E` on row 9 and then `e` on row 8. A
+    /// reshuffle sorted row 9 to wherever the shuffle put it, `by_hand` still true — so the
+    /// flag is not what this asserts: it asserts the *position*, after the anchor, and that
+    /// the rest really was reordered, or a shuffle that did nothing would pass.
     #[test]
-    fn reordering_by_a_partial_row_order_keeps_the_rest() {
-        let mut p = Programme::of([row(1), row(2), row(3)]);
-        let held: Vec<u64> = p.entries().iter().map(|e| e.token.as_u64()).collect();
+    fn a_shuffle_leaves_what_was_queued_after_what_is_playing() {
+        let mut p = Programme::of([row(1), row(2), row(3), row(4), row(5)]);
+        let playing = p.entries()[1].token;
+        p.enqueue(Some(playing), [row(9)], Placement::Next);
+        p.enqueue(Some(playing), [row(8)], Placement::Queued);
+        assert_eq!(
+            rows_of(&p),
+            [row(1), row(2), row(9), row(8), row(3), row(4), row(5)],
+            "the fixture did not queue after the anchor"
+        );
 
-        // Only two of the three named, reversed.
-        p.reorder_by_row(&[row(3), row(1)]);
+        p.shuffle_around(Some(playing), &[row(5), row(4), row(3), row(2), row(1)]);
+        p.made_by(p.scope(), true, None);
 
-        let after: Vec<CopyId> = p.entries().iter().map(|e| e.row).collect();
-        assert_eq!(p.len(), 3, "an unmentioned entry was dropped");
-        assert_eq!(after, vec![row(3), row(1), row(2)], "the order is wrong");
-        for token in held {
-            assert!(
-                p.entry(EntryToken::from_u64(token)).is_some(),
-                "a token was lost to a partial reorder"
-            );
-        }
+        let at = p.position(playing).expect("the playing entry went stale");
+        assert_eq!(at, 1, "what is playing moved");
+        assert_eq!(
+            rows_of(&p)[at + 1..at + 3],
+            [row(9), row(8)],
+            "what was queued is not after what is playing"
+        );
+        let rest: Vec<CopyId> = rows_of(&p)
+            .into_iter()
+            .filter(|r| ![row(2), row(9), row(8)].contains(r))
+            .collect();
+        assert_eq!(
+            rest,
+            [row(5), row(4), row(3), row(1)],
+            "the rest was not reordered"
+        );
+    }
+
+    /// **Shuffle off gives back the order it was turned on over** — #299's decision: a
+    /// toggle is reversible. The order is a hand-made one, not the shelf's, so getting the
+    /// shelf's back (what off did) fails; `rows` is handed the shelf's to prove it is not
+    /// what was used. While shuffled, `E` queued row 9 and `:add -q`'s end row 7: row 9 still
+    /// plays next, and row 7 is at the end.
+    #[test]
+    fn shuffle_off_gives_back_the_order_it_was_turned_on_over() {
+        let mine = [row(3), row(1), row(4), row(2), row(5)];
+        let shelf = [row(1), row(2), row(3), row(4), row(5)];
+        let mut p = Programme::of(mine);
+        let playing = p.entries()[2].token;
+
+        p.shuffle_around(Some(playing), &[row(5), row(2), row(1), row(3)]);
+        p.made_by(p.scope(), true, None);
+        assert_ne!(
+            rows_of(&p),
+            mine,
+            "the instrument: the shuffle changed nothing"
+        );
+        p.enqueue(Some(playing), [row(9)], Placement::Next);
+        p.enqueue(Some(playing), [row(7)], Placement::End);
+
+        p.unshuffle(Some(playing), &shelf);
+        p.made_by(p.scope(), false, None);
+        assert_eq!(
+            rows_of(&p),
+            [row(3), row(1), row(4), row(9), row(2), row(5), row(7)],
+            "the order before the shuffle did not come back"
+        );
+    }
+
+    /// **A second shuffle keeps the first one's order to go back to**, and a new set of rows
+    /// forgets it. Reshuffling a shuffled programme kept the shuffled order as the one to
+    /// return to, which made off a shuffle too.
+    #[test]
+    fn only_the_order_before_the_first_shuffle_is_kept() {
+        let mine = [row(3), row(1), row(4), row(2)];
+        let mut p = Programme::of(mine);
+        p.shuffle_around(None, &[row(4), row(3), row(2), row(1)]);
+        p.made_by(p.scope(), true, None);
+        p.shuffle_around(None, &[row(2), row(4), row(1), row(3)]);
+        p.unshuffle(None, &[row(1), row(2), row(3), row(4)]);
+        p.made_by(p.scope(), false, None);
+        assert_eq!(rows_of(&p), mine, "off gave back the first shuffle");
+
+        // A new set of rows while shuffled: the old order is not this one's to go back to,
+        // so off is the order it is handed — the shelf's. Shuffled first, so one is kept.
+        p.shuffle_around(None, &[row(4), row(3), row(2), row(1)]);
+        p.made_by(p.scope(), true, None);
+        p.replace([row(4), row(2), row(3), row(1)]);
+        p.unshuffle(None, &[row(1), row(2), row(3), row(4)]);
+        assert_eq!(
+            rows_of(&p),
+            [row(1), row(2), row(3), row(4)],
+            "a new set of rows went back to an order from before them"
+        );
     }
 
     /// **Every mutation bumps the version, and a no-op does not.**
@@ -1112,12 +1277,15 @@ pub enum Ask {
     },
     /// **Shuffle on or off, keeping every token** — so the track playing keeps playing.
     ///
-    /// Off restores the shelf's order: who made it, then the release, then the track.
-    /// Entries put in by hand sort into place rather than being dropped, which is the only
-    /// answer that does not lose an edit.
+    /// **A toggle is reversible** (#299): on keeps the order it was turned on over and off
+    /// gives it back, and neither moves `at` — the entry sounding — or the run queued by hand
+    /// after it. See [`Programme::shuffle_around`]. Off with no order kept — a programme
+    /// built shuffled — is the shelf's order: who made it, then the release, then the track.
     Shuffle {
         on: bool,
         seed: u64,
+        /// The entry sounding, as the caller holds it; `None` with nothing playing.
+        at: Option<u64>,
     },
     /// **Narrow or widen the pool, anchored at an entry the caller holds.**
     ///

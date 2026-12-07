@@ -7043,6 +7043,24 @@ Read these for the audio plumbing. None of them implement cmus's library model �
   `--midi=false` leaves the device alone, and an engine started with `--null-audio` does not take it unless asked.
   `docs/design/midi.md`.
 
+- **2026-12-06** **A shuffle toggle is reversible, and keeps what was queued where it was (#299).** Turning shuffle off
+  re-derived the shelf's order, and turning it on sorted every entry — a track queued with `E` included — to wherever
+  the permutation put it, `by_hand` still set. The issue's comment decided the rule: on and then off gives back the
+  programme you had.
+  - **On keeps the order it was turned on over** (`Programme::unshuffled`, tokens), and **off gives it back** — less
+    what was taken out since, with what was put in since at the end. A programme built shuffled has no order before it,
+    so off is the shelf's, as before; a new set of rows forgets the kept order.
+  - **Neither moves what is sounding or the run queued by hand after it.** `Ask::Shuffle` names the entry sounding
+    (`at`), the rest is shuffled around that run, and off puts it back after what is sounding — so `E` while shuffled
+    still plays next with shuffle off.
+  - **A second `s` reshuffles** with a fresh seed, as it did; the order it returns to is still the one from before the
+    first. The comment left "reshuffle or restore the last shuffle" open, and reshuffling is what the seed path already
+    did and what a DJ's `s` means.
+  - **Not done: shuffle as a reading of the programme.** The comment framed the fix as an ordering applied when the
+    programme is read, which would touch `queue.get`'s paging and the wire. Keeping the order beside the programme gives
+    the same toggle with neither, and is the smaller step; a policy-shaped shuffle (#235) is where reading-time order
+    would earn its keep.
+
 - **2026-12-06** **The editor scrolls smooth by direct placements, not by sending a picture a frame (#529).** Scrolling
   under a moving target (`zz`), the editor's waveform stepped a whole column at a time — at a phrase a page, sixteen
   seconds across the screen, nine steps a second of a whole character, which the author saw as a chug against everything
