@@ -1,10 +1,10 @@
 # Where the interface is going: vimtracker's parts, gmuse's rules
 
-**Status: proposal, not built.** Eight steps, #419–#426, in the order §5 gives. The direction was asked for by the
-author on 2026-12-01: _"lots of nice pickers for enumerated options, parameters, the use of `<leader>{num}` for the main
-views… I feel our ui design is not quite there."_ The reference is vimtracker (`../vimtracker`, `crates/vt-tui`), whose
-interface the author also wrote, whose kitty requirement and DSP gmuse already took (Decision Log, 2026-11-30), and
-whose look the author named as the reference for gmuse's.
+**Status: built** — the eight steps, #419–#426, in the order §5 gives. The direction was asked for by the author on
+2026-12-01: _"lots of nice pickers for enumerated options, parameters, the use of `<leader>{num}` for the main views… I
+feel our ui design is not quite there."_ The reference is vimtracker (`../vimtracker`, `crates/vt-tui`), whose interface
+the author also wrote, whose kitty requirement and DSP gmuse already took (Decision Log, 2026-11-30), and whose look the
+author named as the reference for gmuse's.
 
 This document says which of vimtracker's parts gmuse takes, what each must give up to obey the rules gmuse already has,
 and the order they land in. It does not reopen anything: every rule in §3 stays.

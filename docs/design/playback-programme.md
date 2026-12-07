@@ -1,8 +1,9 @@
 # The playback programme: who decides what plays next
 
-**Status: settled design, not built.** The playback half of #257. The ownership half — that the librarian owns the
-library and nothing else loads or changes it — is #257 itself; this document says what follows from it once music is
-actually playing.
+**Status: built** — the librarian owns the programme and answers what plays next; the engine holds a window of cues and
+no ordering policy. What §3 calls a policy-shaped shuffle is not built (#235). The playback half of #257. The ownership
+half — that the librarian owns the library and nothing else loads or changes it — is #257 itself; this document says
+what follows from it once music is actually playing.
 
 It answers one question in three parts: **who computes an order, who advances through it, and what crosses between
 them.** Shuffle, repeat and "up next" are all consequences of those three answers rather than features with plumbing of

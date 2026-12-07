@@ -1,6 +1,7 @@
 # Moving through a track: a deck's motions
 
-**Status: proposal, not built.** Milestone _Deck navigation_ on the tracker holds the steps, #516–#524; §8 lists them.
+**Status: built** (#516–#524; §8 lists the steps). Since, every motion is one `Jump { to, when }` and any of them can
+wait for the next beat, bar or phrase (#226).
 
 A deck can already be moved: the mixer's position field jogs it, `<leader>a z` and `v` jump it a bar, `m` and `'` set
 and recall hot cues. Each of those was added for its own reason, and together they are three key sets for one job,

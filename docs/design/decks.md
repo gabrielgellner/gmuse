@@ -1,9 +1,11 @@
 # What a deck is: decks, mixer, routing and tempo
 
-**Status: proposal, not built** (#399). [`gmuse-engine-architecture.md`](gmuse-engine-architecture.md) §11.2 settles
-that decks decode fully into RAM beside the streaming player, and then defers the rest: _"buffer lifecycle, scratch
-modelling, what a deck is — is its own design phase."_ This is that phase. It also answers §16's open question 5, output
-routing.
+**Status: built through §8's step 6** — the analyser, varispeed, the channel strip, the mixer and routing with the
+recorder, two decks, and sync — and key lock and the ghost (§10) besides. Step 7, the performance log, is
+[`performance-log.md`](performance-log.md) and not built (#597–#599). Designed in #399.
+[`gmuse-engine-architecture.md`](gmuse-engine-architecture.md) §11.2 settles that decks decode fully into RAM beside the
+streaming player, and then defers the rest: _"buffer lifecycle, scratch modelling, what a deck is — is its own design
+phase."_ This is that phase. It also answers §16's open question 5, output routing.
 
 §10, the ghost, is a proposal of its own (#514), and step 1 of it is built.
 
@@ -367,11 +369,11 @@ Recorded in the brief's Decision Log.
 
 ## 10. Rehearsing a mix: the ghost
 
-**Status: proposal, step 1 built** (#514); milestone _Rehearsing a mix_ holds the rest. A deck holds its whole track in
-memory (§1), so a second playhead on the same buffer costs a read and an interpolation — no decoder, no file, no loader.
-That is what makes this possible: **while the room hears deck a carry on, the headphones can hear deck a somewhere
-else** — near its end, where the mix out will be — and the next track can be practised against it, as many times as it
-takes, before the moment arrives.
+**Status: built** (#514, #531–#534, and the ghost's own loop, #578); keeping a rehearsal's moves as a take is #535. A
+deck holds its whole track in memory (§1), so a second playhead on the same buffer costs a read and an interpolation —
+no decoder, no file, no loader. That is what makes this possible: **while the room hears deck a carry on, the headphones
+can hear deck a somewhere else** — near its end, where the mix out will be — and the next track can be practised against
+it, as many times as it takes, before the moment arrives.
 
 It is slip mode turned inside out. Slip keeps the real position running unheard while you hear another; a ghost keeps
 the real position heard while you hear another in the cue.

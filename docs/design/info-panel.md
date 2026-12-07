@@ -1,7 +1,8 @@
 # The info panel: a focus and its links
 
-**Status: proposal.** Nothing here is built. It is the design for a surface that answers _what does the library actually
-say about this, and who said it_ — the milestone "One thing in focus".
+**Status: built** — §5's six steps: the focus, its page, the panel (view 8, and `<leader>K` beside a list), links and
+`^o`, the facts behind a claim, and `:info <thing>`. It is the design for a surface that answers _what does the library
+actually say about this, and who said it_ — the milestone "One thing in focus".
 
 `query-language.md` §4 already claims that membership is caused by named facts, "so the translation is inspectable
 rather than magic". Nothing in the player inspects it. `Provenance` has carried the note _"the review queue has no UI"_
