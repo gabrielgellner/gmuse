@@ -464,6 +464,14 @@ pub struct Subject<'a> {
     pub recording: Option<crate::model::id::Id<crate::model::entity::Recording>>,
 }
 
+/// **A row's place in the album grouping** — #295: its artist's key, its album's, and its
+/// disc's where one is drawn. Keys, so two rows compare without either being read.
+pub type GroupKey = (
+    crate::model::sortkey::SortKey,
+    crate::model::sortkey::SortKey,
+    Option<crate::model::sortkey::SortKey>,
+);
+
 pub trait Listing {
     /// **What the library says about one row, written out** — #261.
     ///
@@ -655,6 +663,17 @@ pub trait Listing {
             .filter_map(|id| Some((self.recording_of(id)?, id)))
             .filter(|(recording, _)| want.contains(recording))
             .collect()
+    }
+
+    /// **Where each row's album starts, if this listing already knows** — #295: each id's
+    /// artist, album and disc as keys — identity, not display — or `None` when they would have
+    /// to be read row by row. A list dividing by album uses them to find its boundaries and
+    /// reads only the rows that open one, for the header's words; without them it reads every
+    /// row. A listing over a socket that has the flat ordering in hand has these for free: the
+    /// ordering arrives as lines that carry them.
+    fn group_keys(&self, ids: &[CopyId]) -> Option<Vec<GroupKey>> {
+        let _ = ids;
+        None
     }
 
     /// How many distinct albums and artists a slice covers.
