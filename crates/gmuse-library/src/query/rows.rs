@@ -316,7 +316,7 @@ pub fn rows(
         //
         // What that cost is not cosmetic. `--every-copy` exists for passes
         // about the bytes and `--help` advertises exactly one,
-        // `--filter 'cutoff<17000 and cliff>2500' --every-copy` — the re-buy
+        // `--filter 'cutoff<17000 & cliff>2500' --every-copy` — the re-buy
         // list #87 asks for, which `CLAUDE.md` makes a decision brief. Rows
         // arriving in it untested against its own stated condition is the
         // failure that rule exists to prevent: a reader cannot tell which rows

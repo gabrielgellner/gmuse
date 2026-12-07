@@ -362,7 +362,7 @@ pub enum Shelf {
         ///
         /// The same filter language, through the same parser, so a spec the
         /// `:` line accepts this accepts. The re-buy list #87 asks for is
-        /// `--filter 'cutoff<17000 and cliff>2500' --every-copy`: a cutoff
+        /// `--filter 'cutoff<17000 & cliff>2500' --every-copy`: a cutoff
         /// alone is not evidence, because a quiet track stops early without an
         /// encoder having stopped it — measured, that difference is 38 rows
         /// against 7.
@@ -771,6 +771,38 @@ mod tests {
         let mut full = vec!["gmuse"];
         full.extend_from_slice(args);
         Cli::try_parse_from(full).unwrap_or_else(|e| panic!("{args:?}: {e}"))
+    }
+
+    /// **Every filter `shelf query --help` shows is one the parser takes** — #314. The help
+    /// advertised `cutoff<17000 and cliff>2500` for the re-buy list, and the language conjoins
+    /// with `&`: the command failed on stderr, and piped into `grep -c` it read as 0 rows — an
+    /// absence asserted by an empty set. So each `--filter '…'` in the rendered help goes
+    /// through `Expr::parse`, the parser `--filter` uses; the instrument is that one is found.
+    #[test]
+    fn every_filter_the_help_shows_parses() {
+        use clap::CommandFactory;
+        let mut cli = Cli::command();
+        let help = cli
+            .find_subcommand_mut("shelf")
+            .and_then(|shelf| shelf.find_subcommand_mut("query"))
+            .expect("the instrument: no `shelf query`")
+            .render_long_help()
+            .to_string();
+        let examples: Vec<&str> = help
+            .split("--filter '")
+            .skip(1)
+            .filter_map(|rest| rest.split('\'').next())
+            .collect();
+        assert!(
+            !examples.is_empty(),
+            "the instrument: no `--filter '…'` in the help:\n{help}"
+        );
+        for example in examples {
+            assert!(
+                crate::query::filter::Expr::parse(example).is_ok(),
+                "the help shows a filter the parser rejects: {example:?}"
+            );
+        }
     }
 
     /// **`GMUSE_ATTACH=1` is what a person writes, so it has to work** — #219.
