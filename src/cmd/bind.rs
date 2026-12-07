@@ -391,6 +391,10 @@ pub const DEFAULTS: &[&str] = &[
     "bind deck tab focus",
     "bind deck m mark",
     "bind deck ' recall",
+    // **`` ` `` is `'` on the bar** (#226): to the hot cue at the next bar's downbeat, so a cue
+    // fired on a playing deck lands in time. vim's backtick is its exact mark and `'` the line's;
+    // here the two are two timings of one hot cue, and `'` kept its own.
+    "bind deck ` recall next bar",
     "bind deck ? help",
     // modes
     "bind common s toggle shuffle",

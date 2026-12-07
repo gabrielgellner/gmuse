@@ -91,35 +91,21 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                     DeckVerb::Pause => DeckOp::Pause,
                     DeckVerb::Toggle => DeckOp::Toggle,
                     DeckVerb::Cue => DeckOp::Cue,
-                    DeckVerb::Seek(SeekSpec::Absolute(secs)) => {
-                        DeckOp::Seek(crate::audio::SeekTo::Absolute(
-                            std::time::Duration::from_secs_f64(secs.max(0.0)),
-                        ))
-                    }
-                    DeckVerb::Seek(SeekSpec::Relative(by)) => {
-                        DeckOp::Seek(crate::audio::SeekTo::Relative(*by))
-                    }
+                    DeckVerb::Jump(jump) => DeckOp::Jump(*jump),
                     DeckVerb::Speed(pct) => DeckOp::Speed(1.0 + pct / 100.0),
                     DeckVerb::Fader(VolSpec::Absolute(v)) => DeckOp::Fader(Fader::To(*v)),
                     DeckVerb::Fader(VolSpec::Relative(d)) => DeckOp::Fader(Fader::By(*d)),
                     DeckVerb::Pfl(to) => DeckOp::Pfl(switch(*to)),
                     DeckVerb::Sync(to) => DeckOp::Sync(switch(*to)),
                     DeckVerb::KeyLock(to) => DeckOp::KeyLock(switch(*to)),
-                    DeckVerb::Jump(beats) => DeckOp::Jump(*beats),
                     DeckVerb::Trim(db) => DeckOp::Trim(*db),
                     DeckVerb::Eq(band, level) => DeckOp::Eq(*band, level.gain()),
                     DeckVerb::Sweep(pct) => DeckOp::Filter(pct / 100.0),
-                    DeckVerb::Jog(by) => DeckOp::Jog(*by),
                     DeckVerb::Mark(c) => DeckOp::Mark(*c),
-                    DeckVerb::Recall(c) => DeckOp::Recall(*c),
-                    DeckVerb::Move(unit, by) => DeckOp::Move(*unit, *by),
                     DeckVerb::Phrase(bars) => DeckOp::Phrase(*bars),
                     DeckVerb::PhraseStart => DeckOp::PhraseStart,
                     DeckVerb::Downbeat => DeckOp::Downbeat,
                     DeckVerb::DelMarks(mask) => DeckOp::Unmark(*mask),
-                    DeckVerb::Go(address) => DeckOp::Go(*address),
-                    DeckVerb::Back => DeckOp::Back,
-                    DeckVerb::Older => DeckOp::Older,
                     DeckVerb::Loop(op) => DeckOp::Loop(*op),
                     DeckVerb::Rehearse(to) => DeckOp::Rehearse(switch(*to)),
                     DeckVerb::Land(mark) => DeckOp::Land(*mark),
@@ -410,7 +396,13 @@ mod tests {
             deck("deck a keylock off"),
             (DeckId::A, DeckOp::KeyLock(Switch::Off))
         );
-        assert_eq!(deck("deck b jump -8"), (DeckId::B, DeckOp::Jump(-8.0)));
+        assert_eq!(
+            deck("deck b jump -8"),
+            (
+                DeckId::B,
+                DeckOp::jump(gmuse_engine::instruction::To::Beats(-8.0))
+            )
+        );
         assert_eq!(
             deck("deck a ghost"),
             (
@@ -471,7 +463,13 @@ mod tests {
         let Ok(Instruction::Seek(back)) = of("seek -10") else {
             panic!()
         };
-        assert_eq!(deck("deck a seek -10"), (DeckId::A, DeckOp::Seek(back)));
+        assert_eq!(
+            deck("deck a seek -10"),
+            (
+                DeckId::A,
+                DeckOp::jump(gmuse_engine::instruction::To::Time(back))
+            )
+        );
         assert!(matches!(back, SeekTo::Relative(_)));
         let Ok(Instruction::Volume(level)) = of("vol 80") else {
             panic!()

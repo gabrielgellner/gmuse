@@ -129,15 +129,14 @@ pub enum DeckOp {
     Toggle,
     /// D-14's cue: a running deck returns to its cue point and pauses, a stopped one marks it.
     Cue,
-    Seek(crate::audio::SeekTo),
+    /// **Go somewhere in the track** — #226: every motion, one op. See [`Jump`].
+    Jump(Jump),
     /// The rate as a factor, 1.04 is +4%; clamped to the pitch fader's range.
     Speed(f64),
     Fader(Fader),
     Pfl(Switch),
     /// **Kept on the other deck's beat** — #444, `audio::sync`.
     Sync(Switch),
-    /// **Move by whole beats of the deck's grid** — #445, forward when positive.
-    Jump(f64),
     /// **The deck's trim, in dB** — #452: gain before everything else on the channel.
     Trim(f32),
     /// **A band of the deck's isolator, or all three**, as a linear gain — #452, as the
@@ -145,31 +144,17 @@ pub enum DeckOp {
     Eq(Option<crate::audio::Band>, f32),
     /// **The deck's filter knob**, −1 low-pass to +1 high-pass — #452.
     Filter(f32),
-    /// **Move by a step of the track**: beats with a grid, seconds without — #467, the
-    /// waveform's jog. Forward when positive.
-    Jog(f64),
     /// **A hot cue, as a vim mark** — #467: set the letter at the playhead.
     Mark(char),
     /// **Hot cues taken away, as vim's `:delmarks`**: a bit a letter, `a` the lowest. One not
     /// set is nothing to take away.
     Unmark(u32),
-    /// Go to the letter's mark — refused if this track has none.
-    Recall(char),
     /// **Key lock** — #482: the deck's speed moves without its pitch.
     KeyLock(Switch),
     /// **The deck's ghost** — #514, `decks.md` §10: a second playhead, heard on the cue only.
     Ghost(Ghost),
-    /// **A motion** — #518, `deck-navigation.md` §1: signed steps of a unit. Paused, it lands on
-    /// the grid; playing, it keeps the phase (N-1). Without a grid a beat is a second.
-    Move(Unit, f64),
     /// **This deck's phrase, in bars** — #518, N-10, until the next load.
     Phrase(u8),
-    /// **A bar address** — #519, `deck-navigation.md` §1: `0`, `$`, `gg`, `G`, `{n}G`.
-    Go(Address),
-    /// **`''`: back to before the last jump** — #520, and `''` again comes back.
-    Back,
-    /// **`C-o`: an older jump**, walking back through the target's jumplist — #520.
-    Older,
     /// **The deck's loop** — #574, `loops.md`: set, or turned off and on again.
     Loop(LoopOp),
     /// **Rehearse against this deck's ghost** — #532, `decks.md` §10 step 3: the other deck
@@ -190,6 +175,70 @@ pub enum DeckOp {
     /// **This beat is the 1** — #638: the beat nearest the ghost, or the playhead, made a
     /// downbeat.
     Downbeat,
+}
+
+impl DeckOp {
+    /// **A jump at the motion's own time** — `DeckOp::Jump(Jump::to(to))`, said once.
+    pub const fn jump(to: To) -> Self {
+        DeckOp::Jump(Jump::to(to))
+    }
+}
+
+/// **One jump, three axes** — #226, `transport-keymap-spec.md` D-11: *where* a deck goes and
+/// *when* it goes there, every motion a point in that space. A new way to move a deck is a new
+/// `To` or a new `When`, never a new `DeckOp`. The third axis, persist (a jump that snaps back,
+/// as slip and a loop roll do), waits for slip mode (#661): declared with nothing to hold, it
+/// would make a type public before its first user designs it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Jump {
+    pub to: To,
+    pub when: When,
+}
+
+impl Jump {
+    /// A jump at the motion's own time — [`When::Natural`].
+    pub const fn to(to: To) -> Self {
+        Jump {
+            to,
+            when: When::Natural,
+        }
+    }
+}
+
+/// **Where a jump goes** — the eight motions a deck had before #226, each one place in a track.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum To {
+    /// A time in the track, or seconds from where it is.
+    Time(crate::audio::SeekTo),
+    /// **Whole beats of the deck's grid** — #445's beatjump, refused without a grid.
+    Beats(f64),
+    /// **A step of the track**: beats with a grid, seconds without — #467, the waveform's jog.
+    Jog(f64),
+    /// **Signed steps of a unit** — #518, `deck-navigation.md` §1: paused it lands on the grid,
+    /// playing it keeps the phase (N-1). Without a grid a beat is a second.
+    By(Unit, f64),
+    /// **A bar address** — #519: `0`, `$`, `gg`, `G`, `{n}G`, and the next or previous hot cue.
+    Address(Address),
+    /// **A hot cue**, by its letter — #467; refused if this track has none.
+    Mark(char),
+    /// **`''`: back to before the last jump** — #520, and `''` again comes back.
+    Back,
+    /// **`C-o`: an older jump**, walking back through the target's jumplist — #520.
+    Older,
+}
+
+/// **When a jump is made** — D-11's first axis, resolved by the render step against the grid
+/// (D-12): the control side says which boundary, never the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    /// **As the motion always has**: on a playing deck with a grid, a beat or a bar at the next
+    /// beat, a phrase or an address at the next bar (#522); anything else at once.
+    Natural,
+    /// At once, whatever the deck is doing.
+    Now,
+    /// **At the next boundary of a unit**: a beat, the bar's downbeat, or the phrase's first —
+    /// on a playing deck with a grid; at once otherwise, since there is nothing to wait for.
+    Next(Unit),
 }
 
 /// **What to do to a deck's loop** — #574.

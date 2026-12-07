@@ -3429,7 +3429,7 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
                 ctx,
                 match waiting {
                     Awaiting::Mark => Command::MarkHere(Some(c)),
-                    Awaiting::Recall => Command::RecallHere(Some(c)),
+                    Awaiting::Recall(when) => Command::RecallHere(Some(c), when),
                 },
             );
         }
@@ -3542,7 +3542,7 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
             let keeps_other = cmds.iter().all(|c| {
                 matches!(
                     c,
-                    Command::OtherOnce | Command::MarkHere(None) | Command::RecallHere(None)
+                    Command::OtherOnce | Command::MarkHere(None) | Command::RecallHere(None, _)
                 )
             });
             for cmd in cmds {
@@ -3698,11 +3698,25 @@ fn kill_or_back(ui: &mut Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) -
     knob.set(&crate::cmd::param::Reading::Number(to)).ok()
 }
 
-/// **What a pressed `m` or `'` is waiting for a letter to do** — #467.
+/// **What a pressed `m`, `'` or `` ` `` is waiting for a letter to do** — #467, and when the
+/// recall is made (#226).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Awaiting {
     Mark,
-    Recall,
+    Recall(gmuse_engine::instruction::When),
+}
+
+/// **A count on a jump** — #518, D-18: `4j` is four bars, the count landing in the motion's
+/// steps rather than running it four times, so the engine resolves one move from one place;
+/// and `33G` is bar 33, as is `33gg` (#519), as vim's go to a line.
+fn counted(jump: gmuse_engine::instruction::Jump, n: usize) -> gmuse_engine::instruction::Jump {
+    use gmuse_engine::instruction::{Address, Jump, To};
+    let to = match jump.to {
+        To::By(unit, by) => To::By(unit, by * n.max(1) as f64),
+        To::Address(Address::First | Address::Last) => To::Address(Address::Bar(n as i64)),
+        to => to,
+    };
+    Jump { to, ..jump }
 }
 
 /// **A key while typing into a field** — #466. Digits, a sign and a point are the value;
@@ -4300,11 +4314,11 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
     // the motion's steps rather than running it four times, so the engine resolves one move
     // from one place.
     let cmd = match (cmd, count) {
-        (Command::FocusedDeck(crate::cmd::DeckVerb::Move(unit, by)), Some(n)) => {
-            Command::FocusedDeck(crate::cmd::DeckVerb::Move(unit, by * n.max(1) as f64))
+        (Command::FocusedDeck(crate::cmd::DeckVerb::Jump(jump)), Some(n)) => {
+            Command::FocusedDeck(crate::cmd::DeckVerb::Jump(counted(jump, n)))
         }
-        (Command::Deck(deck, crate::cmd::DeckVerb::Move(unit, by)), Some(n)) => {
-            Command::Deck(deck, crate::cmd::DeckVerb::Move(unit, by * n.max(1) as f64))
+        (Command::Deck(deck, crate::cmd::DeckVerb::Jump(jump)), Some(n)) => {
+            Command::Deck(deck, crate::cmd::DeckVerb::Jump(counted(jump, n)))
         }
         // **`4L` is four bars** (#575): a count makes a loop, where bare `L` turns one off and on.
         (
@@ -4325,15 +4339,6 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
             gmuse_engine::instruction::LoopOp::Move(by * n.max(1) as f64),
         )),
         // **`33G` is bar 33, and so is `33gg`** (#519), as vim's go to a line.
-        (
-            Command::FocusedDeck(crate::cmd::DeckVerb::Go(
-                gmuse_engine::instruction::Address::First
-                | gmuse_engine::instruction::Address::Last,
-            )),
-            Some(n),
-        ) => Command::FocusedDeck(crate::cmd::DeckVerb::Go(
-            gmuse_engine::instruction::Address::Bar(n as i64),
-        )),
         (cmd, _) => cmd,
     };
     // **`L` in visual mode loops the selection** (#575, L-6), and leaves visual mode: the
@@ -5334,21 +5339,35 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
             }
         }
         // **Hot cues as marks** (#467): on the deck the cursor is on, as vim's `m` and `'`.
-        Command::MarkHere(letter) | Command::RecallHere(letter) => {
+        Command::MarkHere(letter) | Command::RecallHere(letter, _) => {
             let marking = matches!(cmd, Command::MarkHere(_));
+            let when = match cmd {
+                Command::RecallHere(_, when) => when,
+                _ => gmuse_engine::instruction::When::Natural,
+            };
+            let recall = |c: char| {
+                crate::cmd::DeckVerb::Jump(gmuse_engine::instruction::Jump {
+                    to: gmuse_engine::instruction::To::Mark(c),
+                    when,
+                })
+            };
             // **In deck mode, on the focused deck** (#517), wherever the cursor is.
             if ui.context() == crate::cmd::Context::Deck {
                 match letter {
                     // **`''` is back to before the last jump** (#520), as vim's is: the mark
                     // named `'` is the jump.
-                    Some('\'') if !marking => {
-                        execute(ui, ctx, Command::FocusedDeck(crate::cmd::DeckVerb::Back))
-                    }
+                    Some('\'') if !marking => execute(
+                        ui,
+                        ctx,
+                        Command::FocusedDeck(crate::cmd::DeckVerb::jump(
+                            gmuse_engine::instruction::To::Back,
+                        )),
+                    ),
                     None => {
                         ui.awaiting = Some(if marking {
                             Awaiting::Mark
                         } else {
-                            Awaiting::Recall
+                            Awaiting::Recall(when)
                         })
                     }
                     Some(c) => execute(
@@ -5357,7 +5376,7 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                         Command::FocusedDeck(if marking {
                             crate::cmd::DeckVerb::Mark(c)
                         } else {
-                            crate::cmd::DeckVerb::Recall(c)
+                            recall(c)
                         }),
                     ),
                 }
@@ -5372,7 +5391,7 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                     ui.awaiting = Some(if marking {
                         Awaiting::Mark
                     } else {
-                        Awaiting::Recall
+                        Awaiting::Recall(when)
                     })
                 }
                 Some(c) => execute(
@@ -5383,7 +5402,7 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                         if marking {
                             crate::cmd::DeckVerb::Mark(c)
                         } else {
-                            crate::cmd::DeckVerb::Recall(c)
+                            recall(c)
                         },
                     ),
                 ),
@@ -16681,7 +16700,11 @@ pub(crate) mod tests {
         press(&mut ui, &ctx, "<leader> a [");
         assert_eq!(
             noted.asked(),
-            ["deck a Jump(1.0)", "deck b Jump(-1.0)", "deck a Jump(-1.0)"]
+            [
+                "deck a Jump(Jump { to: Beats(1.0), when: Natural })",
+                "deck b Jump(Jump { to: Beats(-1.0), when: Natural })",
+                "deck a Jump(Jump { to: Beats(-1.0), when: Natural })"
+            ]
         );
     }
 
@@ -18340,6 +18363,9 @@ pub(crate) mod tests {
             ("C-o", "deck focused older"),
             ("] '", "deck focused go next-mark"),
             ("[ '", "deck focused go prev-mark"),
+            // **A hot cue now, or on the bar** (#226): `'` at its own time, `` ` `` at the next bar.
+            ("' b", "deck focused recall b"),
+            ("` b", "deck focused recall b next bar"),
             // **`gh` the focused deck's ghost** (#521).
             ("g h", "deck focused ghost"),
         ] {
@@ -18788,8 +18814,8 @@ pub(crate) mod tests {
         assert_eq!(
             noted.asked()[before..],
             [
-                "deck a Jog(1.0)".to_string(),
-                "deck a Jog(-4.0)".to_string()
+                "deck a Jump(Jump { to: Jog(1.0), when: Natural })".to_string(),
+                "deck a Jump(Jump { to: Jog(-4.0), when: Natural })".to_string()
             ]
         );
         // **And hot cues are marks on it**: `m a` sets one, `' a` goes there, on this deck.
@@ -18799,7 +18825,7 @@ pub(crate) mod tests {
             noted.asked()[before..],
             [
                 "deck a Mark('a')".to_string(),
-                "deck a Recall('a')".to_string()
+                "deck a Jump(Jump { to: Mark('a'), when: Natural })".to_string()
             ]
         );
 

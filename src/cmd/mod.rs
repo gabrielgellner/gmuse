@@ -181,6 +181,13 @@ impl EqLevel {
     }
 }
 
+impl DeckVerb {
+    /// **A jump at the motion's own time** — `DeckVerb::Jump(Jump::to(to))`, said once.
+    pub const fn jump(to: gmuse_engine::instruction::To) -> Self {
+        DeckVerb::Jump(gmuse_engine::instruction::Jump::to(to))
+    }
+}
+
 /// **What `deck a …` does** — #416. The arguments are spelled as the player's own verbs
 /// spell them: `seek` as `seek`, `speed` as `speed`, `fader` as `vol`, `pfl` as `pfl`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -195,7 +202,12 @@ pub enum DeckVerb {
     Toggle,
     /// D-14's cue, as the player's: running returns to it and pauses, stopped marks it.
     Cue,
-    Seek(SeekSpec),
+    /// **Go somewhere in the track** — #226, every motion one engine op: `seek 1:04`, `jump -8`
+    /// (beats), `jog +1` (a beat with a grid, a second without), `recall a` (a hot cue), `move
+    /// bar +4`, `go bar 33` and `go next-mark`, `back` (vim's `''`), `older` (vim's `C-o`). Any
+    /// of them takes `now`, or `next beat`, `next bar` or `next phrase`, after it — on a playing
+    /// deck with a grid; without, the motion's own time.
+    Jump(gmuse_engine::instruction::Jump),
     /// Percent, as `speed`: `+2` is 2% fast, `0` as cut.
     Speed(f64),
     Fader(VolSpec),
@@ -204,26 +216,17 @@ pub enum DeckVerb {
     Sync(Option<bool>),
     /// **Key lock** — #482: `keylock`, `keylock on`, `keylock off`.
     KeyLock(Option<bool>),
-    /// **Beatjump** — #445: `jump -8` is eight beats back, `jump +4` a bar on.
-    Jump(f64),
     /// **The trim, in dB** — #452: `trim -3.5`.
     Trim(f32),
     /// **The deck's isolator** — #452, spelled as the player's `eq`: `eq low kill`.
     Eq(Option<crate::audio::Band>, EqLevel),
     /// **The deck's filter** — #452, spelled as `sweep`: percent, −100 to 100.
     Sweep(f32),
-    /// **Jog** — #467: `jog +1` is a beat on with a grid, a second without.
-    Jog(f64),
     /// **A hot cue, as a vim mark** — #467: `mark a` sets it at the playhead.
     Mark(char),
     /// **Hot cues taken away**, vim's `:delmarks`: `delmarks d`, `delmarks a-d`, or `delmarks!`
     /// for every one but `o`, the mix out, which a distance and a landing read. A bit a letter.
     DelMarks(u32),
-    /// `recall a` goes to it.
-    Recall(char),
-    /// **A motion** — #518: `move bar +4`, `move beat -1`, `move phrase 2`. Signed steps of a
-    /// unit; paused it lands on the grid, playing it keeps the phase.
-    Move(gmuse_engine::instruction::Unit, f64),
     /// **This deck's phrase, in bars** — #518: `phrase 16`, until the next load.
     Phrase(u8),
     /// **A phrase starts at this bar, or no longer does** — #635: `phrase start`, the bar under
@@ -231,13 +234,6 @@ pub enum DeckVerb {
     PhraseStart,
     /// **This beat is the 1** — #638: `downbeat`, the beat nearest the ghost or the playhead.
     Downbeat,
-    /// **A bar address** — #519: `go start`, `go end`, `go first`, `go last`, `go bar 33`, and
-    /// #520's `go next-mark` and `go prev-mark`.
-    Go(gmuse_engine::instruction::Address),
-    /// **`back`**: to before the last jump, and back again — #520, vim's `''`.
-    Back,
-    /// **`older`**: an older jump — #520, vim's `C-o`.
-    Older,
     /// **The deck's loop** — #574: `loop from 1:04 to 1:12`, snapped to the grid in the engine;
     /// `loop on`, `loop off`, `loop toggle`.
     Loop(gmuse_engine::instruction::LoopOp),
@@ -1262,7 +1258,8 @@ pub enum Command {
     /// With the letter, as `mark a`, it is set at once.
     MarkHere(Option<char>),
     /// **`'`, then a letter: that deck to its mark** — #467.
-    RecallHere(Option<char>),
+    /// The letter, and when (#226): `'` at the motion's own time, `` ` `` on the next bar.
+    RecallHere(Option<char>, gmuse_engine::instruction::When),
     /// **`kill`: an EQ band out, or back where it was** — #507, a DJ mixer's kill switch.
     /// `kill low` is the player's, `deck a kill low` a deck's, and bare `kill` the band under
     /// the cursor. Back is where the knob was before the kill, kept by the view, or flat.
