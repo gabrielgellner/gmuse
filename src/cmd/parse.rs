@@ -149,6 +149,7 @@ pub const VERBS: &[&str] = &[
     "toggle",
     "top",
     "unbind",
+    "group",
     "undo",
     "up",
     "info-window",
@@ -427,6 +428,25 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
                 ctx,
                 key,
                 cmds: vec![command(cmd_text)?],
+            }
+        }
+        "group" => {
+            // group <context> <keys> <name...>
+            let (ctx_word, rest) = split_word(rest);
+            let (key_word, name) = take_keys(rest.trim());
+            let ctx = Context::parse(ctx_word)
+                .ok_or_else(|| ParseError::Bad(ctx_word.into(), "context"))?;
+            let key = keys::parse_seq(&key_word)?;
+            if name.trim().is_empty() {
+                return Err(ParseError::Missing {
+                    cmd: "group",
+                    what: "a name for the prefix",
+                });
+            }
+            Command::Group {
+                ctx,
+                key,
+                name: name.trim().to_string(),
             }
         }
         "unbind" => {
@@ -1931,6 +1951,15 @@ pub fn format(cmd: &Command) -> String {
             };
             format!("bind {} {} {}", ctx.name(), quoted, one_line(cmds))
         }
+        Command::Group { ctx, key, name } => {
+            let keys = keys::format_seq(key);
+            let quoted = if key.len() > 1 {
+                format!("\"{keys}\"")
+            } else {
+                keys
+            };
+            format!("group {} {} {}", ctx.name(), quoted, name)
+        }
         Command::Unbind { ctx, key } => {
             let keys = keys::format_seq(key);
             let quoted = if key.len() > 1 {
@@ -3080,6 +3109,11 @@ mod tests {
                 ctx: Context::Queue,
                 key: vec![keys::Key::new(KeyCode::Char(' '))],
             },
+            Command::Group {
+                ctx: Context::Common,
+                key: vec![keys::LEADER, keys::Key::new(KeyCode::Char('f'))],
+                name: "find".into(),
+            },
             Command::View(ViewId::Guide),
             Command::Search {
                 pattern: "burial".into(),
@@ -3160,6 +3194,7 @@ mod tests {
                 "toggle" => "toggle shuffle".to_string(),
                 "bind" => "bind common x quit".to_string(),
                 "unbind" => "unbind common x".to_string(),
+                "group" => "group common \"<leader> f\" find".to_string(),
                 "view" => "view 1".to_string(),
                 "collect" => "collect Dance".to_string(),
                 "freeze" => "freeze Dance".to_string(),

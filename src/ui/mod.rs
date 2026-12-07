@@ -448,6 +448,10 @@ pub struct Prompt {
     /// `Tab` still completes, `Esc` closes the line, `Enter` runs what is typed; `C-n`, `C-p`
     /// and the arrows step into the menu, and from then it is a menu as `Tab` opens one.
     pub auto: bool,
+    /// **How far a menu shown as you type is scrolled**, in rows — #43: `PageDown` and `PageUp`
+    /// read down the matches without choosing one, as vim's `C-e` reads down a buffer without
+    /// moving the cursor. Back to the top whenever the matches change.
+    pub peek: std::cell::Cell<usize>,
 }
 
 impl Prompt {
@@ -588,6 +592,8 @@ pub struct Ui {
     /// than mysterious.
     pub hold_capable: bool,
     pub bindings: Bindings,
+    /// **What each prefix is called** — #42, for which-key's popup.
+    pub groups: crate::cmd::bind::Groups,
     /// What `<leader>` stands for. Substituted when a binding is inserted, so
     /// the lookup path never has to know about it.
     pub leader: crate::cmd::keys::Key,
@@ -1148,6 +1154,7 @@ impl Ui {
             volume_hint: false,
             unkilled: Vec::new(),
             bindings: bind::defaults(),
+            groups: bind::default_groups(),
             leader: crate::config::default_leader(),
             help: None,
             prompt: None,
@@ -3461,6 +3468,7 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
                 selected: 0,
                 scroll: Scroll::default(),
                 auto: false,
+                peek: std::cell::Cell::new(0),
             });
             return;
         }
@@ -3474,6 +3482,7 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
                 selected: 0,
                 scroll: Scroll::default(),
                 auto: false,
+                peek: std::cell::Cell::new(0),
             });
             return;
         }
@@ -3487,6 +3496,7 @@ fn dispatch_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
                 selected: 0,
                 scroll: Scroll::default(),
                 auto: false,
+                peek: std::cell::Cell::new(0),
             });
             return;
         }
@@ -3592,6 +3602,7 @@ fn autoshow(ui: &mut Ui) {
     };
     if let Some(prompt) = ui.prompt.as_mut() {
         prompt.selected = 0;
+        prompt.peek.set(0);
         prompt.auto = !matches.is_empty();
         prompt.menu = (!matches.is_empty()).then_some(matches);
     }
@@ -3661,6 +3672,7 @@ fn type_value(ui: &mut Ui, ctx: &Context<'_>, knob: crate::cmd::param::Knob) {
         selected: 0,
         scroll: Scroll::default(),
         auto: false,
+        peek: std::cell::Cell::new(0),
     });
 }
 
@@ -4147,6 +4159,36 @@ fn handle_prompt_key(key: KeyEvent, ui: &mut Ui, ctx: &Context<'_>) {
     }
 
     match key.code {
+        // **A menu shown as you type is read, not chosen from** (#43): a page of its rows at a
+        // time, the selection untouched — there is none until `C-n` steps in.
+        KeyCode::PageDown | KeyCode::PageUp if prompt.auto => {
+            let page = prompt.scroll.height.get().max(1);
+            let at = prompt.peek.get();
+            prompt.peek.set(if key.code == KeyCode::PageDown {
+                at + page
+            } else {
+                at.saturating_sub(page)
+            });
+        }
+        // **vim's command line, and readline's** (#43): `C-u` takes everything typed back to
+        // the sigil, `C-w` the word before the end. A menu stepped into keeps `C-u` as its
+        // half page (#499); these are the line's when nothing in a menu is chosen.
+        KeyCode::Char('u') if ctrl => {
+            prompt.buffer.clear();
+            refilter(ui);
+            incsearch(ui, ctx);
+            autoshow(ui);
+        }
+        KeyCode::Char('w') if ctrl => {
+            let kept = prompt.buffer.trim_end().len();
+            let start = prompt.buffer[..kept]
+                .rfind(char::is_whitespace)
+                .map_or(0, |at| at + 1);
+            prompt.buffer.truncate(start);
+            refilter(ui);
+            incsearch(ui, ctx);
+            autoshow(ui);
+        }
         // Esc closes the menu first and the line second, so dismissing a menu
         // does not throw away what has been typed.
         KeyCode::Esc => {
@@ -5062,6 +5104,11 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
             let key = crate::cmd::keys::resolve_leader(&key, ui.leader);
             ui.bindings.insert((bctx, key), cmds);
         }
+        Command::Group {
+            ctx: bctx,
+            key,
+            name,
+        } => ui.groups.push((bctx, key, name)),
         Command::Unbind { ctx: bctx, key } => {
             let key = crate::cmd::keys::resolve_leader(&key, ui.leader);
             if ui.bindings.remove(&(bctx, key.clone())).is_none() {
@@ -10156,7 +10203,13 @@ fn which_key_rows(ui: &Ui, now: Instant) -> Option<Vec<String>> {
             bind::Next::Runs(cmd) => format!("{key}  {}", crate::cmd::describe::describe_all(cmd)),
             // which-key's `+prefix`, and the `+` is why it is not mistaken for
             // a command name.
-            bind::Next::More(n) => format!("{key}  +{n} more"),
+            // **Named where the prefix has a name** (#42): which-key's `+git`.
+            bind::Next::More(n, seq) => {
+                match bind::group_name(&ui.groups, ui.context(), ui.leader, &seq) {
+                    Some(name) => format!("{key}  +{name}"),
+                    None => format!("{key}  +{n} more"),
+                }
+            }
         })
         .collect();
     (!rows.is_empty()).then_some(rows)
@@ -10527,7 +10580,14 @@ fn draw_completions(frame: &mut Frame, area: Rect, ui: &Ui, prompt: &Prompt) {
     // Scroll so the selection is on screen. Cycling past the last visible row
     // would otherwise move a selection nobody can see. **The least that does it, or where a
     // `^d` recentred it** (#499) — and never past a full last page, a menu having no `~`.
-    let first = if shown > 0 {
+    let first = if shown > 0 && prompt.auto {
+        // Nothing chosen: where `PageDown` left it (#43), never past a full last page — and
+        // kept there, so a `PageUp` after too many downs moves at once.
+        let first = prompt.peek.get().min(rows.len() - shown.min(rows.len()));
+        prompt.peek.set(first);
+        prompt.scroll.height.set(shown);
+        first
+    } else if shown > 0 {
         let row = rows
             .iter()
             .position(|r| r.contains(&prompt.selected))
@@ -15241,6 +15301,72 @@ pub(crate) mod tests {
         assert!(
             ui.prompt.as_ref().is_some_and(|p| p.menu.is_none()),
             "a search showed a menu"
+        );
+    }
+
+    /// **A long menu is read without choosing, and the line takes back what was typed** — #43.
+    /// `C-w` takes the word before the end and `C-u` the whole line, as vim's command line does,
+    /// leaving the line open. `PageDown` scrolls a menu shown as it is typed, nothing chosen in
+    /// it — the first match goes off the top and one below the fold comes on — and `PageUp`
+    /// brings it back. The instrument is that the menu really is longer than its box here.
+    #[test]
+    fn a_long_menu_is_read_and_the_line_takes_back_what_was_typed() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        let typed = |ui: &mut Ui, text: &str| {
+            for c in text.chars() {
+                handle_key(KeyEvent::from(KeyCode::Char(c)), ui, &ctx);
+            }
+        };
+        let line = |ui: &Ui| ui.prompt.as_ref().map(|p| p.buffer.clone());
+        press(&mut ui, &ctx, ":");
+        typed(&mut ui, "deck a move");
+        press(&mut ui, &ctx, "^w");
+        assert_eq!(
+            line(&ui).as_deref(),
+            Some("deck a "),
+            "C-w did not take the word"
+        );
+        press(&mut ui, &ctx, "^u");
+        assert_eq!(line(&ui).as_deref(), Some(""), "C-u did not take the line");
+
+        typed(&mut ui, "s");
+        let p = ui.prompt.as_ref().expect("open");
+        assert!(p.auto, "the instrument: no menu shown as it is typed");
+        let first = p.candidates()[0].clone();
+        let later = p.candidates().last().expect("matches").clone();
+        let before = render(&ui, &ctx, 34, 13);
+        assert!(
+            before.contains(&first) && !before.contains(&later),
+            "the instrument: the menu is not longer than its box\n{before}"
+        );
+        handle_key(KeyEvent::from(KeyCode::PageDown), &mut ui, &ctx);
+        for _ in 0..20 {
+            handle_key(KeyEvent::from(KeyCode::PageDown), &mut ui, &ctx);
+            let _ = render(&ui, &ctx, 34, 13);
+        }
+        let after = render(&ui, &ctx, 34, 13);
+        let p = ui.prompt.as_ref().expect("open");
+        assert!(p.auto && p.selected == 0, "PageDown chose something");
+        assert!(
+            after.contains(&later),
+            "PageDown did not reach the end\n{after}"
+        );
+        // **One `PageUp` after too many downs moves at once**: the overshoot is not kept.
+        handle_key(KeyEvent::from(KeyCode::PageUp), &mut ui, &ctx);
+        assert_ne!(
+            render(&ui, &ctx, 34, 13),
+            after,
+            "PageUp had the downs past the end to undo first"
+        );
+        for _ in 0..20 {
+            handle_key(KeyEvent::from(KeyCode::PageUp), &mut ui, &ctx);
+        }
+        assert_eq!(
+            render(&ui, &ctx, 34, 13),
+            before,
+            "PageUp did not come back to the top"
         );
     }
 
@@ -25277,12 +25403,21 @@ pub(crate) mod tests {
         // **And the views, by number** — #420. `view 3` is the command; what the
         // panel names is the view, so a person learns the position, not the syntax.
         assert!(out.contains("1  the library"), "{out}");
-        // **And each deck, by its name** (#439): a prefix with that deck's verbs under it.
-        // Eighteen each: load, load force, play, cue, pfl, sync, a bar back and on, three kills
-        // (#507), a beat back and on (#509), and the ghost's five under its `g` (#514).
-        assert!(out.contains("a  +18 more"), "{out}");
-        assert!(out.contains("b  +18 more"), "{out}");
+        // **And each deck, by its name** (#439): a prefix with that deck's verbs under it —
+        // named (#42), which-key's `+git`, rather than counted.
+        assert!(out.contains("a  +deck a"), "{out}");
+        assert!(out.contains("b  +deck b"), "{out}");
+        assert!(out.contains("f  +find"), "{out}");
         assert!(out.contains("3  playlists"), "{out}");
+
+        // **A `:group` names a prefix at once**, the last said winning, as a `:bind` does.
+        press(&mut ui, &ctx, "escape");
+        press(&mut ui, &ctx, ":");
+        type_line(&mut ui, &ctx, "group common \"<leader> a\" the left deck");
+        press(&mut ui, &ctx, "<leader>");
+        waited(&mut ui);
+        let drawn = render(&ui, &ctx, 100, 36);
+        assert!(drawn.contains("+the left deck"), "{drawn}");
     }
 
     /// It is derived, not stored, so a `:bind` shows up in it at once.

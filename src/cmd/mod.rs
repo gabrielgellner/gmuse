@@ -1101,6 +1101,14 @@ pub enum Command {
         ctx: Context,
         key: keys::Seq,
     },
+    /// **A name for a prefix** — #42: `group common "<leader> f" find`, so which-key's popup says
+    /// `f  +find` rather than `f  +4 more`. A prefix has no command of its own to describe it,
+    /// so the name is said beside the bindings, in the same language.
+    Group {
+        ctx: Context,
+        key: keys::Seq,
+        name: String,
+    },
     // views
     View(ViewId),
     ViewNext,

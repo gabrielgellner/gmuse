@@ -543,6 +543,55 @@ pub const DEFAULTS: &[&str] = &[
 /// Panics if a default fails to parse — that is a bug in this file, and
 /// failing at startup beats shipping a table with a hole in it. The test
 /// below is what actually catches it.
+/// **The names of the prefixes the defaults hang chords off** — #42. Every prefix that sits under
+/// another key is named here, or `every_prefix_has_a_name` fails: unnamed, which-key says
+/// `+18 more`, which tells you a group is there and nothing about what is in it.
+pub const GROUPS: &[&str] = &[
+    "group common \"<leader> a\" deck a",
+    "group common \"<leader> a g\" deck a's ghost",
+    "group common \"<leader> b\" deck b",
+    "group common \"<leader> b g\" deck b's ghost",
+    "group common \"<leader> f\" find",
+];
+
+/// Prefixes and their names: the context, the keys as written — `<leader>` unresolved, so a
+/// leader set later needs nothing re-keyed — and the name.
+pub type Groups = Vec<(Context, Seq, String)>;
+
+/// [`GROUPS`], parsed as the `:` line would parse them.
+pub fn default_groups() -> Groups {
+    GROUPS
+        .iter()
+        .map(|line| match parse::command(line) {
+            Ok(Command::Group { ctx, key, name }) => (ctx, key, name),
+            Ok(other) => panic!("default group {line:?} is not a group: {other:?}"),
+            Err(e) => panic!("default group {line:?} failed to parse: {e}"),
+        })
+        .collect()
+}
+
+/// **What a prefix is called** in `ctx` — #42: its own context's name first, then common's.
+/// `seq` is as typed, the leader already the key it is.
+pub fn group_name<'a>(
+    groups: &'a Groups,
+    ctx: Context,
+    leader: Key,
+    seq: &[Key],
+) -> Option<&'a str> {
+    let named = |want: Context| {
+        groups
+            .iter()
+            .rev()
+            .find(|(c, key, _)| *c == want && keys::resolve_leader(key, leader) == seq)
+            .map(|(_, _, name)| name.as_str())
+    };
+    named(ctx).or_else(|| {
+        ctx.inherits_common()
+            .then(|| named(Context::Common))
+            .flatten()
+    })
+}
+
 pub fn defaults() -> Bindings {
     let mut bindings = Bindings::new();
     for line in DEFAULTS {
@@ -649,8 +698,9 @@ type Order = (String, bool, String);
 pub enum Next<'a> {
     /// Pressing it runs these, in order.
     Runs(&'a [Command]),
-    /// It is itself a prefix, with this many bindings under it.
-    More(usize),
+    /// It is itself a prefix, with this many bindings under it — and the whole of it, so a
+    /// name given it (#42) can be found.
+    More(usize, Seq),
 }
 
 /// The keys that can follow a partially typed sequence — which-key's panel.
@@ -711,7 +761,7 @@ pub fn continuations<'a>(
                 .map(|(_, cmd)| *cmd);
             let next = match direct {
                 Some(cmd) => Next::Runs(cmd),
-                None => Next::More(under.len()),
+                None => Next::More(under.len(), under[0].0[..prefix.len() + 1].to_vec()),
             };
             (key, next)
         })
@@ -966,9 +1016,53 @@ mod tests {
             .expect("`q` is reachable");
         assert_eq!(
             q.1,
-            Next::More(2),
+            Next::More(2, seq("z q")),
             "`z q` runs nothing on its own — two bindings live under it"
         );
+    }
+
+    /// **Every prefix under another key has a name** — #42. which-key shows such a prefix as a
+    /// row, and unnamed it says `+18 more`. The instrument is that the defaults really do hang
+    /// chords off a prefix under another key, found from the table, not from `GROUPS`.
+    #[test]
+    fn every_prefix_has_a_name() {
+        let groups = default_groups();
+        let leader = Key::new(KeyCode::Char(' '));
+        let mut prefixes: std::collections::HashSet<(Context, Seq)> = Default::default();
+        for (ctx, key) in defaults().keys() {
+            for depth in 2..key.len() {
+                prefixes.insert((*ctx, keys::resolve_leader(&key[..depth], leader)));
+            }
+        }
+        assert!(
+            prefixes.len() >= 3,
+            "the instrument: only {} prefix(es) under another key",
+            prefixes.len()
+        );
+        let unnamed: Vec<String> = prefixes
+            .iter()
+            .filter(|(ctx, seq)| group_name(&groups, *ctx, leader, seq).is_none())
+            .map(|(ctx, seq)| format!("{} {}", ctx.name(), keys::format_seq(seq)))
+            .collect();
+        assert!(unnamed.is_empty(), "prefixes with no name: {unnamed:?}");
+    }
+
+    /// **And every name is a prefix's** — a group left behind when its chords went would name
+    /// nothing, and say so nowhere.
+    #[test]
+    fn every_group_names_a_prefix() {
+        let bindings = defaults();
+        let groups = default_groups();
+        assert!(groups.len() >= 3, "the instrument: {} groups", groups.len());
+        for (ctx, key, name) in &groups {
+            assert!(
+                bindings
+                    .keys()
+                    .any(|(c, seq)| c == ctx && seq.len() > key.len() && seq.starts_with(key)),
+                "{name:?} names {}, which no binding goes through",
+                keys::format_seq(key)
+            );
+        }
     }
 
     /// Context shadowing, as `lookup` applies it. Several keys at once because
