@@ -460,6 +460,8 @@ impl Playing {
             Mode::Shuffle => Ask::Shuffle {
                 on: on(self.standing.shuffled),
                 seed: self.next_seed(),
+                // What is sounding, so it and what was queued after it stay put (#299).
+                at: self.window.from(),
             },
             Mode::Repeat => Ask::SetMode(if on(self.standing.mode == Rule::RepeatAll) {
                 Rule::RepeatAll
@@ -659,6 +661,26 @@ mod tests {
 
         assert_ne!(first, 0, "the old constant is back");
         assert_ne!(first, second, "two plays carried one seed");
+    }
+
+    /// **A shuffle says what is sounding** (#299), so the librarian can leave it and what was
+    /// queued after it where they are. The instrument is that something is: `from` is 5.
+    #[test]
+    fn a_shuffle_names_the_entry_sounding() {
+        let mut playing = Playing::new();
+        playing.window.replace(1, [cue_of(cued(5))]);
+        playing.window.take();
+        assert_eq!(playing.window.from(), Some(5), "nothing is playing");
+        playing.set_mode(Mode::Shuffle, Switch::Flip);
+        let at = playing.queued.iter().rev().find_map(|(ask, _)| match ask {
+            Ask::Shuffle { at, .. } => Some(*at),
+            _ => None,
+        });
+        assert_eq!(
+            at,
+            Some(Some(5)),
+            "the shuffle did not name what is playing"
+        );
     }
 
     /// A handle whose other end nothing services, so asks pile up where they can be counted.

@@ -224,19 +224,19 @@ pub(crate) fn answer(
             }
         }
 
-        Ask::Shuffle { on, seed } => {
+        Ask::Shuffle { on, seed, at } => {
             // **The rows already in the programme, ordered** — not the pool. Shuffling
             // re-derived from the library would silently drop whatever was put in by hand,
             // and re-including what was taken out.
             let rows: Vec<CopyId> = plan.entries().iter().map(|e| e.row).collect();
             let members: std::collections::HashSet<CopyId> = rows.iter().copied().collect();
             let shelf = crate::shelf::Shelf::from_members(library, members, true);
-            let ordered = if on {
-                crate::next::shuffled(shelf.sorted(), seed)
+            let at = at.map(EntryToken::from_u64);
+            if on {
+                plan.shuffle_around(at, &crate::next::shuffled(shelf.sorted(), seed));
             } else {
-                shelf.sorted().to_vec()
-            };
-            plan.reorder_by_row(&ordered);
+                plan.unshuffle(at, shelf.sorted());
+            }
             plan.made_by(plan.scope(), on, plan.within());
             Reply::Settled {
                 standing: standing(plan),
@@ -1391,7 +1391,15 @@ mod tests {
         let playing = plan.entries()[0].token;
         let sorted: Vec<CopyId> = plan.entries().iter().map(|e| e.row).collect();
 
-        ask(&mut plan, &l, Ask::Shuffle { on: true, seed: 99 });
+        ask(
+            &mut plan,
+            &l,
+            Ask::Shuffle {
+                on: true,
+                seed: 99,
+                at: None,
+            },
+        );
         let after: Vec<CopyId> = plan.entries().iter().map(|e| e.row).collect();
 
         assert_ne!(after, sorted, "a shuffle of eight rows changed nothing");
@@ -1402,7 +1410,15 @@ mod tests {
         );
         assert!(plan.shuffled(), "the toggle was not recorded");
 
-        ask(&mut plan, &l, Ask::Shuffle { on: false, seed: 0 });
+        ask(
+            &mut plan,
+            &l,
+            Ask::Shuffle {
+                on: false,
+                seed: 0,
+                at: None,
+            },
+        );
         let back: Vec<CopyId> = plan.entries().iter().map(|e| e.row).collect();
         assert_eq!(
             back, sorted,
@@ -1441,7 +1457,15 @@ mod tests {
             "the programme is not a subset of the library"
         );
 
-        ask(&mut plan, &l, Ask::Shuffle { on: true, seed: 31 });
+        ask(
+            &mut plan,
+            &l,
+            Ask::Shuffle {
+                on: true,
+                seed: 31,
+                at: None,
+            },
+        );
         let got: Vec<CopyId> = plan.entries().iter().map(|e| e.row).collect();
 
         let members: std::collections::HashSet<CopyId> = rows[..5].iter().copied().collect();

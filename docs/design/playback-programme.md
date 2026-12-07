@@ -52,7 +52,8 @@ policy, no knowledge of what the library is, and no view of the programme beyond
 The split is what makes the interesting cases cheap:
 
 - **A reshuffle sends no rows.** The librarian recomputes the programme and pushes a fresh window; the engine drops what
-  it had. Seven thousand rows are never on the wire.
+  it had. Seven thousand rows are never on the wire. It names the entry sounding, so that and what was queued after it
+  stay put, and the order before it is kept so shuffle off gives it back (#299).
 - **A librarian can die and come back.** The engine plays out its window and stops at a track boundary rather than
   mid-bar. The window is availability insurance as much as latency insurance, which is the argument for holding two or
   three rather than one.
