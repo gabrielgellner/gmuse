@@ -302,6 +302,7 @@ pub fn describe(cmd: &Command) -> String {
         Command::Toggle(_) => format!("{} on or off", args()),
         Command::Bind { .. } => "bind a key".into(),
         Command::Unbind { .. } => "unbind a key".into(),
+        Command::Group { .. } => "name a prefix, for the key hints".into(),
         Command::View(id) => match id {
             ViewId::Library => "the library",
             ViewId::Sorted => "the library, flat",

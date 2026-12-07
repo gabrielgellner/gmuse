@@ -181,18 +181,28 @@ arguments that `add`, `view` and the filters carry.
 
 ## The `:` line
 
-`:` opens the line, where every command can be typed; `tab` completes the word you are on, and with more than one answer
-opens a menu of them.
+`:` opens the line in the middle of the screen, where every command can be typed. What it could be shows under it as you
+type, with nothing chosen: keep typing, `tab` to complete the word you are on, or `enter` to run what is there.
+
+    pagedown / pageup   read further down the matches, or back, choosing nothing
+    ^w                  take back the word before the end
+    ^u                  take back everything typed
+    escape              close the line
+
+`^n`, `^p` or an arrow steps into the matches, and from then it is a menu, with the list's keys, as the picker's are:
 
     tab / shift-tab   the next or previous answer
     ^n / ^p           the same, as the arrows are
     ^d / ^u           half the menu on or back, recentred
     ^f / ^b           a page on or back
     ^y                take the answer, and keep typing
-    escape            close the menu, then the line
+    escape            close the menu, keep the line
 
-They are the list's keys, as the picker's are, so a long menu pages the way a long list does. Letters stay text: the
-line is being typed, so `j` is a `j`.
+Letters stay text: the line is being typed, so `j` is a `j`.
+
+**A key that leads to more keys says what they are.** Wait after `<leader>` and the keys that can follow show, each with
+what it does; one that leads further shows its name — `a  +deck a`, `f  +find`. `:group common "<leader> x" my things`
+names a prefix of your own, as `:bind` binds a key.
 
 ## Transport lives behind the leader
 
