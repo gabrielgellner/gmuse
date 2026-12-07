@@ -282,6 +282,11 @@ pub struct Catalogue {
     pub phrase_starts: BTreeMap<Id<Recording>, BTreeMap<crate::model::reference::Source, Vec<u32>>>,
     /// **Every basis's downbeat, per recording** — #638; [`Catalogue::downbeat`] is the answer.
     pub downbeats: BTreeMap<Id<Recording>, BTreeMap<crate::model::reference::Source, u32>>,
+    /// **Every basis's hot cues, per recording** — #658; [`Catalogue::cues`] is the answer.
+    pub cues: BTreeMap<
+        Id<Recording>,
+        BTreeMap<crate::model::reference::Source, Vec<gmuse_ids::phrasing::HotCue>>,
+    >,
     /// Cutoff and the analyser that found it, per encoding.
     pub measurements: BTreeMap<Id<Encoding>, Spectrum>,
     /// **Where each file's beats fall** — #442, per encoding.
@@ -1233,6 +1238,17 @@ pub(crate) fn apply_one(cat: &mut Catalogue, stamp: &Stamp, fact: &Fact) {
                 .or_default()
                 .insert(*basis, *bars);
         }
+        // **As the 1 is** (#658): the latest whole set per basis.
+        Fact::RecordingCuesAsserted {
+            recording,
+            cues,
+            basis,
+        } => {
+            cat.cues
+                .entry(cat.merges.resolve(*recording))
+                .or_default()
+                .insert(*basis, cues.clone());
+        }
         // **As the phrase is** (#638): the latest per basis.
         Fact::RecordingDownbeatAsserted {
             recording,
@@ -1391,6 +1407,15 @@ impl Catalogue {
             .get(&self.merges.resolve(recording))?
             .last_key_value()
             .map(|(_, at)| *at)
+    }
+
+    /// **Its hot cues, from whoever ranks highest** — #658; empty where nobody said.
+    pub fn cues(&self, recording: Id<Recording>) -> Vec<gmuse_ids::phrasing::HotCue> {
+        self.cues
+            .get(&self.merges.resolve(recording))
+            .and_then(|by| by.last_key_value())
+            .map(|(_, cues)| cues.clone())
+            .unwrap_or_default()
     }
 
     /// **Where the phrase count restarts, from whoever ranks highest** — #635, as
@@ -1871,6 +1896,45 @@ mod merge_tests {
         // **Both kept**, so a reader can say who said what.
         assert_eq!(cat.tempos.get(&song).map(|t| t.len()), Some(2));
         assert_eq!(cat.tempo(rec(3)), None, "nobody said, so no tempo");
+    }
+
+    /// **Hot cues are folded as the 1 is** — #658: a person's set outranks an analyser's said
+    /// after it, the latest of a person's replaces the earlier whole — an empty one too, which
+    /// is how the last cue is taken away — and the built library carries the answer to a load.
+    #[test]
+    fn hot_cues_answer_by_rank_then_by_latest_and_an_empty_set_clears() {
+        use crate::model::reference::Source;
+        use gmuse_ids::phrasing::HotCue;
+        let song = rec(1);
+        let other = rec(2);
+        let cue = |letter, at_ms| HotCue { letter, at_ms };
+        let said = |recording, cues: Vec<HotCue>, basis| Fact::RecordingCuesAsserted {
+            recording,
+            cues,
+            basis,
+        };
+        let cat = fold(&log([
+            Fact::RecordingCatalogued {
+                recording: song,
+                title: "After Dark".into(),
+                artist: Id::derived(b"someone"),
+            },
+            said(song, vec![cue('a', 1_000)], Source::Manual),
+            said(song, vec![cue('b', 64_000), cue('c', -250)], Source::Manual),
+            said(song, vec![cue('z', 5)], Source::Inferred),
+            said(other, vec![cue('a', 1_000)], Source::Manual),
+            said(other, vec![], Source::Manual),
+        ]));
+        let kept = vec![cue('b', 64_000), cue('c', -250)];
+        assert_eq!(cat.cues(song), kept, "not the latest of the highest rank");
+        assert!(cat.cues(other).is_empty(), "an empty set did not clear");
+        assert!(cat.cues(rec(9)).is_empty());
+        let library = crate::model::seam::Librarian::from_catalogue(&cat);
+        assert_eq!(
+            library.spine.recordings.get(&song).map(|r| r.cues.clone()),
+            Some(kept),
+            "the built library lost them"
+        );
     }
 
     /// **A downbeat is folded as the phrase is** — #638: a person's outranks an analyser's said

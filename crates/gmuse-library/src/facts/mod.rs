@@ -1235,10 +1235,22 @@ pub enum Fact {
     /// is the same beat in two files that start up to half a beat apart. Written by
     /// `:phrase keep`, folded by basis, the latest within one answering.
     ///
-    /// **Last in the enum, and it must stay there.** Postcard writes a variant by index.
     RecordingDownbeatAsserted {
         recording: Id<Recording>,
         at_ms: u32,
+        basis: Source,
+    },
+
+    /// **Somebody says where this recording's hot cues are** — #658: each letter and where it
+    /// is, in milliseconds (signed: a cue can be in the lead-in). The whole set, so a later
+    /// answer replaces an earlier whole — an empty one is how the last cue is taken away. Of the
+    /// recording, as the 1 is. Written by `:phrase keep`, folded by basis, the latest within one
+    /// answering; a deck loading the recording starts with them.
+    ///
+    /// **Last in the enum, and it must stay there.** Postcard writes a variant by index.
+    RecordingCuesAsserted {
+        recording: Id<Recording>,
+        cues: Vec<gmuse_ids::phrasing::HotCue>,
         basis: Source,
     },
 }
@@ -1379,7 +1391,8 @@ impl Fact {
             | Fact::RecordingTempoAsserted { recording, .. }
             | Fact::RecordingPhraseAsserted { recording, .. }
             | Fact::RecordingPhraseStartsAsserted { recording, .. }
-            | Fact::RecordingDownbeatAsserted { recording, .. } => {
+            | Fact::RecordingDownbeatAsserted { recording, .. }
+            | Fact::RecordingCuesAsserted { recording, .. } => {
                 vec![Touched::Recording(*recording)]
             }
             Fact::RecordingMerged { loser, winner } => {
@@ -1631,6 +1644,8 @@ impl Fact {
             Fact::RecordingPhraseStartsAsserted { .. } => true,
             // **A downbeat, from a view** — #638: kept by the same gesture.
             Fact::RecordingDownbeatAsserted { .. } => true,
+            // **Hot cues, from a view** — #658: kept by the same gesture.
+            Fact::RecordingCuesAsserted { .. } => true,
 
             // **Who keeps a collection** — #349. Adopting a playlist is a named
             // act through `shelf apply`, never a gesture: a view that could send
@@ -1693,6 +1708,7 @@ impl Fact {
             | Fact::RecordingPhraseAsserted { .. }
             | Fact::RecordingPhraseStartsAsserted { .. }
             | Fact::RecordingDownbeatAsserted { .. }
+            | Fact::RecordingCuesAsserted { .. }
             | Fact::EncodingClaimed { .. }
             | Fact::EncodingDescribed { .. }
             | Fact::EncodingProcessed { .. }
@@ -2216,9 +2232,10 @@ mod reachability {
         // 14 — #538: `:phrase keep`, a person saying what a track phrases in.
         // 15 — #635: and where its phrases start.
         // 16 — #638: and where its 1 is.
+        // 17 — #658: and its hot cues.
         assert_eq!(
             named.len(),
-            16,
+            17,
             "the set a view may propose changed: {named:?}"
         );
     }

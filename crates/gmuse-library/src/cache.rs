@@ -187,7 +187,7 @@ pub fn projection_path(data_dir: &Path) -> PathBuf {
 /// 6 — #635. And its phrase starts beside its phrase.
 ///
 /// 7 — #638. And where a person heard its 1.
-const PROJECTION_VERSION: u32 = 7;
+const PROJECTION_VERSION: u32 = 8;
 
 /// **What the logs looked like when a snapshot was taken** — #194.
 ///

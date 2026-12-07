@@ -247,6 +247,7 @@ pub fn rows(
                 // **Its grid, and a person's 1** (#644), for a pass re-measuring downbeats.
                 grid: encoding.and_then(|e| catalogue.grids.get(&e)).copied(),
                 downbeat_ms: catalogue.downbeat(*recording),
+                cues: catalogue.cues(*recording),
                 // **What the library rests on, where that is MusicBrainz.** The
                 // other rungs are deliberately not published as one: an `External`
                 // key is opaque by design and an `AudioId` names bytes, so neither
@@ -408,6 +409,7 @@ pub fn rows(
             grid: catalogue.grids.get(encoding).copied(),
             // Nothing named these bytes, so no person has said where its 1 is.
             downbeat_ms: None,
+            cues: Vec::new(),
             // Bytes nothing has named rest on nothing, by definition — this is
             // the list of exactly those rows, and nothing has placed them
             // either.

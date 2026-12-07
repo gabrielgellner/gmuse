@@ -39,6 +39,44 @@ pub fn ms_of(starts: &Starts) -> Vec<u32> {
     ms
 }
 
+/// **A hot cue as the library keeps it** — #658: its letter and where it is, in milliseconds
+/// into the track. Signed, because a hot cue can be set in the lead-in, before the track's top.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub struct HotCue {
+    pub letter: char,
+    pub at_ms: i32,
+}
+
+/// The 26 hot cues a deck holds, `a` first, in seconds — the engine's `Marks`.
+pub type Marks = [Option<f32>; 26];
+
+/// **Hot cues from the library's** (#658): a letter outside `a`–`z` is dropped.
+pub fn marks_of(cues: &[HotCue]) -> Marks {
+    let mut marks = [None; 26];
+    for cue in cues {
+        if cue.letter.is_ascii_lowercase() {
+            marks[usize::from(cue.letter as u8 - b'a')] = Some(cue.at_ms as f32 / 1000.0);
+        }
+    }
+    marks
+}
+
+/// **And back** — a deck's hot cues as the library keeps them, by letter.
+pub fn cues_of(marks: &Marks) -> Vec<HotCue> {
+    marks
+        .iter()
+        .zip(b'a'..=b'z')
+        .filter_map(|(at, letter)| {
+            at.map(|at| HotCue {
+                letter: char::from(letter),
+                at_ms: (f64::from(at) * 1000.0).round() as i32,
+            })
+        })
+        .collect()
+}
+
 /// **One phrase**: its number, and where it starts and ends, in the grid's beats.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Phrase {
@@ -176,6 +214,39 @@ impl Phrasing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **Hot cues go to the library and back unchanged** — #658: a cue in the lead-in keeps its
+    /// sign, and a letter outside `a`–`z` is dropped rather than put somewhere.
+    #[test]
+    fn hot_cues_go_to_the_library_and_back() {
+        let mut marks: Marks = [None; 26];
+        marks[0] = Some(-0.25);
+        marks[1] = Some(64.0);
+        marks[25] = Some(301.5);
+        let cues = cues_of(&marks);
+        assert_eq!(cues.len(), 3, "the instrument: three marks set");
+        assert_eq!(
+            cues[0],
+            HotCue {
+                letter: 'a',
+                at_ms: -250
+            }
+        );
+        assert_eq!(marks_of(&cues), marks, "not the same marks back");
+        let stray = [
+            HotCue {
+                letter: 'A',
+                at_ms: 1,
+            },
+            HotCue {
+                letter: 'q',
+                at_ms: 2,
+            },
+        ];
+        let back = marks_of(&stray);
+        assert_eq!(back.iter().flatten().count(), 1, "a capital found a slot");
+        assert_eq!(back[16], Some(0.002));
+    }
 
     /// A 120 grid with its first downbeat on beat 0: a bar is two seconds, a phrase sixteen.
     const GRID: Grid = Grid {

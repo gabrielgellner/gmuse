@@ -118,8 +118,9 @@ pub enum Ask {
     LoadDeck {
         deck: crate::audio::deck::DeckId,
         path: std::path::PathBuf,
-        /// What the library knows about the file: its grid (#442) and trim (#452).
-        known: crate::audio::deck::Known,
+        /// What the library knows about the file: its grid (#442) and trim (#452). Boxed since
+        /// it carries 26 hot cues (#658), which made this ask several times every other's size.
+        known: Box<crate::audio::deck::Known>,
         force: bool,
         reply: Sender<Result<(), String>>,
     },
@@ -692,7 +693,7 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                 force,
                 reply,
             }) => {
-                let done = load_deck(player, held, deck, path, known, force);
+                let done = load_deck(player, held, deck, path, *known, force);
                 if let Err(why) = &done
                     && let Some(engine) = engine.get().and_then(|weak| weak.upgrade())
                 {
@@ -1387,6 +1388,7 @@ fn start_mix(player: &PlayerHandle, held: &Held, onto: crate::audio::deck::DeckI
                     phrase: cue.phrase,
                     phrase_starts: gmuse_ids::phrasing::starts_of(&cue.phrase_starts),
                     downbeat: cue.downbeat_ms.map(|ms| ms as f32 / 1000.0),
+                    cues: gmuse_ids::phrasing::marks_of(&cue.cues),
                 },
             );
         }
@@ -2152,6 +2154,7 @@ mod tests {
             phrase: None,
             phrase_starts: Default::default(),
             downbeat_ms: None,
+            cues: Vec::new(),
         }
     }
 

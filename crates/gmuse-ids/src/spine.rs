@@ -224,6 +224,9 @@ pub struct Recording {
     /// **Where a person heard its 1**, in milliseconds — #638.
     #[serde(default)]
     pub downbeat_ms: Option<u32>,
+    /// **Its hot cues, as a person kept them** — #658.
+    #[serde(default)]
+    pub cues: Vec<crate::phrasing::HotCue>,
     pub length: Duration,
     /// A human overruling the canonical-encoding policy. Empty almost always.
     pub pinned: Option<Ref<Encoding>>,
@@ -672,6 +675,7 @@ mod tests {
                 phrase: None,
                 phrase_starts: Default::default(),
                 downbeat_ms: None,
+                cues: Default::default(),
                 length: Duration::from_secs(400),
                 pinned: None,
             },
@@ -796,6 +800,7 @@ mod tests {
                     phrase: None,
                     phrase_starts: Default::default(),
                     downbeat_ms: None,
+                    cues: Default::default(),
                     length: Duration::from_secs(200),
                     pinned: None,
                 },

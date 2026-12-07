@@ -169,6 +169,7 @@ mod tests {
             phrase: None,
             phrase_starts: Default::default(),
             downbeat_ms: None,
+            cues: Default::default(),
             length: Duration::from_secs(1),
             pinned: None,
         }

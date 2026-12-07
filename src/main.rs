@@ -4789,12 +4789,22 @@ fn run_engine(
                             .get(&recording)
                             .and_then(|r| r.downbeat_ms)
                             .map(|ms| ms as f32 / 1000.0),
+                        // **And its hot cues** (#658).
+                        cues: gmuse_ids::phrasing::marks_of(
+                            &answer
+                                .library
+                                .spine
+                                .recordings
+                                .get(&recording)
+                                .map(|r| r.cues.clone())
+                                .unwrap_or_default(),
+                        ),
                     };
                     let (tx, rx) = crossbeam_channel::bounded(1);
                     if !self.control.ask(gmuse::engine::control::Ask::LoadDeck {
                         deck,
                         path,
-                        known,
+                        known: Box::new(known),
                         force,
                         reply: tx,
                     }) {

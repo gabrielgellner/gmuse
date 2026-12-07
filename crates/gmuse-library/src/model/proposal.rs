@@ -1000,6 +1000,10 @@ pub struct Queried {
     /// would move a grid's 1 reads this as the answer it must not overrule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downbeat_ms: Option<u32>,
+    /// **The recording's hot cues, as a person kept them** — #658, #626: a pass finding
+    /// sections reads these as the breakdowns a person marked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cues: Vec<gmuse_ids::phrasing::HotCue>,
     /// **The MusicBrainz recording id, where the library rests on one** —
     /// #152, and here for the reason `length_ms` is.
     ///
@@ -3502,6 +3506,7 @@ pub(crate) mod tests {
             cliff_db: Some(5_200),
             grid: None,
             downbeat_ms: None,
+            cues: Vec::new(),
             title: "Callisto".into(),
             artist: "Bodzin & Romboy".into(),
             musicbrainz: Some("11f6d0f6-8e35-4d33-8b8b-a94a1a12a9f4".into()),
@@ -3600,6 +3605,7 @@ pub(crate) mod tests {
             cliff_db: None,
             grid: None,
             downbeat_ms: None,
+            cues: Vec::new(),
             title: "Wanted".into(),
             artist: "Someone".into(),
             album: None,

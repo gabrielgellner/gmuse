@@ -1517,6 +1517,23 @@ impl Instance {
         );
     }
 
+    /// **A person says where this recording's hot cues are** — #658, `:phrase keep`.
+    pub fn keep_cues(
+        &mut self,
+        now: i64,
+        recording: Id<Recording>,
+        cues: Vec<gmuse_ids::phrasing::HotCue>,
+    ) {
+        self.append(
+            now,
+            Fact::RecordingCuesAsserted {
+                recording,
+                cues,
+                basis: crate::model::reference::Source::Manual,
+            },
+        );
+    }
+
     /// **A person says where this recording's phrase count restarts** — #635, `:phrase keep`.
     pub fn keep_phrase_starts(&mut self, now: i64, recording: Id<Recording>, starts_ms: Vec<u32>) {
         self.append(
@@ -1939,6 +1956,17 @@ mod tests {
             let view = Id::<crate::model::entity::View>::of_name("loud");
             log.rate(1_000, song, Some(4));
             log.keep_phrase(1_000, song, 16);
+            // The rest of `:phrase keep` (#635, #638, #658), which this list had not caught up with.
+            log.keep_phrase_starts(1_000, song, vec![5_900]);
+            log.keep_downbeat(1_000, song, 260);
+            log.keep_cues(
+                1_000,
+                song,
+                vec![gmuse_ids::phrasing::HotCue {
+                    letter: 'b',
+                    at_ms: 64_000,
+                }],
+            );
             log.play_maybe(1_000, song, None);
             log.name_collection(1_000, crate_id, "late night", true);
             log.add_to_collection(1_000, crate_id, song, OrdKey::first());
@@ -1987,10 +2015,11 @@ mod tests {
         // **Thirteen from twelve calls**, because `assert_concept` emits the term and
         // the assertion. Counted rather than assumed: it is how `ConceptCatalogued`
         // turned out to be a fact a view emits, which the first cut of
-        // `Fact::is_an_edit` refused. (#538 added `keep_phrase`.)
+        // `Fact::is_an_edit` refused. (#538 added `keep_phrase`; #635, #638 and #658 the rest of
+        // `:phrase keep` — starts, the 1 and hot cues.)
         assert_eq!(
             from_nothing.len(),
-            13,
+            16,
             "nothing was conditional even on an empty log"
         );
 
@@ -2003,6 +2032,16 @@ mod tests {
         let mut history = Instance::new(device(1));
         history.rate(2_000, song, Some(1));
         history.play_maybe(2_000, other, None);
+        history.keep_phrase_starts(2_000, song, vec![1_000, 2_000]);
+        history.keep_downbeat(2_000, song, 900);
+        history.keep_cues(
+            2_000,
+            song,
+            vec![gmuse_ids::phrasing::HotCue {
+                letter: 'a',
+                at_ms: 12_000,
+            }],
+        );
         history.name_collection(2_000, crate_id, "renamed", false);
         history.add_to_collection(2_000, crate_id, other, OrdKey::first());
         history.save_view(2_000, view, "loud", "rating>=1");

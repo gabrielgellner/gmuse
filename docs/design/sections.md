@@ -55,10 +55,10 @@ In the `beats` pass, after the grid it needs and from the same decode (mono, 22 
    measurement, and no kind that needs a second.
 
 **The measurement that decides it, before anything is kept.** Twenty dance tracks with their breakdowns marked by ear,
-as hot cues the pass can read: the pass is run as a report only (`tools/out/`, reported and never applied), and its
-thresholds are moved until **nine in ten of what it proposes starts within a bar of the ear's**. What it misses is
-listed and left; the disagreements are a review file like `beats`' (`CLAUDE.md`: a report is a decision brief, not a
-work list). Only then does it write facts.
+as hot cues the pass can read — kept by `:phrase keep` (#658) and handed to a tool by `shelf query`'s `cues`: the pass
+is run as a report only (`tools/out/`, reported and never applied), and its thresholds are moved until **nine in ten of
+what it proposes starts within a bar of the ear's**. What it misses is listed and left; the disagreements are a review
+file like `beats`' (`CLAUDE.md`: a report is a decision brief, not a work list). Only then does it write facts.
 
 ## 4. The fact
 
