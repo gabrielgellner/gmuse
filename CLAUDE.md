@@ -39,26 +39,26 @@ with the measurement that killed it. §16 is the rules in one place.
 [`docs/design/layers.md`](docs/design/layers.md) says which system may talk to which — the librarian, the player, the
 scanner and the `tools/` scripts. Read it before adding a caller in either direction.
 
-[`docs/design/playback-programme.md`](docs/design/playback-programme.md) is **settled design, not built**: who decides
-what plays next. Read it before touching the queue, shuffle, repeat or "up next" — the rule it turns on is that **a
-playback mode is a rule the librarian answers, not state the engine holds.** The librarian owns the ordered programme;
-the engine holds a window of two or three `(token, path)` pairs and no ordering policy, so there is no `repeat` message
-and nothing for a UI to read from the engine. `deck.loop` is a different feature, not the same one at its extremes.
+[`docs/design/playback-programme.md`](docs/design/playback-programme.md) is **built**: who decides what plays next. Read
+it before touching the queue, shuffle, repeat or "up next" — the rule it turns on is that **a playback mode is a rule
+the librarian answers, not state the engine holds.** The librarian owns the ordered programme; the engine holds a window
+of two or three `(token, path)` pairs and no ordering policy, so there is no `repeat` message and nothing for a UI to
+read from the engine. `deck.loop` is a different feature, not the same one at its extremes.
 
-[`docs/design/decks.md`](docs/design/decks.md) is a **proposal, not built**: what a deck is, and how DJ mode fits beside
-the player. Read it before touching the mixer, routing, rate or anything with a deck in it. Its two settled rules: **the
-recorder taps the program bus and nothing else**, so a laptop with one stereo out can cue over its speakers and still
-record clean; and **a track's tempo is precise while a deck's target can be a whole number**, with sync done by the beat
-grid rather than by stored BPM.
+[`docs/design/decks.md`](docs/design/decks.md) is **built, but for the performance log**: what a deck is, and how DJ
+mode fits beside the player. Read it before touching the mixer, routing, rate or anything with a deck in it. Its two
+settled rules: **the recorder taps the program bus and nothing else**, so a laptop with one stereo out can cue over its
+speakers and still record clean; and **a track's tempo is precise while a deck's target can be a whole number**, with
+sync done by the beat grid rather than by stored BPM.
 
-[`docs/design/deck-navigation.md`](docs/design/deck-navigation.md) is a **proposal, not built**: moving through a deck's
-track. Read it before binding a key to a deck or adding a way to move a playhead — the rule it turns on is that **bars
-are lines and beats are columns**, one focused deck takes the motions, and a motion on a paused deck lands on the grid
-while on a playing one it keeps the phase.
+[`docs/design/deck-navigation.md`](docs/design/deck-navigation.md) is **built** (#516–#524, #226): moving through a
+deck's track. Read it before binding a key to a deck or adding a way to move a playhead — the rule it turns on is that
+**bars are lines and beats are columns**, one focused deck takes the motions, and a motion on a paused deck lands on the
+grid while on a playing one it keeps the phase.
 
-[`docs/design/deck-editor.md`](docs/design/deck-editor.md) is a **proposal, not built**: deck mode's surface in view 4,
-the focused deck's track up close. Read it before drawing a deck's waveform anywhere — the rule it turns on is that **a
-motion on a playing deck goes to its ghost**, because moving what the room hears is more often a mistake than not.
+[`docs/design/deck-editor.md`](docs/design/deck-editor.md) is **built** (#544–#548, #529): deck mode's surface in view
+4, the focused deck's track up close. Read it before drawing a deck's waveform anywhere — the rule it turns on is that
+**a motion on a playing deck goes to its ghost**, because moving what the room hears is more often a mistake than not.
 
 [`docs/design/access-layers.md`](docs/design/access-layers.md) is a **proposal, partly built**: which layer inside the
 librarian may talk to which — the log, the projection, the query, the adapters. Read it before adding anything to a read
@@ -95,9 +95,9 @@ DJ mode. Read it before binding a controller to anything — the rule it turns o
 written back**: the engine writes every value to its knob, so a turn is read as a distance from it and no soft takeover
 is needed. Measured on the unit, colour is a note-on on channel 2, not the manual's CC.
 
-[`docs/design/info-panel.md`](docs/design/info-panel.md) is a **proposal**, not built: the surface that shows what the
-library says about one thing and who said it. Read it before adding anything that displays metadata — the rule it turns
-on is that a claim is never a value.
+[`docs/design/info-panel.md`](docs/design/info-panel.md) is **built**: the surface that shows what the library says
+about one thing and who said it. Read it before adding anything that displays metadata — the rule it turns on is that a
+claim is never a value.
 
 [`docs/design/domain-model.md`](docs/design/domain-model.md) is a **proposal**, not built: what a library entry is
 versus what a file is. Read it before touching `Store`, `scan.rs` or anything keyed by a path. **§8 also says where a

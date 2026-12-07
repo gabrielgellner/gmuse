@@ -1,6 +1,6 @@
 # The deck editor: a track up close
 
-**Status: proposal, not built.** Milestone _Deck editor_ holds the steps, #544–#548; §6 lists them.
+**Status: built** (#544–#548, and the smooth scroll under a fixed centre of #529); §6 lists the steps.
 
 Deck mode (#517) gives the focused deck the keyboard, and the motions (#518) move it by beats, bars and phrases. What it
 does not give is a place to **see** the track closely enough to cue on the 1 of a phrase, set a hot cue on a snare, or

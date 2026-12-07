@@ -1,7 +1,8 @@
 # The tree over the wire: what a view holds when it stops holding the library
 
-**Status: settled design, not built.** The tree half of #261 Goal 1. The programme document says who decides what plays;
-this one says who holds the library while somebody browses it.
+**Status: built** — `query.tree` pages a view's tree, and an attached view holds a screenful, the cursor and the shape
+(`ui::holding_remote::Remote`). The tree half of #261 Goal 1. The programme document says who decides what plays; this
+one says who holds the library while somebody browses it.
 
 One rule, and everything below follows from it: **a view holds a screenful, a cursor, and the shape — never the
 library.**
