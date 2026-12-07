@@ -248,6 +248,8 @@ pub fn rows(
                 grid: encoding.and_then(|e| catalogue.grids.get(&e)).copied(),
                 downbeat_ms: catalogue.downbeat(*recording),
                 cues: catalogue.cues(*recording),
+                phrase_bars: catalogue.phrase(*recording),
+                phrase_starts_ms: catalogue.phrase_starts(*recording),
                 // **What the library rests on, where that is MusicBrainz.** The
                 // other rungs are deliberately not published as one: an `External`
                 // key is opaque by design and an `AudioId` names bytes, so neither
@@ -410,6 +412,8 @@ pub fn rows(
             // Nothing named these bytes, so no person has said where its 1 is.
             downbeat_ms: None,
             cues: Vec::new(),
+            phrase_bars: None,
+            phrase_starts_ms: Vec::new(),
             // Bytes nothing has named rest on nothing, by definition — this is
             // the list of exactly those rows, and nothing has placed them
             // either.
@@ -696,6 +700,26 @@ mod tests {
                     at_ms: 1_250,
                     basis: crate::model::reference::Source::Manual,
                 },
+                // **And the rest of what `:phrase keep` keeps** (#538, #635, #658), so a tool
+                // reads a person's marks from a row rather than from the log.
+                Fact::RecordingPhraseAsserted {
+                    recording: one,
+                    bars: 16,
+                    basis: crate::model::reference::Source::Manual,
+                },
+                Fact::RecordingPhraseStartsAsserted {
+                    recording: one,
+                    starts_ms: vec![102_316],
+                    basis: crate::model::reference::Source::Manual,
+                },
+                Fact::RecordingCuesAsserted {
+                    recording: one,
+                    cues: vec![gmuse_ids::phrasing::HotCue {
+                        letter: 'a',
+                        at_ms: 61_000,
+                    }],
+                    basis: crate::model::reference::Source::Manual,
+                },
             ],
         ));
         let every = rows_from(
@@ -717,6 +741,19 @@ mod tests {
             (of(first).downbeat_ms, of(second).downbeat_ms),
             (Some(1_250), Some(1_250))
         );
+        for copy in [first, second] {
+            assert_eq!(
+                of(copy).phrase_bars,
+                Some(16),
+                "the kept phrase is not on the row"
+            );
+            assert_eq!(
+                of(copy).phrase_starts_ms,
+                [102_316],
+                "the gs marks are not on the row"
+            );
+            assert_eq!(of(copy).cues.len(), 1, "the hot cues are not on the row");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

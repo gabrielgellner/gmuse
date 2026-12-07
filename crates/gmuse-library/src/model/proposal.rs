@@ -1004,6 +1004,14 @@ pub struct Queried {
     /// sections reads these as the breakdowns a person marked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cues: Vec<gmuse_ids::phrasing::HotCue>,
+    /// **What the recording phrases in, in bars, as a person kept it** — #538: `:phrase keep`.
+    /// Absent where nobody said, and a deck counts eight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phrase_bars: Option<u8>,
+    /// **Where its phrase count restarts**, in milliseconds — #635, the `gs` marks `:phrase
+    /// keep` kept, so a tool reads them rather than the log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phrase_starts_ms: Vec<u32>,
     /// **The MusicBrainz recording id, where the library rests on one** —
     /// #152, and here for the reason `length_ms` is.
     ///
@@ -3507,6 +3515,8 @@ pub(crate) mod tests {
             grid: None,
             downbeat_ms: None,
             cues: Vec::new(),
+            phrase_bars: None,
+            phrase_starts_ms: Vec::new(),
             title: "Callisto".into(),
             artist: "Bodzin & Romboy".into(),
             musicbrainz: Some("11f6d0f6-8e35-4d33-8b8b-a94a1a12a9f4".into()),
@@ -3606,6 +3616,8 @@ pub(crate) mod tests {
             grid: None,
             downbeat_ms: None,
             cues: Vec::new(),
+            phrase_bars: None,
+            phrase_starts_ms: Vec::new(),
             title: "Wanted".into(),
             artist: "Someone".into(),
             album: None,
