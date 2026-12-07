@@ -462,5 +462,7 @@ makes them re-checkable.
 4. `Toggle` sent twice within one snapshot interval produces exactly one state change; regression test against the D-8
    race.
 5. `Toggle` while `Armed` yields `Paused` with no audio started.
-6. Every `Jump` verb in the D-11 table is expressible without adding an enum variant.
+6. Every `Jump` verb in the D-11 table is expressible without adding an enum variant. **Two axes of three are built
+   (#226, 2026-12-07)**: `DeckOp::Jump(Jump { to, when })` replaced the eight motion ops, and `When::Next(unit)` is
+   resolved in the render step, a place to be posted as a place. Persist waits for slip mode (#661).
 7. The player runs with `hold_capable == false` and every momentary verb remains reachable.

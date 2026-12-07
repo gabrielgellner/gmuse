@@ -13,6 +13,7 @@ use crate::ui::picker::Source;
 
 /// A short phrase for what `cmd` does, lower case like the rest of the interface.
 pub fn describe(cmd: &Command) -> String {
+    use gmuse_engine::instruction::{Jump, To};
     // The words after the verb, for a command whose argument *is* the description.
     let args = || {
         let text = parse::format(cmd);
@@ -162,19 +163,35 @@ pub fn describe(cmd: &Command) -> String {
                 DeckVerb::KeyLock(None) => {
                     format!("deck {d}'s key held as its speed moves, or not")
                 }
-                DeckVerb::Jump(beats) if *beats < 0.0 => format!("deck {d} back {} beats", -beats),
-                DeckVerb::Jump(beats) => format!("deck {d} on {beats} beats"),
+                DeckVerb::Jump(Jump {
+                    to: To::Beats(beats),
+                    ..
+                }) if *beats < 0.0 => format!("deck {d} back {} beats", -beats),
+                DeckVerb::Jump(Jump {
+                    to: To::Beats(beats),
+                    ..
+                }) => format!("deck {d} on {beats} beats"),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(None)) => {
                     format!("deck {d} somewhere else in the headphones, or not")
                 }
-                DeckVerb::Go(gmuse_engine::instruction::Address::NextMark) => {
+                DeckVerb::Jump(Jump {
+                    to: To::Address(gmuse_engine::instruction::Address::NextMark),
+                    ..
+                }) => {
                     format!("deck {d} to its next hot cue")
                 }
-                DeckVerb::Go(gmuse_engine::instruction::Address::PrevMark) => {
+                DeckVerb::Jump(Jump {
+                    to: To::Address(gmuse_engine::instruction::Address::PrevMark),
+                    ..
+                }) => {
                     format!("deck {d} to its hot cue before")
                 }
-                DeckVerb::Back => format!("deck {d} back to before its last jump"),
-                DeckVerb::Older => format!("deck {d} to an older jump"),
+                DeckVerb::Jump(Jump { to: To::Back, .. }) => {
+                    format!("deck {d} back to before its last jump")
+                }
+                DeckVerb::Jump(Jump { to: To::Older, .. }) => {
+                    format!("deck {d} to an older jump")
+                }
                 DeckVerb::Loop(gmuse_engine::instruction::LoopOp::Range(..)) => {
                     format!("deck {d} round a stretch of the track")
                 }
@@ -214,19 +231,34 @@ pub fn describe(cmd: &Command) -> String {
                     format!("deck {d}'s loop on its length")
                 }
                 DeckVerb::Loop(_) => format!("deck {d}'s loop off, or on again"),
-                DeckVerb::Go(gmuse_engine::instruction::Address::BarStart) => {
+                DeckVerb::Jump(Jump {
+                    to: To::Address(gmuse_engine::instruction::Address::BarStart),
+                    ..
+                }) => {
                     format!("deck {d} to its bar's downbeat")
                 }
-                DeckVerb::Go(gmuse_engine::instruction::Address::BarEnd) => {
+                DeckVerb::Jump(Jump {
+                    to: To::Address(gmuse_engine::instruction::Address::BarEnd),
+                    ..
+                }) => {
                     format!("deck {d} to its bar's last beat")
                 }
-                DeckVerb::Go(gmuse_engine::instruction::Address::First) => {
+                DeckVerb::Jump(Jump {
+                    to: To::Address(gmuse_engine::instruction::Address::First),
+                    ..
+                }) => {
                     format!("deck {d} to bar 1, or bar n with a count")
                 }
-                DeckVerb::Go(gmuse_engine::instruction::Address::Last) => {
+                DeckVerb::Jump(Jump {
+                    to: To::Address(gmuse_engine::instruction::Address::Last),
+                    ..
+                }) => {
                     format!("deck {d} to the last bar, or bar n with a count")
                 }
-                DeckVerb::Move(unit, by) if by.abs() == 1.0 => format!(
+                DeckVerb::Jump(Jump {
+                    to: To::By(unit, by),
+                    ..
+                }) if by.abs() == 1.0 => format!(
                     "deck {d} a {} {}",
                     unit.label(),
                     if *by < 0.0 { "back" } else { "on" }
@@ -338,7 +370,10 @@ pub fn describe(cmd: &Command) -> String {
         Command::Kill(None) => "kill the band here, or bring it back".into(),
         Command::Kill(Some(knob)) => format!("kill {}, or bring it back", knob.param().name),
         Command::MarkHere(_) => "a hot cue here, by letter".into(),
-        Command::RecallHere(_) => "to a hot cue, by letter".into(),
+        Command::RecallHere(_, gmuse_engine::instruction::When::Next(_)) => {
+            "to a hot cue, by letter, on the next bar".into()
+        }
+        Command::RecallHere(..) => "to a hot cue, by letter".into(),
         Command::Choose => "pick a value".into(),
         Command::TypeValue => "type a value".into(),
         Command::Quit => "quit".into(),

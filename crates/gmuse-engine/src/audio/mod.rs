@@ -1360,30 +1360,15 @@ impl PlayerHandle {
                 self.deck(deck).armed.store(false, Ordering::Relaxed);
                 self.deck_cue(deck);
             }
-            DeckOp::Jump(beats) => return self.deck_jump(deck, beats),
+            DeckOp::Jump(jump) => return self.deck_jumped(deck, jump),
             DeckOp::Trim(db) => self.set_deck_trim(deck, db),
             DeckOp::Eq(band, gain) => self.set_deck_band(deck, band, gain),
             DeckOp::Filter(knob) => self
                 .deck(deck)
                 .filter
                 .store(knob.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed),
-            // **A jog is beats with a grid, seconds without** (#467): the waveform's step,
-            // so a track nothing measured still moves. With a grid it lands on the grid
-            // (#477), where a beatjump keeps the phase it had.
-            DeckOp::Jog(by) => match self.deck_grid(deck) {
-                Some(grid) => {
-                    let d = self.deck(deck);
-                    let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
-                    let at = d.playhead() / rate.max(1.0);
-                    d.seek(grid.beat_seconds(jog_to(&grid, at, by)) * rate);
-                }
-                None => self.deck_seek_by(deck, by),
-            },
             DeckOp::Mark(letter) => return self.set_deck_mark(deck, letter),
             DeckOp::Unmark(letters) => self.unmark_deck(deck, letters),
-            DeckOp::Recall(letter) => return self.recall_deck_mark(deck, letter),
-            DeckOp::Seek(SeekTo::Absolute(to)) => self.deck_seek(deck, to),
-            DeckOp::Seek(SeekTo::Relative(by)) => self.deck_seek_by(deck, by),
             DeckOp::Speed(rate) => self.set_deck_rate(deck, rate),
             DeckOp::Fader(Fader::To(at)) => self.set_deck_fader(deck, at),
             DeckOp::Fader(Fader::By(by)) => self.set_deck_fader(deck, self.deck_fader(deck) + by),
@@ -1403,74 +1388,150 @@ impl PlayerHandle {
             DeckOp::Sync(Switch::Off) => return self.set_deck_sync(deck, false),
             DeckOp::Sync(Switch::Flip) => return self.set_deck_sync(deck, !self.deck_sync(deck)),
             DeckOp::Ghost(ghost) => return self.deck_ghost(deck, ghost),
-            DeckOp::Move(unit, by) => {
-                let d = self.deck(deck);
-                let Some(from) = d.place() else {
-                    return Err(DeckRefused::Empty(deck));
-                };
-                let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
-                let playing = self.deck_playing(deck);
-                let to = self.moved(deck, from, playing, unit, by);
-                // **A beat or a bar inside an active loop stays inside it** (#577): wrapped by
-                // whole laps, which are whole beats, so the phase is what the motion gave it.
-                let to = match self.inside_loop(mixing::Focus::of(deck, false)) {
-                    Some((a, b, _)) if unit != crate::instruction::Unit::Phrase => {
-                        a + (to - a).rem_euclid(b - a)
-                    }
-                    _ => to,
-                };
-                // **Playing on a grid, on the beat** (#522): a beat or a bar at the next beat, a
-                // phrase at the next bar — the jump is whole beats, so it lands on one.
-                if playing && self.deck_grid(deck).is_some() {
-                    let unit = if unit == crate::instruction::Unit::Phrase {
-                        4
-                    } else {
-                        1
-                    };
-                    d.jump_on_the_beat((to - from) * rate, unit);
-                } else {
-                    d.seek(to * rate);
-                }
-            }
-            DeckOp::Back | DeckOp::Older => {
-                let older = op == DeckOp::Older;
-                let Some(to) = self.jumped_back(target, older) else {
-                    return Err(DeckRefused::NoJump(deck));
-                };
-                let d = self.deck(deck);
-                d.seek(to * f64::from(d.source_rate.load(Ordering::Relaxed)));
-            }
-            DeckOp::Go(address) => {
-                let d = self.deck(deck);
-                let Some(from) = d.place() else {
-                    return Err(DeckRefused::Empty(deck));
-                };
-                let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
-                let playing = self.deck_playing(deck);
-                // Counted from where a jump still waiting will leave it (#522).
-                let from = from + d.jump_waiting();
-                let to = self.addressed(deck, from, playing, address);
-                // **Playing on a grid, at the next bar** (#522): an address is whole beats from
-                // where the deck is, and a bar is what one is counted in.
-                if playing
-                    && self.deck_grid(deck).is_some()
-                    && !matches!(
-                        address,
-                        crate::instruction::Address::NextMark
-                            | crate::instruction::Address::PrevMark
-                    )
-                {
-                    d.jump_on_the_beat((to - from) * rate, 4);
-                } else {
-                    d.seek(to * rate);
-                }
-            }
             DeckOp::Phrase(bars) => self
                 .deck(deck)
                 .phrase_bars
                 .store(bars.max(1), Ordering::Relaxed),
             DeckOp::Loop(op) => return self.loop_do(mixing::Focus::of(deck, false), op),
             DeckOp::Rehearse(to) => return self.rehearse(deck, to),
+        }
+        Ok(())
+    }
+
+    /// **Go somewhere in the track** — #226, every motion a deck has: *where*, worked out here
+    /// against the deck as it is, and *when*, made by the render step at the boundary asked for
+    /// (D-12).
+    ///
+    /// **A distance or a place.** A motion — steps, an address, beats, seconds on — is a distance
+    /// from where the deck is, and made at a boundary it keeps the phase it had (N-1, #522). A
+    /// hot cue, a time or a jump back is a place, and made at a boundary the deck *is* there —
+    /// a quantized hot cue lands on the cue, on the bar.
+    fn deck_jumped(
+        &self,
+        deck: deck::DeckId,
+        jump: crate::instruction::Jump,
+    ) -> Result<(), DeckRefused> {
+        use crate::instruction::{Address, To, Unit, When};
+        enum Dest {
+            /// Be here, in seconds.
+            Place(f64),
+            /// Go this far, in seconds, from `from`.
+            Distance { from: f64, by: f64 },
+        }
+        let target = mixing::Focus::of(deck, false);
+        let d = self.deck(deck);
+        let Some(here) = d.place() else {
+            return Err(DeckRefused::Empty(deck));
+        };
+        let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+        let at = d.playhead() / rate.max(1.0);
+        let playing = self.deck_playing(deck);
+        let grid = self.deck_grid(deck);
+        let (dest, natural) = match jump.to {
+            To::Time(SeekTo::Absolute(to)) => (Dest::Place(to.as_secs_f64()), When::Now),
+            To::Time(SeekTo::Relative(by)) => (Dest::Distance { from: at, by }, When::Now),
+            // **Whole beats** (#445), so a deck kept on the other's beat is still on it after.
+            // Refused without a grid, the only thing that says how long a beat is.
+            To::Beats(beats) => {
+                let grid = grid.ok_or(DeckRefused::NoGrid(deck))?;
+                let by = beats * grid.period();
+                (Dest::Distance { from: at, by }, When::Now)
+            }
+            // **A jog is beats with a grid, seconds without** (#467), and with a grid it lands
+            // on the grid (#477), where a beatjump keeps the phase it had.
+            To::Jog(by) => match grid {
+                Some(grid) => (
+                    Dest::Place(grid.beat_seconds(jog_to(&grid, at, by))),
+                    When::Now,
+                ),
+                None => (Dest::Distance { from: at, by }, When::Now),
+            },
+            To::By(unit, by) => {
+                let to = self.moved(deck, here, playing, unit, by);
+                // **A beat or a bar inside an active loop stays inside it** (#577): wrapped by
+                // whole laps, which are whole beats, so the phase is what the motion gave it.
+                let to = match self.inside_loop(target) {
+                    Some((a, b, _)) if unit != Unit::Phrase => a + (to - a).rem_euclid(b - a),
+                    _ => to,
+                };
+                // A beat or a bar at the next beat, a phrase at the next bar (#522).
+                let natural = When::Next(if unit == Unit::Phrase {
+                    Unit::Bar
+                } else {
+                    Unit::Beat
+                });
+                (
+                    Dest::Distance {
+                        from: here,
+                        by: to - here,
+                    },
+                    natural,
+                )
+            }
+            To::Address(address) => {
+                // Counted from where a jump still waiting will leave it (#522).
+                let from = here + d.jump_waiting();
+                let to = self.addressed(deck, from, playing, address);
+                // An address is whole beats from where the deck is, and a bar is what one is
+                // counted in — except a hot cue's, which is where it is (#520).
+                let natural = if matches!(address, Address::NextMark | Address::PrevMark) {
+                    When::Now
+                } else {
+                    When::Next(Unit::Bar)
+                };
+                (
+                    Dest::Distance {
+                        from,
+                        by: to - from,
+                    },
+                    natural,
+                )
+            }
+            To::Mark(letter) => {
+                let slot = mark_slot(letter)?;
+                let to = self.deck_marks(deck)[slot].ok_or(DeckRefused::NoMark(deck, letter))?;
+                // A mark in the lead-in (#475) is a moment before the top.
+                (Dest::Place(f64::from(to)), When::Now)
+            }
+            To::Back | To::Older => {
+                let to = self
+                    .jumped_back(target, jump.to == To::Older)
+                    .ok_or(DeckRefused::NoJump(deck))?;
+                (Dest::Place(to), When::Now)
+            }
+        };
+        let when = match jump.when {
+            When::Natural => natural,
+            asked => asked,
+        };
+        // **Waiting needs a beat to wait for**: playing, on a grid. Otherwise at once.
+        let unit = match (when, playing, grid) {
+            (When::Next(unit), true, Some(_)) => unit,
+            _ => {
+                d.seek(
+                    match dest {
+                        Dest::Place(to) => to,
+                        Dest::Distance { from, by } => from + by,
+                    } * rate,
+                );
+                return Ok(());
+            }
+        };
+        // **A phrase's first is the control side's to find** (#635), through its phrase starts.
+        let boundary = match unit {
+            Unit::Phrase => {
+                let phrasing = self.deck_phrasing(deck).ok_or(DeckRefused::NoGrid(deck))?;
+                let grid = grid.ok_or(DeckRefused::NoGrid(deck))?;
+                Some(phrasing.boundary_at_or_after(grid.beats_at(here)))
+            }
+            _ => None,
+        };
+        let beats = if unit == Unit::Beat { 1 } else { 4 };
+        match (dest, boundary) {
+            (Dest::Distance { by, .. }, None) => d.jump_on_the_beat(by * rate, beats),
+            (Dest::Distance { by, .. }, Some(at)) => d.jump_at_the_beat(by * rate, at),
+            (Dest::Place(to), None) => d.jump_to_on_the_beat(to * rate, beats),
+            (Dest::Place(to), Some(at)) => d.jump_to_at_the_beat(to * rate, at),
         }
         Ok(())
     }
@@ -1874,7 +1935,7 @@ impl PlayerHandle {
         &self,
         op: crate::instruction::DeckOp,
     ) -> (deck::DeckId, Result<(), DeckRefused>) {
-        use crate::instruction::{DeckOp, Ghost, Switch};
+        use crate::instruction::{DeckOp, Ghost, Switch, To};
         let focus = self.focus();
         let deck = focus.deck();
         // **The ghost brought in or taken away from deck mode** (#521): on the focused deck or
@@ -1899,7 +1960,13 @@ impl PlayerHandle {
         if !focus.ghost()
             && matches!(
                 op,
-                DeckOp::Move(..) | DeckOp::Go(..) | DeckOp::Back | DeckOp::Older
+                DeckOp::Jump(crate::instruction::Jump {
+                    to: crate::instruction::To::By(..)
+                        | crate::instruction::To::Address(_)
+                        | crate::instruction::To::Back
+                        | crate::instruction::To::Older,
+                    ..
+                })
             )
             && self.deck_playing(deck)
             && !self.shared.focus_chosen.load(Ordering::Relaxed)
@@ -1932,39 +1999,45 @@ impl PlayerHandle {
             DeckOp::Pause => Ghost::Play(Switch::Off),
             DeckOp::Toggle => Ghost::Play(Switch::Flip),
             DeckOp::Cue => Ghost::Cue,
-            DeckOp::Jump(by) | DeckOp::Jog(by) => Ghost::By(by),
-            // **A motion on a ghost is one on its own transport** (#518): its play state, not
-            // its deck's, says whether it lands on the grid or keeps the phase.
-            DeckOp::Move(unit, by) => {
-                let d = self.deck(deck);
-                let from = d.ghost_place().unwrap_or_else(|| {
-                    let length = self.deck_duration(deck).map_or(0.0, |l| l.as_secs_f64());
-                    ghost_home(self.deck_grid(deck).as_ref(), length)
-                });
-                let playing = d.ghost_playing.load(Ordering::Relaxed);
-                let to = self.moved(deck, from, playing, unit, by);
-                // **A beat or a bar inside its loop stays inside it** (#578), as the deck's do.
-                Ghost::At(match inside {
-                    Some((a, b, _)) if unit != crate::instruction::Unit::Phrase => {
-                        a + (to - a).rem_euclid(b - a)
-                    }
-                    _ => to,
-                })
-            }
-            DeckOp::Back | DeckOp::Older => match self.jumped_back(focus, op == DeckOp::Older) {
-                Some(to) => Ghost::At(to),
-                None => return (deck, Err(DeckRefused::NoJump(deck))),
+            // **A ghost's jumps are made at once** (#226): it is heard on the cue, where there is
+            // no bar for the room to keep — so its `when` is the deck's business, not its own.
+            DeckOp::Jump(crate::instruction::Jump { to, .. }) => match to {
+                To::Beats(by) | To::Jog(by) => Ghost::By(by),
+                // **A motion on a ghost is one on its own transport** (#518): its play state,
+                // not its deck's, says whether it lands on the grid or keeps the phase.
+                To::By(unit, by) => {
+                    let d = self.deck(deck);
+                    let from = d.ghost_place().unwrap_or_else(|| {
+                        let length = self.deck_duration(deck).map_or(0.0, |l| l.as_secs_f64());
+                        ghost_home(self.deck_grid(deck).as_ref(), length)
+                    });
+                    let playing = d.ghost_playing.load(Ordering::Relaxed);
+                    let to = self.moved(deck, from, playing, unit, by);
+                    // **A beat or a bar inside its loop stays inside it** (#578), as the deck's do.
+                    Ghost::At(match inside {
+                        Some((a, b, _)) if unit != crate::instruction::Unit::Phrase => {
+                            a + (to - a).rem_euclid(b - a)
+                        }
+                        _ => to,
+                    })
+                }
+                To::Back | To::Older => match self.jumped_back(focus, to == To::Older) {
+                    Some(to) => Ghost::At(to),
+                    None => return (deck, Err(DeckRefused::NoJump(deck))),
+                },
+                To::Address(address) => {
+                    let d = self.deck(deck);
+                    let from = d.ghost_place().unwrap_or_default();
+                    let playing = d.ghost_playing.load(Ordering::Relaxed);
+                    Ghost::At(self.addressed(deck, from, playing, address))
+                }
+                To::Time(SeekTo::Absolute(to)) => Ghost::At(to.as_secs_f64()),
+                To::Time(SeekTo::Relative(by)) => {
+                    Ghost::At(self.deck(deck).ghost_place().unwrap_or_default() + by)
+                }
+                // A hot cue moves the deck, as it did (#520).
+                To::Mark(_) => return (deck, self.deck_do(deck, op)),
             },
-            DeckOp::Go(address) => {
-                let d = self.deck(deck);
-                let from = d.ghost_place().unwrap_or_default();
-                let playing = d.ghost_playing.load(Ordering::Relaxed);
-                Ghost::At(self.addressed(deck, from, playing, address))
-            }
-            DeckOp::Seek(SeekTo::Absolute(to)) => Ghost::At(to.as_secs_f64()),
-            DeckOp::Seek(SeekTo::Relative(by)) => {
-                Ghost::At(self.deck(deck).ghost_place().unwrap_or_default() + by)
-            }
             // **The ghost's strip is its own** (#532): focused on it, the EQ and filter keys turn
             // its bands, so a rehearsal's bass swap is practised on both sides; the trim stays
             // the deck's, which the ghost has always taken.
@@ -2762,16 +2835,6 @@ impl PlayerHandle {
         self.deck(deck).seconds()
     }
 
-    /// **Move a deck by seconds**, from wherever it is — into the lead-in if it goes back
-    /// past the top (#475).
-    fn deck_seek_by(&self, deck: deck::DeckId, by: f64) {
-        let d = self.deck(deck);
-        let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
-        if rate > 0.0 {
-            d.seek(d.playhead() + by * rate);
-        }
-    }
-
     /// **The length of what is on a deck**, by the id it holds (#539) — so it is the same track's
     /// as [`Self::deck_detail`] and [`Self::deck_grid`] say, whenever it is asked.
     pub fn deck_duration(&self, deck: deck::DeckId) -> Option<Duration> {
@@ -3443,24 +3506,20 @@ impl Jumps {
 /// **Whether `op` moves a deck's playhead** — #577: what can take it out of a loop.
 fn is_motion(op: &crate::instruction::DeckOp) -> bool {
     use crate::instruction::DeckOp;
-    matches!(
-        op,
-        DeckOp::Move(..)
-            | DeckOp::Go(_)
-            | DeckOp::Back
-            | DeckOp::Older
-            | DeckOp::Recall(_)
-            | DeckOp::Jump(_)
-            | DeckOp::Jog(_)
-            | DeckOp::Seek(_)
-    )
+    matches!(op, DeckOp::Jump(_))
 }
 
 fn is_jump(op: &crate::instruction::DeckOp) -> bool {
-    use crate::instruction::{Address, DeckOp, Unit};
+    use crate::instruction::{Address, DeckOp, Jump, To, Unit};
     match op {
-        DeckOp::Move(Unit::Phrase, _) | DeckOp::Recall(_) => true,
-        DeckOp::Go(address) => !matches!(address, Address::BarStart | Address::BarEnd),
+        DeckOp::Jump(Jump {
+            to: To::By(Unit::Phrase, _) | To::Mark(_),
+            ..
+        }) => true,
+        DeckOp::Jump(Jump {
+            to: To::Address(address),
+            ..
+        }) => !matches!(address, Address::BarStart | Address::BarEnd),
         _ => false,
     }
 }
@@ -4086,7 +4145,9 @@ pub(crate) mod tests {
         player
             .deck_do(
                 a,
-                DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(7.3))),
+                DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                    Duration::from_secs_f64(7.3),
+                ))),
             )
             .unwrap();
         close(place(), 7.3, "the fixture's seek");
@@ -4101,7 +4162,9 @@ pub(crate) mod tests {
         assert_eq!(said(), Some((8.0, 12.0, true)), "moved on its length");
         close(place(), 9.3, "the deck did not go with its loop");
 
-        player.deck_do(a, DeckOp::Move(Unit::Bar, 2.0)).unwrap();
+        player
+            .deck_do(a, DeckOp::jump(crate::instruction::To::By(Unit::Bar, 2.0)))
+            .unwrap();
         close(
             place(),
             8.0,
@@ -4112,13 +4175,109 @@ pub(crate) mod tests {
             Some((8.0, 12.0, true)),
             "a motion inside turned the loop off"
         );
-        player.deck_do(a, DeckOp::Move(Unit::Phrase, 1.0)).unwrap();
+        player
+            .deck_do(
+                a,
+                DeckOp::jump(crate::instruction::To::By(Unit::Phrase, 1.0)),
+            )
+            .unwrap();
         assert!(place() >= 12.0, "the phrase on did not leave: {}", place());
         assert_eq!(
             said(),
             Some((8.0, 12.0, false)),
             "a motion out did not turn the loop off"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A hot cue on the next bar waits for it on a playing deck, and goes at once otherwise** —
+    /// #226. At 120 a bar is two seconds; cue `b` at 30 s. Playing, `Next(Bar)` posts the place
+    /// for the render step and leaves the deck where it is; paused, the same jump is a seek, and
+    /// so is a plain recall on the playing deck — its own time is now. Each read from the deck's
+    /// own state, not from where it ends up, so a bar passing during the test cannot pass it.
+    #[test]
+    fn a_hot_cue_on_the_next_bar_waits_for_it_on_a_playing_deck() {
+        use crate::instruction::{DeckOp, Jump, To, Unit, When};
+        use deck::{DeckId, DeckNews, Grid, Known};
+        let dir = std::env::temp_dir().join(format!("gmuse-quantized-cue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("sine.wav");
+        wav(&track, 48_000 * 40);
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let a = DeckId::A;
+        player
+            .load_deck(
+                a,
+                track.clone(),
+                Known {
+                    grid: Some(Grid {
+                        bpm_milli: 120_000,
+                        first_beat_us: 0,
+                        bar_phase: 0,
+                        analyser: 1,
+                    }),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            if let Ok(PlayerEvent::Deck {
+                news: DeckNews::Loaded { .. },
+                ..
+            }) = player.events().recv_timeout(Duration::from_millis(100))
+            {
+                break;
+            }
+        }
+        let d = player.deck(a);
+        let rate = f64::from(d.source_rate.load(Ordering::Relaxed));
+        assert!(rate > 0.0, "the instrument: no source rate");
+        let to =
+            |secs: f64| DeckOp::jump(To::Time(SeekTo::Absolute(Duration::from_secs_f64(secs))));
+        player.deck_do(a, to(30.0)).unwrap();
+        player.set_deck_mark(a, 'b').unwrap();
+        player.deck_do(a, to(5.0)).unwrap();
+        let on_the_bar = DeckOp::Jump(Jump {
+            to: To::Mark('b'),
+            when: When::Next(Unit::Bar),
+        });
+        let place = || d.place().unwrap();
+        let waiting_for = || {
+            let posted = d.jump_seq.load(Ordering::Acquire) != d.jump_done.load(Ordering::Acquire)
+                || f64::from_bits(d.jump_to.load(Ordering::Relaxed)).is_finite();
+            posted.then(|| f64::from_bits(d.jump_to.load(Ordering::Relaxed)) / rate)
+        };
+
+        // Paused: at once.
+        player.deck_do(a, on_the_bar).unwrap();
+        assert!(
+            (place() - 30.0).abs() < 1e-6,
+            "paused, it waited: {}",
+            place()
+        );
+
+        // Playing: the place posted for the bar, the deck not moved.
+        player.deck_do(a, to(5.0)).unwrap();
+        player.deck_play(a, true);
+        player.deck_do(a, on_the_bar).unwrap();
+        assert_eq!(waiting_for(), Some(30.0), "no place posted for the bar");
+        assert_eq!(
+            d.jump_unit.load(Ordering::Relaxed),
+            4,
+            "not the bar's boundary"
+        );
+        assert!(place() < 10.0, "playing, it went at once: {}", place());
+
+        // A plain recall on the playing deck: its own time is now.
+        player.deck_play(a, false);
+        player.deck_do(a, to(5.0)).unwrap();
+        player.deck_play(a, true);
+        player.deck_do(a, DeckOp::jump(To::Mark('b'))).unwrap();
+        assert!(place() >= 30.0 - 1e-6, "a plain recall waited: {}", place());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4188,7 +4347,10 @@ pub(crate) mod tests {
             player.mixing().decks[0].looped.is_none(),
             "the ghost's loop is the deck's"
         );
-        player.focused_do(DeckOp::Move(Unit::Bar, 2.0)).1.unwrap();
+        player
+            .focused_do(DeckOp::jump(crate::instruction::To::By(Unit::Bar, 2.0)))
+            .1
+            .unwrap();
         assert!(
             (ghost() - 4.0).abs() < 1e-6,
             "not wrapped to the in: {}",
@@ -4200,7 +4362,7 @@ pub(crate) mod tests {
             "a motion inside turned it off"
         );
         player
-            .focused_do(DeckOp::Move(Unit::Phrase, 1.0))
+            .focused_do(DeckOp::jump(crate::instruction::To::By(Unit::Phrase, 1.0)))
             .1
             .unwrap();
         assert!(ghost() >= 8.0, "the phrase did not leave: {}", ghost());
@@ -4310,7 +4472,12 @@ pub(crate) mod tests {
 
         player.deck_do(b, DeckOp::Pause).unwrap();
         player
-            .deck_do(b, DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(3))))
+            .deck_do(
+                b,
+                DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                    Duration::from_secs(3),
+                ))),
+            )
             .unwrap();
         // The cue marks where the render step has the playhead, so the seek lands first.
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -4341,7 +4508,12 @@ pub(crate) mod tests {
         );
 
         player
-            .deck_do(b, DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(9))))
+            .deck_do(
+                b,
+                DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                    Duration::from_secs(9),
+                ))),
+            )
             .unwrap();
         player.deck_do(b, DeckOp::Play).unwrap();
         player.deck_do(a, DeckOp::Rehearse(Switch::Off)).unwrap();
@@ -4422,7 +4594,9 @@ pub(crate) mod tests {
         player
             .deck_do(
                 a,
-                DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(5.3))),
+                DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                    Duration::from_secs_f64(5.3),
+                ))),
             )
             .unwrap();
         close(place(), 5.3, "the fixture's seek");
@@ -4443,7 +4617,9 @@ pub(crate) mod tests {
         player
             .deck_do(
                 a,
-                DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(15.3))),
+                DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                    Duration::from_secs_f64(15.3),
+                ))),
             )
             .unwrap();
         player.deck_do(a, DeckOp::Play).unwrap();
@@ -4671,7 +4847,10 @@ pub(crate) mod tests {
         // bars on with no grid is eight seconds, not four.
         let deck_move = |by| {
             player
-                .deck_do(a, crate::instruction::DeckOp::Move(Unit::Bar, by))
+                .deck_do(
+                    a,
+                    crate::instruction::DeckOp::jump(crate::instruction::To::By(Unit::Bar, by)),
+                )
                 .unwrap()
         };
         deck_move(1.0);
@@ -4780,7 +4959,10 @@ pub(crate) mod tests {
         assert!(!a().playing, "focused on the ghost, toggle played the deck");
         player.focused_do(DeckOp::Toggle).1.unwrap();
         // A jump moves the ghost — a bar back with no grid is four seconds, from 30 s.
-        player.focused_do(DeckOp::Jump(-4.0)).1.unwrap();
+        player
+            .focused_do(DeckOp::jump(crate::instruction::To::Beats(-4.0)))
+            .1
+            .unwrap();
         std::thread::sleep(Duration::from_millis(60));
         assert!(
             a().ghost.is_some_and(|at| (at - 26.0).abs() < 1e-6),
@@ -4797,7 +4979,7 @@ pub(crate) mod tests {
 
         player.set_focus(FocusTo::To(Focus::B)).unwrap();
         assert_eq!(
-            player.focused_do(DeckOp::Jump(4.0)),
+            player.focused_do(DeckOp::jump(crate::instruction::To::Beats(4.0))),
             (DeckId::B, Err(DeckRefused::Empty(DeckId::B)))
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -4841,7 +5023,10 @@ pub(crate) mod tests {
             "the ghost came in unfocused"
         );
         let ghost = player.mixing().decks[0].ghost.expect("no ghost");
-        player.focused_do(DeckOp::Move(Unit::Bar, 1.0)).1.unwrap();
+        player
+            .focused_do(DeckOp::jump(crate::instruction::To::By(Unit::Bar, 1.0)))
+            .1
+            .unwrap();
         std::thread::sleep(Duration::from_millis(60));
         let a = player.mixing().decks[0];
         assert!(
@@ -4907,39 +5092,63 @@ pub(crate) mod tests {
             );
         };
         go(
-            DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(10))),
+            DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                Duration::from_secs(10),
+            ))),
             10.0,
         );
         player.deck_do(a, DeckOp::Mark('a')).unwrap();
         go(
-            DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(30))),
+            DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                Duration::from_secs(30),
+            ))),
             30.0,
         );
         player.deck_do(a, DeckOp::Mark('b')).unwrap();
-        go(DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(5))), 5.0);
-        go(DeckOp::Go(Address::Last), 56.0);
-        go(DeckOp::Back, 5.0);
-        go(DeckOp::Back, 56.0);
-        go(DeckOp::Move(Unit::Bar, -1.0), 52.0);
-        go(DeckOp::Recall('a'), 10.0);
-        go(DeckOp::Go(Address::NextMark), 30.0);
+        go(
+            DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                Duration::from_secs(5),
+            ))),
+            5.0,
+        );
+        go(
+            DeckOp::jump(crate::instruction::To::Address(Address::Last)),
+            56.0,
+        );
+        go(DeckOp::jump(crate::instruction::To::Back), 5.0);
+        go(DeckOp::jump(crate::instruction::To::Back), 56.0);
+        go(
+            DeckOp::jump(crate::instruction::To::By(Unit::Bar, -1.0)),
+            52.0,
+        );
+        go(DeckOp::jump(crate::instruction::To::Mark('a')), 10.0);
+        go(
+            DeckOp::jump(crate::instruction::To::Address(Address::NextMark)),
+            30.0,
+        );
         // No hot cue past 30: it stays, and 30 — already the newest jumped from — is not kept
         // twice, nor again by the `['` from it.
-        go(DeckOp::Go(Address::NextMark), 30.0);
-        go(DeckOp::Go(Address::PrevMark), 10.0);
+        go(
+            DeckOp::jump(crate::instruction::To::Address(Address::NextMark)),
+            30.0,
+        );
+        go(
+            DeckOp::jump(crate::instruction::To::Address(Address::PrevMark)),
+            10.0,
+        );
         // Jumped from, newest last: 5, 52, 10, 30. (56 was `''`'s, and 52 is where the bar's
         // motion left it when `'a` jumped.)
-        go(DeckOp::Older, 30.0);
-        go(DeckOp::Older, 10.0);
-        go(DeckOp::Older, 52.0);
-        go(DeckOp::Older, 5.0);
+        go(DeckOp::jump(crate::instruction::To::Older), 30.0);
+        go(DeckOp::jump(crate::instruction::To::Older), 10.0);
+        go(DeckOp::jump(crate::instruction::To::Older), 52.0);
+        go(DeckOp::jump(crate::instruction::To::Older), 5.0);
         assert_eq!(
-            player.deck_do(a, DeckOp::Older),
+            player.deck_do(a, DeckOp::jump(crate::instruction::To::Older)),
             Err(DeckRefused::NoJump(a))
         );
         load();
         assert_eq!(
-            player.deck_do(a, DeckOp::Back),
+            player.deck_do(a, DeckOp::jump(crate::instruction::To::Back)),
             Err(DeckRefused::NoJump(a)),
             "a load kept the last track's jumps"
         );
@@ -4990,7 +5199,9 @@ pub(crate) mod tests {
         let a = DeckId::A;
         let d = player.deck(a);
         let seeks = d.seek_seq.load(Ordering::Acquire);
-        player.deck_do(a, DeckOp::Move(Unit::Bar, 1.0)).unwrap();
+        player
+            .deck_do(a, DeckOp::jump(crate::instruction::To::By(Unit::Bar, 1.0)))
+            .unwrap();
         assert_eq!(
             d.seek_seq.load(Ordering::Acquire),
             seeks + 1,
@@ -5003,7 +5214,12 @@ pub(crate) mod tests {
             d.seek_seq.load(Ordering::Acquire),
             d.jump_seq.load(Ordering::Acquire),
         );
-        player.deck_do(a, DeckOp::Move(Unit::Phrase, 1.0)).unwrap();
+        player
+            .deck_do(
+                a,
+                DeckOp::jump(crate::instruction::To::By(Unit::Phrase, 1.0)),
+            )
+            .unwrap();
         assert_eq!(
             d.seek_seq.load(Ordering::Acquire),
             seeks,
@@ -5174,7 +5390,7 @@ pub(crate) mod tests {
         }
         let a = || player.mixing().decks[0];
         let settle = || std::thread::sleep(Duration::from_millis(60));
-        let bar_on = DeckOp::Move(Unit::Bar, 1.0);
+        let bar_on = DeckOp::jump(crate::instruction::To::By(Unit::Bar, 1.0));
         // Paused: the deck's own.
         player.focused_do(bar_on).1.unwrap();
         settle();
@@ -5479,7 +5695,12 @@ pub(crate) mod tests {
         };
         load(Some(grid));
         player
-            .deck_do(a, DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(2))))
+            .deck_do(
+                a,
+                DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                    Duration::from_secs(2),
+                ))),
+            )
             .unwrap();
         settle();
         player.deck_do(a, DeckOp::Mark('a')).unwrap();
@@ -5489,10 +5710,17 @@ pub(crate) mod tests {
             "the mark is not said"
         );
         player
-            .deck_do(a, DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(5))))
+            .deck_do(
+                a,
+                DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                    Duration::from_secs(5),
+                ))),
+            )
             .unwrap();
         settle();
-        player.deck_do(a, DeckOp::Recall('a')).unwrap();
+        player
+            .deck_do(a, DeckOp::jump(crate::instruction::To::Mark('a')))
+            .unwrap();
         settle();
         assert!(
             (at(&player) - 2.0).abs() < 1e-3,
@@ -5500,12 +5728,14 @@ pub(crate) mod tests {
             at(&player)
         );
         assert_eq!(
-            player.deck_do(a, DeckOp::Recall('b')),
+            player.deck_do(a, DeckOp::jump(crate::instruction::To::Mark('b'))),
             Err(DeckRefused::NoMark(a, 'b'))
         );
 
         // A jog: a beat with the grid — half a second at 120 — from where it was.
-        player.deck_do(a, DeckOp::Jog(1.0)).unwrap();
+        player
+            .deck_do(a, DeckOp::jump(crate::instruction::To::Jog(1.0)))
+            .unwrap();
         settle();
         assert!(
             (at(&player) - 2.5).abs() < 1e-3,
@@ -5517,10 +5747,17 @@ pub(crate) mod tests {
         // second before it, said negative, and a mark set there comes back there.
         let seconds = |p: &PlayerHandle| p.deck_seconds(a).unwrap();
         player
-            .deck_do(a, DeckOp::Seek(SeekTo::Absolute(Duration::ZERO)))
+            .deck_do(
+                a,
+                DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                    Duration::ZERO,
+                ))),
+            )
             .unwrap();
         settle();
-        player.deck_do(a, DeckOp::Jog(-2.0)).unwrap();
+        player
+            .deck_do(a, DeckOp::jump(crate::instruction::To::Jog(-2.0)))
+            .unwrap();
         settle();
         assert!(
             (seconds(&player) + 1.0).abs() < 1e-3,
@@ -5532,10 +5769,14 @@ pub(crate) mod tests {
             "the mixing does not say the deck is before its top"
         );
         player.deck_do(a, DeckOp::Mark('c')).unwrap();
-        player.deck_do(a, DeckOp::Jog(8.0)).unwrap();
+        player
+            .deck_do(a, DeckOp::jump(crate::instruction::To::Jog(8.0)))
+            .unwrap();
         settle();
         assert!(seconds(&player) > 1.0, "the jog on did not move it");
-        player.deck_do(a, DeckOp::Recall('c')).unwrap();
+        player
+            .deck_do(a, DeckOp::jump(crate::instruction::To::Mark('c')))
+            .unwrap();
         settle();
         assert!(
             (seconds(&player) + 1.0).abs() < 1e-3,
@@ -5551,10 +5792,12 @@ pub(crate) mod tests {
             "the last track's marks stayed"
         );
         assert_eq!(
-            player.deck_do(a, DeckOp::Recall('a')),
+            player.deck_do(a, DeckOp::jump(crate::instruction::To::Mark('a'))),
             Err(DeckRefused::NoMark(a, 'a'))
         );
-        player.deck_do(a, DeckOp::Jog(1.0)).unwrap();
+        player
+            .deck_do(a, DeckOp::jump(crate::instruction::To::Jog(1.0)))
+            .unwrap();
         settle();
         assert!(
             (at(&player) - 1.0).abs() < 1e-3,
@@ -5653,7 +5896,9 @@ pub(crate) mod tests {
             player
                 .deck_do(
                     DeckId::A,
-                    DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(seconds))),
+                    DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                        Duration::from_secs_f64(seconds),
+                    ))),
                 )
                 .unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -5959,7 +6204,9 @@ pub(crate) mod tests {
             player
                 .deck_do(
                     a,
-                    DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(seconds))),
+                    DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                        Duration::from_secs_f64(seconds),
+                    ))),
                 )
                 .unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -6009,9 +6256,19 @@ pub(crate) mod tests {
             }
         };
         at(7.0);
-        player.deck_do(a, DeckOp::Move(Unit::Phrase, 1.0)).unwrap();
+        player
+            .deck_do(
+                a,
+                DeckOp::jump(crate::instruction::To::By(Unit::Phrase, 1.0)),
+            )
+            .unwrap();
         lands(10.0);
-        player.deck_do(a, DeckOp::Move(Unit::Phrase, -1.0)).unwrap();
+        player
+            .deck_do(
+                a,
+                DeckOp::jump(crate::instruction::To::By(Unit::Phrase, -1.0)),
+            )
+            .unwrap();
         lands(6.0);
 
         at(6.4);
@@ -6141,7 +6398,9 @@ pub(crate) mod tests {
         player
             .deck_do(
                 DeckId::B,
-                DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(3))),
+                DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                    Duration::from_secs(3),
+                ))),
             )
             .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -6315,10 +6574,17 @@ pub(crate) mod tests {
         // **Beatjump**: a whole beat here is a minute, past this ten-second track, so ask
         // for a tenth of one — six seconds — from the top.
         player
-            .deck_do(b, DeckOp::Seek(SeekTo::Absolute(Duration::ZERO)))
+            .deck_do(
+                b,
+                DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                    Duration::ZERO,
+                ))),
+            )
             .unwrap();
         std::thread::sleep(Duration::from_millis(100));
-        player.deck_do(b, DeckOp::Jump(0.1)).unwrap();
+        player
+            .deck_do(b, DeckOp::jump(crate::instruction::To::Beats(0.1)))
+            .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         let at = player.deck_position(b).unwrap().as_secs_f64();
         assert!(
@@ -6334,7 +6600,7 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(
-            player.deck_do(b, DeckOp::Jump(4.0)),
+            player.deck_do(b, DeckOp::jump(crate::instruction::To::Beats(4.0))),
             Err(DeckRefused::NoGrid(b))
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -6446,12 +6712,20 @@ pub(crate) mod tests {
         assert_eq!(player.deck_rate(a), *SPEED_RANGE.end());
 
         player
-            .deck_do(a, DeckOp::Seek(SeekTo::Absolute(Duration::from_secs(2))))
+            .deck_do(
+                a,
+                DeckOp::jump(crate::instruction::To::Time(SeekTo::Absolute(
+                    Duration::from_secs(2),
+                ))),
+            )
             .unwrap();
         settle();
         let at = player.deck_position(a).unwrap();
         player
-            .deck_do(a, DeckOp::Seek(SeekTo::Relative(-0.5)))
+            .deck_do(
+                a,
+                DeckOp::jump(crate::instruction::To::Time(SeekTo::Relative(-0.5))),
+            )
             .unwrap();
         settle();
         let back = player.deck_position(a).unwrap();

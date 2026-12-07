@@ -236,6 +236,10 @@ pub struct DeckShared {
     /// unit first, then `jump_seq` bumped — and `jump_done` the last the render step made.
     pub jump_seq: AtomicU64,
     pub jump_by: AtomicU64,
+    /// **Or a place to be at the beat** (#226), in source frames, NaN for none: a quantized hot
+    /// cue is "be at `b` on the next bar", and only the render step knows where the deck is when
+    /// that bar comes — so it makes the difference then. Added to by a motion posted after it.
+    pub jump_to: AtomicU64,
     pub jump_unit: AtomicU32,
     pub jump_done: AtomicU64,
     /// **The last of `seek_seq` the render step has done** (#518), as `ghost_done` is the
@@ -383,6 +387,7 @@ impl DeckShared {
             seek_done: AtomicU64::new(0),
             jump_seq: AtomicU64::new(0),
             jump_by: AtomicU64::new(0.0f64.to_bits()),
+            jump_to: AtomicU64::new(f64::NAN.to_bits()),
             jump_unit: AtomicU32::new(1),
             jump_done: AtomicU64::new(0),
             phrase_bars: AtomicU8::new(0),
@@ -441,17 +446,52 @@ impl DeckShared {
                 unit.max(self.jump_unit.load(Ordering::Relaxed)),
             )
         } else {
-            // A beat to wait for is a jump's that has been made (#635).
+            // A beat to wait for is a jump's that has been made (#635), and so is a place.
             self.jump_at.store(f64::NAN.to_bits(), Ordering::Relaxed);
+            self.jump_to.store(f64::NAN.to_bits(), Ordering::Relaxed);
             (0.0, unit)
         };
-        self.jump_by
-            .store((before + by).to_bits(), Ordering::Relaxed);
+        self.add_to_the_jump(before, by);
         self.jump_unit.store(unit, Ordering::Relaxed);
         self.jump_seq.fetch_add(1, Ordering::Release);
     }
 
-    /// **The jump waiting for its beat, in seconds** — #522, 0 with none.
+    /// **`by` more onto the jump waiting**: onto its place if it is going to one (#226), else
+    /// onto its distance — `before`, what it was.
+    fn add_to_the_jump(&self, before: f64, by: f64) {
+        let to = f64::from_bits(self.jump_to.load(Ordering::Relaxed));
+        if to.is_finite() {
+            self.jump_to.store((to + by).to_bits(), Ordering::Relaxed);
+        } else {
+            self.jump_by
+                .store((before + by).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// **Post a place to be at the next beat or bar** (#226): `to` source frames, made at the
+    /// next of the deck's beats (`unit` 1) or bars (4) — a quantized hot cue. It replaces any
+    /// jump waiting, which it would have overruled when made.
+    pub fn jump_to_on_the_beat(&self, to: f64, unit: u32) {
+        self.jump_at.store(f64::NAN.to_bits(), Ordering::Relaxed);
+        self.post_place(to, unit);
+    }
+
+    /// **Post a place to be at beat `at`** of the grid (#226) — a phrase's first, which only the
+    /// control side can find.
+    pub fn jump_to_at_the_beat(&self, to: f64, at: f64) {
+        self.jump_at.store(at.to_bits(), Ordering::Relaxed);
+        self.post_place(to, 1);
+    }
+
+    fn post_place(&self, to: f64, unit: u32) {
+        self.jump_by.store(0.0f64.to_bits(), Ordering::Relaxed);
+        self.jump_to.store(to.to_bits(), Ordering::Relaxed);
+        self.jump_unit.store(unit, Ordering::Relaxed);
+        self.jump_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// **The jump waiting for its beat, in seconds** — #522, 0 with none. A place to be (#226)
+    /// counts as how far it is from the playhead now.
     pub fn jump_waiting(&self) -> f64 {
         let rate = self.source_rate.load(Ordering::Relaxed);
         if rate == 0
@@ -459,7 +499,13 @@ impl DeckShared {
         {
             return 0.0;
         }
-        f64::from_bits(self.jump_by.load(Ordering::Relaxed)) / f64::from(rate)
+        let to = f64::from_bits(self.jump_to.load(Ordering::Relaxed));
+        let by = if to.is_finite() {
+            to - self.playhead()
+        } else {
+            f64::from_bits(self.jump_by.load(Ordering::Relaxed))
+        };
+        by / f64::from(rate)
     }
 
     /// **Where this deck's phrase count restarts** (#635), as the library keeps them.
@@ -505,6 +551,7 @@ impl DeckShared {
         let before = if pending {
             f64::from_bits(self.jump_by.load(Ordering::Relaxed))
         } else {
+            self.jump_to.store(f64::NAN.to_bits(), Ordering::Relaxed);
             0.0
         };
         let held = f64::from_bits(self.jump_at.load(Ordering::Relaxed));
@@ -513,8 +560,7 @@ impl DeckShared {
         } else {
             at
         };
-        self.jump_by
-            .store((before + by).to_bits(), Ordering::Relaxed);
+        self.add_to_the_jump(before, by);
         self.jump_at.store(at.to_bits(), Ordering::Relaxed);
         self.jump_seq.fetch_add(1, Ordering::Release);
     }
@@ -1278,6 +1324,14 @@ impl Decks {
                         sound
                     } else {
                         Sound::Silent
+                    };
+                    // **A place to be is made a distance now** (#226), from wherever the deck
+                    // got to: only here is the deck at the boundary.
+                    let to = f64::from_bits(shared[i].jump_to.load(Ordering::Relaxed));
+                    let by = if to.is_finite() {
+                        to - deck.playhead
+                    } else {
+                        by
                     };
                     let jump = by + if at == from { plans[i].jump } else { 0.0 };
                     let after = render(
@@ -2708,6 +2762,62 @@ mod tests {
                 played_to > 96_000.0,
                 "the bar's jump, period {k}: at {at}"
             );
+        }
+    }
+
+    /// **A place posted for the bar is where the deck is at the bar** — #226, a quantized hot
+    /// cue. At 120 on 48 kHz a beat is 24,000 frames; played from beat 2.5 (60,000) with frame
+    /// 480,000 (beat 20) posted for the next bar, it plays on unjumped until beat 4 (96,000), the
+    /// 1 of bar 2 — and from the period holding it, the playhead is 480,000 plus what was played
+    /// past 96,000, exactly: there at the bar, not a distance from where the post was made. A
+    /// beat's motion posted after the place adds onto it, as two motions add.
+    #[test]
+    fn a_place_posted_for_the_bar_is_where_the_deck_is_at_the_bar() {
+        let played = |also: f64| -> (Vec<(f64, bool)>, f64) {
+            let (mut rt, mut handoff, shared) = renderer(2);
+            put(&mut handoff, DeckId::A, measured(120.0, 0.0, 20, 1));
+            run(&mut rt, 2, 1);
+            let a = &shared.decks[0];
+            a.seek(60_000.0);
+            run(&mut rt, 2, 1);
+            a.playing.store(true, Ordering::Relaxed);
+            let start = a.playhead();
+            a.jump_to_on_the_beat(480_000.0, 4);
+            if also != 0.0 {
+                a.jump_on_the_beat(also, 1);
+            }
+            let mut seen = Vec::new();
+            for _ in 0..(60_000 / PERIOD) {
+                run(&mut rt, 2, 1);
+                let made =
+                    a.jump_seq.load(Ordering::Acquire) == a.jump_done.load(Ordering::Acquire);
+                seen.push((a.playhead(), made));
+            }
+            (seen, start)
+        };
+        for also in [0.0, 24_000.0] {
+            let (seen, start) = played(also);
+            assert_eq!(
+                start, 60_000.0,
+                "the instrument: not where the fixture put it"
+            );
+            let bar = 96_000.0;
+            let mut made_at = None;
+            for (k, (at, made)) in seen.iter().enumerate() {
+                let played_to = start + ((k + 1) * PERIOD) as f64;
+                if played_to <= bar {
+                    assert!(!made && *at == played_to, "jumped early, period {k}: {at}");
+                } else {
+                    assert!(*made, "the bar passed in period {k} and no jump");
+                    assert_eq!(
+                        *at,
+                        480_000.0 + also + (played_to - bar),
+                        "not at the place at the bar, period {k} (and {also} more)"
+                    );
+                    made_at.get_or_insert(k);
+                }
+            }
+            assert!(made_at.is_some(), "the instrument: the bar never came");
         }
     }
 

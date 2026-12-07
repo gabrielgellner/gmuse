@@ -531,7 +531,13 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
             band => Some(crate::cmd::param::Knob::Eq(band_of(band)?)),
         }),
         "mark" => Command::MarkHere(letter_spec(rest)?),
-        "recall" => Command::RecallHere(letter_spec(rest)?),
+        "recall" => {
+            let (rest, when) = timing(rest);
+            Command::RecallHere(
+                letter_spec(rest)?,
+                when.unwrap_or(gmuse_engine::instruction::When::Natural),
+            )
+        }
         "choose" => Command::Choose,
         "type" => Command::TypeValue,
         "quit" | "q" => Command::Quit,
@@ -836,6 +842,80 @@ fn record_spec(rest: &str) -> Result<bool, ParseError> {
 
 /// `a play`, `b load force`, `a seek +8`, `b fader 80` — #416. The deck, then a verb, then
 /// the verb's argument spelled as the player's own verb spells it.
+/// **A jump as the `:` line says it** — #226: the verb its target is spelled with, and its `when`
+/// after it unless it is the motion's own.
+fn jump_said(jump: &gmuse_engine::instruction::Jump) -> String {
+    use gmuse_engine::instruction::To;
+    let signed = |n: f64| {
+        if n > 0.0 {
+            format!("+{n}")
+        } else {
+            format!("{n}")
+        }
+    };
+    let said = match jump.to {
+        To::Time(crate::audio::SeekTo::Absolute(at)) => {
+            format(&Command::Seek(SeekSpec::Absolute(at.as_secs_f64())))
+        }
+        To::Time(crate::audio::SeekTo::Relative(by)) => {
+            format(&Command::Seek(SeekSpec::Relative(by)))
+        }
+        To::Beats(beats) => format!("jump {}", signed(beats)),
+        To::Jog(by) => format!("jog {}", signed(by)),
+        To::Mark(c) => format!("recall {c}"),
+        To::By(unit, by) => format!("move {} {}", unit.label(), signed(by)),
+        To::Address(address) => format!("go {}", address.label()),
+        To::Back => "back".into(),
+        To::Older => "older".into(),
+    };
+    said + &when_said(jump.when)
+}
+
+/// **A `when` as the `:` line ends with it** — #226; nothing for the motion's own.
+fn when_said(when: gmuse_engine::instruction::When) -> String {
+    use gmuse_engine::instruction::When;
+    match when {
+        When::Natural => String::new(),
+        When::Now => " now".into(),
+        When::Next(unit) => format!(" next {}", unit.label()),
+    }
+}
+
+/// **A jump's `when`, said at the end of the line** — #226: `now`, or `next` and a unit. Taken
+/// off before the verb is read, so `go bar 33 next bar` reads `go bar 33`.
+fn timing(rest: &str) -> (&str, Option<gmuse_engine::instruction::When>) {
+    use gmuse_engine::instruction::{Unit, When};
+    let rest = rest.trim_end();
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let cut = |n: usize| {
+        // The line up to the last `n` words, by where the first of them starts.
+        let keep = words.len() - n;
+        let mut at = 0;
+        for word in &words[..keep] {
+            at = rest[at..].find(word).map_or(at, |i| at + i + word.len());
+        }
+        rest[..at].trim_end()
+    };
+    match words.as_slice() {
+        [.., "now"] => (cut(1), Some(When::Now)),
+        [.., "next", unit] => match Unit::parse(unit) {
+            Some(unit) => (cut(2), Some(When::Next(unit))),
+            None => (rest, None),
+        },
+        _ => (rest, None),
+    }
+}
+
+/// **`seek`'s spec as a place in the track** — #226. A time before the top is the top.
+fn seek_to(spec: SeekSpec) -> crate::audio::SeekTo {
+    match spec {
+        SeekSpec::Absolute(secs) => {
+            crate::audio::SeekTo::Absolute(std::time::Duration::from_secs_f64(secs.max(0.0)))
+        }
+        SeekSpec::Relative(by) => crate::audio::SeekTo::Relative(by),
+    }
+}
+
 fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::DeckVerb), ParseError> {
     use crate::cmd::DeckVerb;
     const VERBS: &str = "deck verb: load, play, pause, toggle, cue, seek, speed, fader, pfl, sync, keylock, jump, trim, eq, sweep, jog, mark, recall, ghost, move, phrase, go, back or older";
@@ -849,7 +929,7 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
     }
     let deck = crate::audio::deck::DeckId::parse(which)
         .ok_or_else(|| ParseError::Bad(which.into(), "deck, a or b"))?;
-    let rest = rest.trim();
+    let (rest, when) = timing(rest.trim());
     let (verb, arg) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let arg = arg.trim();
     let bare = |verb: DeckVerb| {
@@ -883,7 +963,9 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         "pause" => bare(DeckVerb::Pause)?,
         "toggle" => bare(DeckVerb::Toggle)?,
         "cue" => bare(DeckVerb::Cue)?,
-        "seek" => DeckVerb::Seek(seek_spec(arg)?),
+        "seek" => DeckVerb::jump(gmuse_engine::instruction::To::Time(seek_to(seek_spec(
+            arg,
+        )?))),
         "speed" => DeckVerb::Speed(speed_spec(arg)?),
         "fader" => DeckVerb::Fader(vol_spec(arg)?),
         "pfl" => DeckVerb::Pfl(pfl_spec(arg)?),
@@ -910,7 +992,9 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         "jog" => {
             let text = arg.trim();
             match text.trim_start_matches('+').parse::<f64>() {
-                Ok(by) if by.is_finite() && by != 0.0 => DeckVerb::Jog(by),
+                Ok(by) if by.is_finite() && by != 0.0 => {
+                    DeckVerb::jump(gmuse_engine::instruction::To::Jog(by))
+                }
                 _ => {
                     return Err(ParseError::Bad(
                         text.into(),
@@ -943,15 +1027,15 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
             if words.next().is_some() {
                 return Err(ParseError::Bad(arg.into(), "move, a unit, and steps"));
             }
-            DeckVerb::Move(unit, steps)
+            DeckVerb::jump(gmuse_engine::instruction::To::By(unit, steps))
         }
         "phrase" if arg.trim() == "start" => DeckVerb::PhraseStart,
         "downbeat" => DeckVerb::Downbeat,
         "delmarks" => DeckVerb::DelMarks(marks_spec(arg)?),
         "delmarks!" => DeckVerb::DelMarks(crate::cmd::ALL_BUT_THE_OUT),
         "phrase" => DeckVerb::Phrase(phrase_spec(arg)?),
-        "go" => DeckVerb::Go(go_spec(arg)?),
-        "back" => bare(DeckVerb::Back)?,
+        "go" => DeckVerb::jump(gmuse_engine::instruction::To::Address(go_spec(arg)?)),
+        "back" => bare(DeckVerb::jump(gmuse_engine::instruction::To::Back))?,
         "loop" => DeckVerb::Loop(loop_spec(arg)?),
         "rehearse" => DeckVerb::Rehearse(rehearse_spec(arg)?),
         "land" => DeckVerb::Land(letter_spec(arg)?),
@@ -963,7 +1047,7 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
                 .filter(|n| *n != 0 && n.abs() <= 64)
                 .ok_or(ParseError::Bad(arg.into(), "runway and phrases: +1, -1"))?,
         ),
-        "older" => bare(DeckVerb::Older)?,
+        "older" => bare(DeckVerb::jump(gmuse_engine::instruction::To::Older))?,
         // **The ghost** (#514): a switch, a time, or a signed number of steps — the sign is
         // what tells `ghost +8` (move it) from `ghost 8` (eight seconds in).
         "ghost" => DeckVerb::Ghost(match arg {
@@ -996,9 +1080,9 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         "mark" => DeckVerb::Mark(
             letter_spec(arg)?.ok_or(ParseError::Bad(arg.into(), "mark and a letter"))?,
         ),
-        "recall" => DeckVerb::Recall(
+        "recall" => DeckVerb::jump(gmuse_engine::instruction::To::Mark(
             letter_spec(arg)?.ok_or(ParseError::Bad(arg.into(), "recall and a letter"))?,
-        ),
+        )),
         "trim" => {
             let text = arg.trim().trim_end_matches("dB").trim();
             match text.trim_start_matches('+').parse::<f32>() {
@@ -1014,7 +1098,9 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
         "jump" => {
             let text = arg.trim();
             match text.trim_start_matches('+').parse::<f64>() {
-                Ok(beats) if beats.is_finite() && beats != 0.0 => DeckVerb::Jump(beats),
+                Ok(beats) if beats.is_finite() && beats != 0.0 => {
+                    DeckVerb::jump(gmuse_engine::instruction::To::Beats(beats))
+                }
                 _ => {
                     return Err(ParseError::Bad(
                         text.into(),
@@ -1024,6 +1110,19 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
             }
         }
         other => return Err(ParseError::Bad(other.into(), VERBS)),
+    };
+    // **A `when` is a jump's** (#226): said after anything else, it is a mistake to say so.
+    let verb = match (verb, when) {
+        (DeckVerb::Jump(jump), Some(when)) => {
+            DeckVerb::Jump(gmuse_engine::instruction::Jump { when, ..jump })
+        }
+        (_, Some(_)) => {
+            return Err(ParseError::Bad(
+                rest.into(),
+                "now or next beat, bar or phrase, after a motion",
+            ));
+        }
+        (verb, None) => verb,
     };
     Ok((deck, verb))
 }
@@ -1692,7 +1791,7 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Pause => "pause".into(),
                 DeckVerb::Toggle => "toggle".into(),
                 DeckVerb::Cue => "cue".into(),
-                DeckVerb::Seek(spec) => format(&Command::Seek(*spec)),
+                DeckVerb::Jump(jump) => jump_said(jump),
                 DeckVerb::Speed(pct) => format(&Command::Speed(*pct)),
                 DeckVerb::Fader(spec) => format(&Command::Vol(*spec)).replacen("vol", "fader", 1),
                 DeckVerb::Pfl(to) => format(&Command::Pfl(*to)),
@@ -1702,16 +1801,11 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::KeyLock(None) => "keylock".into(),
                 DeckVerb::KeyLock(Some(true)) => "keylock on".into(),
                 DeckVerb::KeyLock(Some(false)) => "keylock off".into(),
-                DeckVerb::Jump(beats) if *beats > 0.0 => format!("jump +{beats}"),
-                DeckVerb::Jump(beats) => format!("jump {beats}"),
                 DeckVerb::Trim(db) if *db > 0.0 => format!("trim +{db}"),
                 DeckVerb::Trim(db) => format!("trim {db}"),
                 DeckVerb::Eq(band, level) => format(&Command::Eq(*band, *level)),
                 DeckVerb::Sweep(pct) => format(&Command::Sweep(*pct)),
-                DeckVerb::Jog(by) if *by > 0.0 => format!("jog +{by}"),
-                DeckVerb::Jog(by) => format!("jog {by}"),
                 DeckVerb::Mark(c) => format!("mark {c}"),
-                DeckVerb::Recall(c) => format!("recall {c}"),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(None)) => "ghost".into(),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(Some(true))) => "ghost on".into(),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(Some(false))) => "ghost off".into(),
@@ -1725,8 +1819,6 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Play(None)) => "ghost toggle".into(),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Cue) => "ghost cue".into(),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Keep) => "ghost keep".into(),
-                DeckVerb::Move(unit, by) if *by > 0.0 => format!("move {} +{by}", unit.label()),
-                DeckVerb::Move(unit, by) => format!("move {} {by}", unit.label()),
                 DeckVerb::Phrase(bars) => format!("phrase {bars}"),
                 DeckVerb::PhraseStart => "phrase start".into(),
                 DeckVerb::Downbeat => "downbeat".into(),
@@ -1740,9 +1832,6 @@ pub fn format(cmd: &Command) -> String {
                         .map(char::from)
                         .collect::<String>()
                 ),
-                DeckVerb::Go(address) => format!("go {}", address.label()),
-                DeckVerb::Back => "back".into(),
-                DeckVerb::Older => "older".into(),
                 DeckVerb::Runway(n) => format!("runway {n:+}"),
                 DeckVerb::Land(None) => "land".into(),
                 DeckVerb::Land(Some(mark)) => format!("land {mark}"),
@@ -1967,8 +2056,8 @@ pub fn format(cmd: &Command) -> String {
         Command::Kill(Some(_)) => "kill".into(),
         Command::MarkHere(None) => "mark".into(),
         Command::MarkHere(Some(c)) => format!("mark {c}"),
-        Command::RecallHere(None) => "recall".into(),
-        Command::RecallHere(Some(c)) => format!("recall {c}"),
+        Command::RecallHere(None, when) => format!("recall{}", when_said(*when)),
+        Command::RecallHere(Some(c), when) => format!("recall {c}{}", when_said(*when)),
         Command::Choose => "choose".into(),
         Command::TypeValue => "type".into(),
         Command::Quit => "quit".into(),
@@ -2085,7 +2174,10 @@ mod tests {
             ("deck b cue", Command::Deck(DeckId::B, DeckVerb::Cue)),
             (
                 "deck a seek -1:05",
-                Command::Deck(DeckId::A, DeckVerb::Seek(seek)),
+                Command::Deck(
+                    DeckId::A,
+                    DeckVerb::jump(gmuse_engine::instruction::To::Time(seek_to(seek))),
+                ),
             ),
             (
                 "deck a speed -2.5",
@@ -2105,18 +2197,27 @@ mod tests {
                 "deck a move bar +4",
                 Command::Deck(
                     DeckId::A,
-                    DeckVerb::Move(gmuse_engine::instruction::Unit::Bar, 4.0),
+                    DeckVerb::jump(gmuse_engine::instruction::To::By(
+                        gmuse_engine::instruction::Unit::Bar,
+                        4.0,
+                    )),
                 ),
             ),
             (
                 "deck focused move beat -1",
-                Command::FocusedDeck(DeckVerb::Move(gmuse_engine::instruction::Unit::Beat, -1.0)),
+                Command::FocusedDeck(DeckVerb::jump(gmuse_engine::instruction::To::By(
+                    gmuse_engine::instruction::Unit::Beat,
+                    -1.0,
+                ))),
             ),
             (
                 "deck b move phrase",
                 Command::Deck(
                     DeckId::B,
-                    DeckVerb::Move(gmuse_engine::instruction::Unit::Phrase, 1.0),
+                    DeckVerb::jump(gmuse_engine::instruction::To::By(
+                        gmuse_engine::instruction::Unit::Phrase,
+                        1.0,
+                    )),
                 ),
             ),
             (
@@ -2151,13 +2252,61 @@ mod tests {
                 Command::Deck(DeckId::B, DeckVerb::PhraseStart),
             ),
             // **The jumplist and hot cues as motions** (#520).
-            ("deck a back", Command::Deck(DeckId::A, DeckVerb::Back)),
-            ("deck focused older", Command::FocusedDeck(DeckVerb::Older)),
+            (
+                "deck a back",
+                Command::Deck(
+                    DeckId::A,
+                    DeckVerb::jump(gmuse_engine::instruction::To::Back),
+                ),
+            ),
+            // **When, said after any motion** (#226).
+            (
+                "deck a recall b next bar",
+                Command::Deck(
+                    DeckId::A,
+                    DeckVerb::Jump(gmuse_engine::instruction::Jump {
+                        to: gmuse_engine::instruction::To::Mark('b'),
+                        when: gmuse_engine::instruction::When::Next(
+                            gmuse_engine::instruction::Unit::Bar,
+                        ),
+                    }),
+                ),
+            ),
+            (
+                "deck b go bar 33 next phrase",
+                Command::Deck(
+                    DeckId::B,
+                    DeckVerb::Jump(gmuse_engine::instruction::Jump {
+                        to: gmuse_engine::instruction::To::Address(
+                            gmuse_engine::instruction::Address::Bar(33),
+                        ),
+                        when: gmuse_engine::instruction::When::Next(
+                            gmuse_engine::instruction::Unit::Phrase,
+                        ),
+                    }),
+                ),
+            ),
+            (
+                "deck a jump -8 now",
+                Command::Deck(
+                    DeckId::A,
+                    DeckVerb::Jump(gmuse_engine::instruction::Jump {
+                        to: gmuse_engine::instruction::To::Beats(-8.0),
+                        when: gmuse_engine::instruction::When::Now,
+                    }),
+                ),
+            ),
+            (
+                "deck focused older",
+                Command::FocusedDeck(DeckVerb::jump(gmuse_engine::instruction::To::Older)),
+            ),
             (
                 "deck b go next-mark",
                 Command::Deck(
                     DeckId::B,
-                    DeckVerb::Go(gmuse_engine::instruction::Address::NextMark),
+                    DeckVerb::jump(gmuse_engine::instruction::To::Address(
+                        gmuse_engine::instruction::Address::NextMark,
+                    )),
                 ),
             ),
             // **Bar addresses** (#519).
@@ -2165,18 +2314,24 @@ mod tests {
                 "deck a go bar 33",
                 Command::Deck(
                     DeckId::A,
-                    DeckVerb::Go(gmuse_engine::instruction::Address::Bar(33)),
+                    DeckVerb::jump(gmuse_engine::instruction::To::Address(
+                        gmuse_engine::instruction::Address::Bar(33),
+                    )),
                 ),
             ),
             (
                 "deck focused go last",
-                Command::FocusedDeck(DeckVerb::Go(gmuse_engine::instruction::Address::Last)),
+                Command::FocusedDeck(DeckVerb::jump(gmuse_engine::instruction::To::Address(
+                    gmuse_engine::instruction::Address::Last,
+                ))),
             ),
             (
                 "deck b go start",
                 Command::Deck(
                     DeckId::B,
-                    DeckVerb::Go(gmuse_engine::instruction::Address::BarStart),
+                    DeckVerb::jump(gmuse_engine::instruction::To::Address(
+                        gmuse_engine::instruction::Address::BarStart,
+                    )),
                 ),
             ),
             // **The other deck, once** (#523).
@@ -2189,7 +2344,7 @@ mod tests {
             ),
             (
                 "deck focused jump -4",
-                Command::FocusedDeck(DeckVerb::Jump(-4.0)),
+                Command::FocusedDeck(DeckVerb::jump(gmuse_engine::instruction::To::Beats(-4.0))),
             ),
             (
                 "deck focused ghost cue",
@@ -2259,11 +2414,17 @@ mod tests {
             ),
             (
                 "deck b jump -8",
-                Command::Deck(DeckId::B, DeckVerb::Jump(-8.0)),
+                Command::Deck(
+                    DeckId::B,
+                    DeckVerb::jump(gmuse_engine::instruction::To::Beats(-8.0)),
+                ),
             ),
             (
                 "deck a jump +4",
-                Command::Deck(DeckId::A, DeckVerb::Jump(4.0)),
+                Command::Deck(
+                    DeckId::A,
+                    DeckVerb::jump(gmuse_engine::instruction::To::Beats(4.0)),
+                ),
             ),
             (
                 "deck a trim -3.5",
@@ -2322,7 +2483,10 @@ mod tests {
             "deck a go bar",
             "deck a go bar x",
             "deck a go first last",
-            "deck a back now",
+            "deck a back later",
+            // **A `when` is a jump's** (#226), and its unit one of the three.
+            "deck a play now",
+            "deck a recall b next century",
             "deck a older still",
             "other deck",
             "deck other",

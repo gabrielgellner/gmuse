@@ -907,7 +907,9 @@ impl Twister {
             if on_ghost {
                 DeckOp::Ghost(Ghost::At(to))
             } else {
-                DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(to)))
+                DeckOp::jump(gmuse_engine::instruction::To::Time(SeekTo::Absolute(
+                    Duration::from_secs_f64(to),
+                )))
             }
         } else {
             // Relative, so nothing of the knob's own to keep: the next fine turn starts from
@@ -916,7 +918,7 @@ impl Twister {
             if on_ghost {
                 DeckOp::Ghost(Ghost::By(clicks))
             } else {
-                DeckOp::Move(Unit::Beat, clicks)
+                DeckOp::jump(gmuse_engine::instruction::To::By(Unit::Beat, clicks))
             }
         };
         Out {
@@ -962,7 +964,7 @@ impl Twister {
                     // beat's motion does there.
                     DeckOp::Ghost(Ghost::By(f64::from(clicks) * bars * 4.0))
                 } else {
-                    DeckOp::Move(unit, f64::from(clicks))
+                    DeckOp::jump(gmuse_engine::instruction::To::By(unit, f64::from(clicks)))
                 }]
             }
             Does::HotCues => {
@@ -1024,7 +1026,7 @@ impl Twister {
                     Some(if d.playing {
                         DeckOp::Ghost(Ghost::At(at))
                     } else {
-                        DeckOp::Recall(letter)
+                        DeckOp::jump(gmuse_engine::instruction::To::Mark(letter))
                     })
                 });
                 (op, None)
@@ -1551,7 +1553,10 @@ mod tests {
             Some(&paused),
             now,
         );
-        assert_eq!(only(&coarse), &DeckOp::Move(Unit::Beat, -2.0));
+        assert_eq!(
+            only(&coarse),
+            &DeckOp::jump(gmuse_engine::instruction::To::By(Unit::Beat, -2.0))
+        );
         push(&mut t, A_POSITION, true, &paused);
         let fine = t.input(
             Input::Turn {
@@ -1563,7 +1568,9 @@ mod tests {
         );
         assert_eq!(
             only(&fine),
-            &DeckOp::Seek(SeekTo::Absolute(Duration::from_secs_f64(30.02)))
+            &DeckOp::jump(gmuse_engine::instruction::To::Time(SeekTo::Absolute(
+                Duration::from_secs_f64(30.02)
+            )))
         );
 
         let empty = t.input(
@@ -2065,11 +2072,17 @@ mod tests {
         paused.decks[0].playing = false;
         assert_eq!(
             ops_of(&mut t, phrase, &paused),
-            vec![DeckOp::Move(Unit::Phrase, 1.0)]
+            vec![DeckOp::jump(gmuse_engine::instruction::To::By(
+                Unit::Phrase,
+                1.0
+            ))]
         );
         assert_eq!(
             ops_of(&mut t, bar, &paused),
-            vec![DeckOp::Move(Unit::Bar, -2.0)]
+            vec![DeckOp::jump(gmuse_engine::instruction::To::By(
+                Unit::Bar,
+                -2.0
+            ))]
         );
         let pushed = ops_of(
             &mut t,
@@ -2160,7 +2173,10 @@ mod tests {
 
         let mut paused = m.clone();
         paused.decks[0].playing = false;
-        assert_eq!(ops_of(&mut t, push, &paused), vec![DeckOp::Recall('a')]);
+        assert_eq!(
+            ops_of(&mut t, push, &paused),
+            vec![DeckOp::jump(gmuse_engine::instruction::To::Mark('a'))]
+        );
         let past = t.input(
             Input::Turn {
                 knob: D_HOT_CUES,

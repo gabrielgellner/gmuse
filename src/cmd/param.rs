@@ -446,7 +446,11 @@ impl Knob {
             let by = if large { 4.0 } else { 1.0 } * count as f64;
             return Some(Command::Deck(
                 deck,
-                crate::cmd::DeckVerb::Jog(if up { by } else { -by }),
+                crate::cmd::DeckVerb::jump(gmuse_engine::instruction::To::Jog(if up {
+                    by
+                } else {
+                    -by
+                })),
             ));
         }
         let to = match (self.param().kind, now) {

@@ -7043,6 +7043,22 @@ Read these for the audio plumbing. None of them implement cmus's library model �
   `--midi=false` leaves the device alone, and an engine started with `--null-audio` does not take it unless asked.
   `docs/design/midi.md`.
 
+- **2026-12-07** **One jump, where and when — persist waits for slip (#226).** The deck had eight motion ops — seek,
+  beatjump, jog, hot cue, move, go, back, older — each resolving its own time: a beat or bar on the next beat, a phrase
+  or an address on the next bar (#522), everything else at once. Nothing could ask for a hot cue on the bar.
+  - **`DeckOp::Jump(Jump { to, when })`** replaces all eight, and `DeckVerb` the same at the `:` line, so a new motion
+    is a `To` or a `When` and never a new op — `transport-keymap-spec.md` criterion 6, two axes of three.
+    `When::Natural` is each motion's old time, so nothing moved; `Now` and `Next(beat | bar | phrase)` are asked for by
+    a binding or by `now` / `next bar` at the end of a `:` line.
+  - **A place, or a distance.** A motion made at a boundary keeps the phase it had (N-1), so it is posted as a distance,
+    as before. A hot cue, a time and a jump back are places: posted as a place (`DeckShared::jump_to`), and the render
+    step makes the distance at the boundary from where the deck is then — the only point that knows (D-12). A phrase's
+    first is still found on the control side, through the phrase starts (#635).
+  - **`` ` `` is `'` on the bar**: `` `b `` goes to hot cue b at the next bar's downbeat. vim's backtick is the exact
+    mark and `'` the line's; here they are two timings of one hot cue, and `'` kept what it did.
+  - **Persist is not declared.** A jump that snaps back needs a shadow playhead in the render step and has no user yet,
+    and the issue's own rule was not to make a type public before its first user designs it — #661.
+
 - **2026-12-06** **A shuffle toggle is reversible, and keeps what was queued where it was (#299).** Turning shuffle off
   re-derived the shelf's order, and turning it on sorted every entry — a track queued with `E` included — to wherever
   the permutation put it, `by_hand` still set. The issue's comment decided the rule: on and then off gives back the

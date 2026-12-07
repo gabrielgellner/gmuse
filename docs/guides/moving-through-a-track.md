@@ -84,6 +84,7 @@ keeps the phase and waits for the next 1.
 
     m a              a hot cue called a, at the deck's playhead
     ' a              back to its hot cue a
+    ` a              to hot cue a on the next bar, so a playing deck lands in time
     ]'               the next hot cue
     ['               the hot cue before
     :delmarks d      take hot cue d away — or a-d for several, or delmarks! for all but o
@@ -96,6 +97,11 @@ deck's own playhead — and loading another track clears them, unless they were 
 cues into the library with its phrase, and the track comes back with them on every load after. `:delmarks` takes them
 away as vim's does: `:delmarks d`, `:delmarks a-c x`, or `:delmarks!` for every one but `o`, the mix out that `→ out`
 and a landing count to.
+
+**A hot cue now, or on the bar.** `'a` goes there at once. `` `a `` waits for the next bar's downbeat and is there on
+it, so a cue fired on a playing deck lands in time; paused, or on a track with no grid, it goes at once, since there is
+no bar to wait for. Any motion on the `:` line takes the same: `:deck a recall b next bar`,
+`:deck a go bar 33 next phrase`, `:deck a jump -8 now`.
 
 **Jumps are remembered**, as vim's jumplist remembers them. A phrase, a bar by number, a hot cue — each notes where the
 deck was before it. `''` goes back there, and `''` again comes back, so you can flick between the outro you are cueing
