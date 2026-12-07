@@ -2408,7 +2408,13 @@ mod tests {
         use crate::model::focus::Focus;
         use crate::model::instance::{Instance, Scanned};
 
-        let page = |crates: usize| {
+        // **The same page in both, and only the crates nobody asks about differ** (#654). The
+        // artist's recordings sit in one crate either way, so the `filed in` section has the
+        // same work in both; the second library adds nineteen crates of everyone else's. Any
+        // cost they add is a scan. It used to put every recording in all twenty, so the page
+        // genuinely did more — twice as much, measured quiet — and that left only 2.5× of room
+        // for the load beside it, which twice took it past 5×.
+        let library = |others: usize| {
             let mut i = Instance::new(Id::<Device>::derived(b"laptop"));
             let scanned: Vec<Scanned> = (1..=2_000u16)
                 .map(|n| Scanned {
@@ -2426,46 +2432,77 @@ mod tests {
                 })
                 .collect();
             i.ingest(100, &scanned);
-            let recordings: Vec<_> = i.catalogue().recordings.keys().copied().collect();
-            for c in 0..crates {
-                let name = format!("crate {c}");
-                let collection = Id::<Collection>::derived(name.as_bytes());
-                for r in &recordings {
-                    i.append_fact(
-                        200,
-                        crate::facts::Fact::CollectionEntryAdded {
-                            collection,
-                            recording: *r,
-                            ord: crate::model::ord::OrdKey::first(),
-                        },
-                    );
-                }
-            }
             let l = Librarian::from_catalogue(&i.catalogue());
             let artist = *l.reference.artists.keys().next().expect("an artist");
-            let entries = l.collected.len();
-            let took = fastest(12, || {
-                std::hint::black_box(crate::model::about::of(&l, Focus::Artist(artist), &[]));
-            });
-            (entries, took)
+            // What the page asks `filed in` about: the recordings the focus covers.
+            let theirs: std::collections::HashSet<Id<Recording>> =
+                l.covers(Focus::Artist(artist)).into_iter().collect();
+            let file =
+                |i: &mut Instance,
+                 name: &str,
+                 recordings: &mut dyn Iterator<Item = Id<Recording>>| {
+                    let collection = Id::<Collection>::derived(name.as_bytes());
+                    for recording in recordings {
+                        i.append_fact(
+                            200,
+                            crate::facts::Fact::CollectionEntryAdded {
+                                collection,
+                                recording,
+                                ord: crate::model::ord::OrdKey::first(),
+                            },
+                        );
+                    }
+                };
+            file(&mut i, "theirs", &mut theirs.iter().copied());
+            let everyone: Vec<Id<Recording>> = i.catalogue().recordings.keys().copied().collect();
+            for c in 0..others {
+                let name = format!("crate {c}");
+                file(
+                    &mut i,
+                    &name,
+                    &mut everyone.iter().copied().filter(|r| !theirs.contains(r)),
+                );
+            }
+            let l = Librarian::from_catalogue(&i.catalogue());
+            (l, artist, theirs.len())
         };
+        let (bare, artist, theirs) = library(0);
+        let (filed, same, _) = library(19);
+        assert_eq!(artist, same, "the two pages are not of one artist");
 
-        let (none, bare) = page(0);
-        let (many, filed) = page(20);
-        eprintln!("\n  {none:>6} entries   artist page {bare:>9.1?}");
-        eprintln!("  {many:>6} entries   artist page {filed:>9.1?}\n");
+        // **Taken in turn**, so load beside the test falls on both sides rather than one.
+        let page = |l: &Librarian| {
+            let t = std::time::Instant::now();
+            std::hint::black_box(crate::model::about::of(l, Focus::Artist(artist), &[]));
+            t.elapsed()
+        };
+        let (mut quiet, mut crowded) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for _ in 0..30 {
+            quiet = quiet.min(page(&bare));
+            crowded = crowded.min(page(&filed));
+        }
+        let (none, many) = (bare.collected.len(), filed.collected.len());
+        eprintln!("\n  {none:>6} entries   artist page {quiet:>9.1?}");
+        eprintln!("  {many:>6} entries   artist page {crowded:>9.1?}\n");
 
-        // The instrument: there really are crates in the second one, or this is
-        // one measurement compared with itself.
-        assert_eq!(none, 0, "the bare library has crate entries");
-        assert!(many > 10_000, "only {many} entries — not enough to be felt");
-
-        // The claim. Generous, because a bench is not a stopwatch — and the
-        // regression it guards was 380×, not 3×.
+        // The instrument: the artist really is filed, the same in both, and the second library
+        // really has the others — or this is one measurement compared with itself.
+        assert!(theirs > 0, "the artist has no recordings to file");
+        assert_eq!(
+            none, theirs,
+            "the bare library holds more than the artist's crate"
+        );
         assert!(
-            filed < bare * 5,
-            "a page costs {filed:?} with {many} crate entries against {bare:?} with \
-             none — `filed_in` is scanning them"
+            many > 10 * none + 10_000,
+            "only {many} entries — not enough to be felt"
+        );
+
+        // The claim. Generous, because a bench is not a stopwatch — and the regression it
+        // guards was 380×, not 3×.
+        assert!(
+            crowded < quiet * 5,
+            "a page costs {crowded:?} with {many} crate entries against {quiet:?} with \
+             {none} — `filed_in` is scanning them"
         );
     }
 
