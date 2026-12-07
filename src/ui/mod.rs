@@ -27561,11 +27561,35 @@ mod a_pane_asks_for_a_screenful {
         named: std::cell::RefCell<Vec<CopyId>>,
         /// Every row it was then actually asked for.
         read: std::cell::RefCell<Vec<CopyId>>,
+        /// **Whether it knows each row's album without reading it** (#295), as a remote
+        /// listing holding the flat ordering does. Answered from the library directly, so
+        /// the rows it reads to answer are not counted: they stand for the walk's lines.
+        keyed: bool,
     }
 
     impl Listing for Counted<'_> {
         fn ahead(&self, ids: &[CopyId]) {
             self.named.borrow_mut().extend_from_slice(ids);
+        }
+        fn group_keys(&self, ids: &[CopyId]) -> Option<Vec<crate::model::rows::GroupKey>> {
+            use crate::shelf::SortKey;
+            if !self.keyed {
+                return None;
+            }
+            ids.iter()
+                .map(|id| {
+                    let slip = self.inner.listed(*id)?;
+                    let listed = slip.listed();
+                    Some((
+                        SortKey::already(listed.file_under),
+                        SortKey::already(listed.album),
+                        listed
+                            .disc
+                            .filter(|d| *d > 1)
+                            .map(|d| SortKey::already(&d.to_string())),
+                    ))
+                })
+                .collect()
         }
         fn listed(&self, id: CopyId) -> Option<Slip> {
             self.asked.set(self.asked.get() + 1);
@@ -27656,6 +27680,7 @@ mod a_pane_asks_for_a_screenful {
             asked: Cell::new(0),
             named: Default::default(),
             read: Default::default(),
+            keyed: false,
         };
         let ctx = Context {
             library: &counted,
@@ -27681,6 +27706,59 @@ mod a_pane_asks_for_a_screenful {
         assert!(
             asked < queued / 2,
             "asked about {asked} rows for a pane that can show about eight, out of {queued}"
+        );
+    }
+
+    /// **Album dividers from keys read only the rows that open an album** — #295. View 2 divides
+    /// the whole library by album, and found the boundaries by reading every row — 406 ms on
+    /// 9,291 rows after each rating or counted play, over the socket. With each row's keys in
+    /// hand it reads one row an album, for the header's words, and draws exactly the same rows.
+    /// The instrument is that the list really does span albums, or there is nothing to divide.
+    #[test]
+    fn album_dividers_from_keys_read_only_the_rows_that_open_an_album() {
+        let store = tests::fixture();
+        let library = tests::lib_of(&store);
+        // **In album order, as view 2 draws it**: library order interleaves albums, and every
+        // row would open one.
+        let mut ids = Listing::rows(library);
+        ids.sort_by_key(|id| {
+            let slip = library.listed(*id).expect("a row");
+            let l = slip.listed();
+            (
+                l.file_under.to_string(),
+                l.album.to_string(),
+                l.disc.unwrap_or(1),
+                l.track,
+            )
+        });
+        let listing = |keyed| Counted {
+            inner: library,
+            asked: Cell::new(0),
+            named: Default::default(),
+            read: Default::default(),
+            keyed,
+        };
+        let (reading, keyed) = (listing(false), listing(true));
+        let by_reading = crate::ui::list::rows(&reading, &ids);
+        let by_keys = crate::ui::list::rows(&keyed, &ids);
+        let headers = by_keys
+            .iter()
+            .filter(|r| matches!(r, crate::ui::list::Row::Header(_)))
+            .count();
+        assert!(
+            headers >= 2,
+            "the instrument: {headers} album(s) in the fixture"
+        );
+        assert_eq!(by_keys, by_reading, "the keys drew different rows");
+        assert!(
+            reading.asked.get() >= ids.len(),
+            "the instrument: reading found boundaries without reading every row"
+        );
+        assert_eq!(
+            keyed.asked.get(),
+            headers,
+            "read {} rows for {headers} albums",
+            keyed.asked.get()
         );
     }
 
@@ -27713,6 +27791,7 @@ mod a_pane_asks_for_a_screenful {
             asked: Cell::new(0),
             named: Default::default(),
             read: Default::default(),
+            keyed: false,
         };
         let ctx = Context {
             library: &watched,

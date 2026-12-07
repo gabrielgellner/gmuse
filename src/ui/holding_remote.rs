@@ -182,6 +182,10 @@ struct Inner {
     /// returning to the unnarrowed library slower than the walk this change removed. `OnceLock`
     /// is what allows both: filled through `&self`, and lent as a slice afterwards.
     sorted: std::sync::OnceLock<Vec<CopyId>>,
+    /// **Each row's place in the album grouping**, from the same walk — #295. The lines the
+    /// ordering arrives as carry their artist, album and disc keys, which were thrown away; kept,
+    /// a list dividing view 2 by album finds its boundaries without reading 9,000 rows.
+    groups: std::sync::OnceLock<std::collections::HashMap<CopyId, crate::model::rows::GroupKey>>,
     /// Rows already asked for, so a redraw asks about the same forty once.
     #[allow(clippy::type_complexity)]
     rows_kept: Mutex<
@@ -218,6 +222,7 @@ impl Remote {
                 said: Mutex::new(Said::default()),
                 last: Mutex::new(Last::default()),
                 sorted: std::sync::OnceLock::new(),
+                groups: std::sync::OnceLock::new(),
                 rows_kept: Mutex::new(std::collections::HashMap::new()),
             }),
         };
@@ -236,13 +241,25 @@ impl Remote {
             {
                 map.insert("view".into(), view.into());
             }
-            walk(&self.inner.client, base)
+            let mut groups = std::collections::HashMap::new();
+            let ids = walk(&self.inner.client, base)
                 .into_iter()
                 .filter_map(|n| match n {
-                    Node::Track { id, .. } => Some(id),
+                    Node::Track {
+                        id,
+                        artist,
+                        album,
+                        disc,
+                        ..
+                    } => {
+                        groups.insert(id, (artist, album, disc));
+                        Some(id)
+                    }
                     _ => None,
                 })
-                .collect()
+                .collect();
+            let _ = self.inner.groups.set(groups);
+            ids
         })
     }
 
@@ -670,6 +687,12 @@ impl crate::model::rows::Listing for Remote {
     /// and doing it a row at a time cost 198 ms a keystroke in view 4.
     fn ahead(&self, ids: &[CopyId]) {
         self.warm(ids);
+    }
+
+    /// From the flat ordering's walk, when it has been made — never paging it in to answer.
+    fn group_keys(&self, ids: &[CopyId]) -> Option<Vec<crate::model::rows::GroupKey>> {
+        let groups = self.inner.groups.get()?;
+        ids.iter().map(|id| groups.get(id).cloned()).collect()
     }
 
     /// **One trip for the pairing** — #261.

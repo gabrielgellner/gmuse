@@ -68,6 +68,9 @@ fn boundaries(lib: &dyn Listing, ids: &[CopyId], artist_only: bool) -> Vec<usize
 /// selection already says which album it is, and a lone divider at the top is
 /// just a wasted line.
 pub fn rows(lib: &dyn Listing, ids: &[CopyId]) -> Vec<Row> {
+    if let Some(keys) = lib.group_keys(ids) {
+        return rows_by_keys(lib, ids, &keys);
+    }
     let (albums, artists) = lib.spread(ids);
     if albums < 2 {
         return ids.iter().copied().map(Row::Track).collect();
@@ -106,6 +109,66 @@ pub fn rows(lib: &dyn Listing, ids: &[CopyId]) -> Vec<Row> {
     }
     out
 }
+
+/// **The same rows, from keys the listing already holds** — #295.
+///
+/// Boundaries and the album and artist counts come from the keys; only the row that opens each
+/// album is read, for the header's words, and those in chunks smaller than a remote listing's
+/// row cache — read all at once, the read-ahead evicted its own rows and every one was a trip.
+/// View 2 regrouped this way after every rating and every counted play: 406 ms, measured, for
+/// 9,291 rows on the engine reading each.
+fn rows_by_keys(
+    lib: &dyn Listing,
+    ids: &[CopyId],
+    keys: &[crate::model::rows::GroupKey],
+) -> Vec<Row> {
+    let albums: std::collections::HashSet<(&str, &str)> = keys
+        .iter()
+        .map(|(a, b, _)| (a.as_str(), b.as_str()))
+        .collect();
+    if albums.len() < 2 {
+        return ids.iter().copied().map(Row::Track).collect();
+    }
+    let artists: std::collections::HashSet<&str> =
+        keys.iter().map(|(a, _, _)| a.as_str()).collect();
+    let multi_artist = artists.len() > 1;
+    // Where an album, or a disc of one, starts — and whether its artist did too.
+    let opens: Vec<(usize, bool)> = (0..ids.len())
+        .filter_map(|i| {
+            let here = &keys[i];
+            match i.checked_sub(1).map(|j| &keys[j]) {
+                None => Some((i, true)),
+                Some(was) if was != here => Some((i, was.0 != here.0)),
+                Some(_) => None,
+            }
+        })
+        .collect();
+    let mut headers = std::collections::HashMap::with_capacity(opens.len());
+    for chunk in opens.chunks(HEADERS_AT_ONCE) {
+        let named: Vec<CopyId> = chunk.iter().map(|(i, _)| ids[*i]).collect();
+        lib.ahead(&named);
+        for (i, artist_changed) in chunk {
+            if let Some(listed) = lib.listed(ids[*i]) {
+                headers.insert(
+                    *i,
+                    header_text(&listed.listed(), multi_artist && *artist_changed),
+                );
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(ids.len() + headers.len());
+    for (i, id) in ids.iter().enumerate() {
+        if let Some(header) = headers.remove(&i) {
+            out.push(Row::Header(header));
+        }
+        out.push(Row::Track(*id));
+    }
+    out
+}
+
+/// **How many album openers are read at once** — #295: under a remote listing's row cache (500),
+/// which clears rather than evicts when a read would overflow it.
+const HEADERS_AT_ONCE: usize = 200;
 
 /// The artist is only worth repeating when it changes — in a tree's track pane
 /// it is fixed, and printing it on every divider is noise.
