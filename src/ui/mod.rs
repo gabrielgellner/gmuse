@@ -325,15 +325,6 @@ impl Windows {
         index == self.focused
     }
 
-    /// The window that does **not** have the keys, if there is one.
-    pub fn unfocused_mut(&mut self) -> Option<&mut Window> {
-        if !self.is_split() {
-            return None;
-        }
-        let other = (self.focused + 1) % self.windows.len();
-        self.windows.get_mut(other)
-    }
-
     /// Move the keys to the first window this describes. False when none does,
     /// and then the focus has not moved.
     pub fn focus_where(&mut self, which: impl FnMut(&Window) -> bool) -> bool {
@@ -381,6 +372,24 @@ impl Windows {
         self.size = size;
         self.windows.push(other);
         true
+    }
+
+    /// **Open `other` beside the focused window, in its own shape** — #300.
+    ///
+    /// A split when there is one window; when there are two, the one without the keys is
+    /// **replaced**, axis and size included. `gq` and `<leader>K` used to set only the other
+    /// window's view, so the panel opened in the queue's ten rows along the bottom, and the
+    /// queue in the panel's half of the width. An axis and a size are part of "open this
+    /// here", and nothing remembers them for later: `^w s` and `^w v` name their own.
+    ///
+    /// The window kept goes first and the new one second, as a split puts them — the size is
+    /// the second's, so a queue opened beside a focused second window is still at the bottom.
+    pub fn open_beside(&mut self, axis: Axis, other: Window, size: Option<u16>) {
+        let keep = self.windows[self.focused];
+        self.windows = vec![keep, other];
+        self.focused = 0;
+        self.axis = axis;
+        self.size = size;
     }
 
     /// Back to one pane: the focused one, wherever it was on screen.
@@ -5079,18 +5088,18 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                     // Every window is the panel, so there is no list to keep.
                     ui.notify("nothing beside it to keep — `g<Tab>` first".to_string());
                 }
-            } else if let Some(other) = ui.windows.unfocused_mut() {
-                other.view = View::Info;
-                ui.notify("info beside".to_string());
             } else {
+                // **Beside, an even split** — whatever the other window was, the queue's
+                // strip along the bottom included (#300).
                 let here = *ui.windows.focused();
-                ui.windows.split(
+                ui.windows.open_beside(
                     Axis::Vertical,
                     Window {
                         view: View::Info,
                         levels: here.levels,
                         previous: here.view,
                     },
+                    None,
                 );
                 ui.notify("info beside".to_string());
             }
@@ -5106,16 +5115,14 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 } else {
                     ui.notify("nothing beside it to keep — `g<Tab>` first".to_string());
                 }
-            } else if let Some(other) = ui.windows.unfocused_mut() {
-                other.view = View::Queue;
-                ui.notify("up next".to_string());
             } else {
                 let here = *ui.windows.focused();
                 // **Sized, not halved.** A glance at the programme is vim's
                 // `:copen` — and the height is the same function the bespoke
-                // panel used, which is the whole of what it knew (#284).
+                // panel used, which is the whole of what it knew (#284). Along the
+                // bottom whatever the other window was, the panel's half included (#300).
                 let rows = queue_panel_height(up_next(ui, ctx).len());
-                ui.windows.split_sized(
+                ui.windows.open_beside(
                     Axis::Horizontal,
                     Window {
                         view: View::Queue,
@@ -25600,6 +25607,65 @@ pub(crate) mod tests {
     }
 
     // ---- the up-next projection (#56) -------------------------------------
+
+    /// **`gq` and `<leader>K` each open in their own shape, whichever was open** — #300. With
+    /// the queue along the bottom, `<leader>K` put the panel in its ten rows; with the panel
+    /// beside, `gq` put the queue in half the width. The views were right both ways, which is
+    /// why an assertion about `view` never saw it — so this asserts the axis and the size: the
+    /// panel an even split across, the queue a strip along the bottom. The instrument is that
+    /// the first toggle really did split the other way.
+    #[test]
+    fn the_queue_and_the_panel_each_open_in_their_own_shape() {
+        let store = big_fixture(8);
+        let ctx = ctx_of(&store);
+        let even = vec![Constraint::Percentage(50), Constraint::Percentage(50)];
+        let strip = |ui: &Ui| {
+            matches!(
+                ui.windows.constraints(40)[..],
+                [Constraint::Min(1), Constraint::Length(rows)] if rows > 0 && rows < 20
+            )
+        };
+
+        // The queue along the bottom, then the panel.
+        let mut ui = ui_of(&store, true);
+        ui.set_view(View::Tree);
+        press(&mut ui, &ctx, "g q");
+        assert_eq!(
+            ui.windows.axis(),
+            Axis::Horizontal,
+            "the instrument: gq split"
+        );
+        assert!(strip(&ui), "the instrument: the queue is not a strip");
+        press(&mut ui, &ctx, "<leader> K");
+        let views: Vec<View> = ui.windows.all().iter().map(|w| w.view).collect();
+        assert_eq!(views, [View::Tree, View::Info]);
+        assert_eq!(
+            ui.windows.axis(),
+            Axis::Vertical,
+            "the panel is along the bottom"
+        );
+        assert_eq!(
+            ui.windows.constraints(40),
+            even,
+            "the panel is in the queue's rows"
+        );
+
+        // The panel beside, then the queue.
+        let mut ui = ui_of(&store, true);
+        ui.set_view(View::Tree);
+        press(&mut ui, &ctx, "<leader> K");
+        assert_eq!(ui.windows.axis(), Axis::Vertical, "the instrument: K split");
+        assert_eq!(
+            ui.windows.constraints(40),
+            even,
+            "the instrument: K is uneven"
+        );
+        press(&mut ui, &ctx, "g q");
+        let views: Vec<View> = ui.windows.all().iter().map(|w| w.view).collect();
+        assert_eq!(views, [View::Tree, View::Queue]);
+        assert_eq!(ui.windows.axis(), Axis::Horizontal, "the queue is beside");
+        assert!(strip(&ui), "the queue is half the width, not a strip");
+    }
 
     /// View 4 shows what would play next, not just what was queued — the queue
     /// first, then the pool's own order, with a divider between them.
