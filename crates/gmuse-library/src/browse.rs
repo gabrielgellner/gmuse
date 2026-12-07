@@ -109,6 +109,13 @@ pub enum Node {
         /// written except here — and a client re-deriving that rule is a second copy of it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stands_for: Option<String>,
+        /// **Its album, in a flat list** — #295. A flat line has no path, so its keys above are
+        /// empty, and a client dividing the list by album had to read every row to find where
+        /// one starts: 406 ms on the live library after every rating. The flat list is the tree
+        /// read in order, so the shelf knows; this says it, with the header's words. `None`
+        /// in a tree, whose album lines are drawn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heading: Option<crate::model::rows::Grouped>,
         /// **This track is the whole of its group, so the group is not drawn**
         /// — #135. It sits where its album row would have been.
         ///
@@ -342,6 +349,17 @@ fn walk(lib: &Shelf, folds: &Expansion<SortKey>, unfolded: bool, upto: usize) ->
         // the code that chose its levels, and a grouped tree answered to a flat question looks
         // exactly like a correct one until you count the rows. `Shelf` has known its own levels
         // since #97 and nothing had asked it.
+        // **Flat is still grouped underneath** (`Shelf::grouped`), so each line can say its
+        // album (#295) — found once a walk, from the tree it was read out of.
+        let mut placed: std::collections::HashMap<CopyId, (&SortKey, &SortKey)> =
+            std::collections::HashMap::new();
+        for (artist_key, albums) in lib.artists() {
+            for (album_key, ids) in albums {
+                for id in ids {
+                    placed.insert(*id, (artist_key, album_key));
+                }
+            }
+        }
         return lib
             .sorted()
             .iter()
@@ -350,7 +368,21 @@ fn walk(lib: &Shelf, folds: &Expansion<SortKey>, unfolded: bool, upto: usize) ->
                 // **No path, because there is no tree to have one in.** `alone` is true for
                 // the same reason: nothing groups it, so nothing could be opened to reveal it.
                 let nowhere = crate::model::sortkey::sort_key("", false);
-                track(lib, &nowhere, &nowhere, None, *id, true)
+                let mut line = track(lib, &nowhere, &nowhere, None, *id, true);
+                if let (Node::Track { heading, .. }, Some((artist, album))) =
+                    (&mut line, placed.get(id))
+                {
+                    *heading = Some(crate::model::rows::Grouped {
+                        artist: (*artist).clone(),
+                        album: (*album).clone(),
+                        disc: lib.disc_of(*id),
+                        named: Some((
+                            lib.artist_name(artist).to_string(),
+                            lib.album_name(artist, album).to_string(),
+                        )),
+                    });
+                }
+                line
             })
             .collect();
     }
@@ -478,6 +510,7 @@ fn track(
     let title = line.map(|l| l.title.clone()).unwrap_or_default();
     Node::Track {
         stands_for: alone.then(|| named(lib, artist, album, &title)).flatten(),
+        heading: None,
         artist: artist.clone(),
         album: album.clone(),
         disc,
@@ -1085,6 +1118,65 @@ mod tests {
         add("/m/z3.mp3", "Zzz Band", "Later", "Birthday", Some(2));
         add("/m/z4.mp3", "Zzz Band", "Later", "Yer Blues", Some(2));
         Shelf::rebuild(&crate::fixture::from_holdings(&s), true)
+    }
+
+    /// **A flat list's lines say their album** — #295. A flat line has no path, so its keys
+    /// are empty; view 2 took those for each line's album, saw one album, and drew no headers.
+    /// Every line must carry a heading, the keys must tell the three albums apart and the
+    /// second disc from the first, and the words must be the album's own. The instrument is
+    /// that the flat list really is flat — its lines' own keys empty — or the heading is not
+    /// what is being read.
+    #[test]
+    fn a_flat_lists_lines_say_their_album() {
+        let mut s = Scan::new();
+        let mut add = |path: &str, artist: &str, album: &str, title: &str, disc: Option<u32>| {
+            s.upsert(Track {
+                path: PathBuf::from(path),
+                artist: Some(artist.into()),
+                album: Some(album.into()),
+                title: Some(title.into()),
+                discnumber: disc,
+                disc_total: disc.map(|_| 2),
+                ..Default::default()
+            });
+        };
+        add("/m/a1.mp3", "Aaa Band", "First", "Opener", None);
+        add("/m/a2.mp3", "Aaa Band", "First", "Second Track", None);
+        add("/m/m1.mp3", "Mmm Band", "Middle", "In Between", None);
+        add("/m/z1.mp3", "Zzz Band", "Later", "Dear Prudence", Some(1));
+        add("/m/z3.mp3", "Zzz Band", "Later", "Birthday", Some(2));
+        let l = crate::fixture::from_holdings(&s);
+        let members = crate::model::rows::Listing::rows(&l).into_iter().collect();
+        let flat = Shelf::grouped(&l, members, crate::shelf::Levels::Flat, false);
+        let lines = walk(&flat, &Expansion::default(), true, usize::MAX);
+        assert_eq!(lines.len(), 5, "the instrument: not every track is a line");
+        let headings: Vec<crate::model::rows::Grouped> = lines
+            .iter()
+            .map(|line| match line {
+                Node::Track { album, heading, .. } => {
+                    assert!(
+                        album.as_str().is_empty(),
+                        "the instrument: a flat line has a path"
+                    );
+                    heading.clone().expect("a flat line with no heading")
+                }
+                other => panic!("a flat list drew {other:?}"),
+            })
+            .collect();
+        let albums: std::collections::HashSet<_> = headings
+            .iter()
+            .map(|h| (h.artist.clone(), h.album.clone()))
+            .collect();
+        assert_eq!(albums.len(), 3, "the headings do not tell the albums apart");
+        assert_eq!(
+            headings[0].named,
+            Some(("Aaa Band".to_string(), "First".to_string())),
+            "not the album's own words"
+        );
+        assert!(
+            !headings[3].same_header(&headings[4]),
+            "the second disc is under the first's header"
+        );
     }
 
     fn shut() -> Expansion<SortKey> {

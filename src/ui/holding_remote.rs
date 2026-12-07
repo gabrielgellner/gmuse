@@ -185,7 +185,7 @@ struct Inner {
     /// **Each row's place in the album grouping**, from the same walk — #295. The lines the
     /// ordering arrives as carry their artist, album and disc keys, which were thrown away; kept,
     /// a list dividing view 2 by album finds its boundaries without reading 9,000 rows.
-    groups: std::sync::OnceLock<std::collections::HashMap<CopyId, crate::model::rows::GroupKey>>,
+    groups: std::sync::OnceLock<std::collections::HashMap<CopyId, crate::model::rows::Grouped>>,
     /// Rows already asked for, so a redraw asks about the same forty once.
     #[allow(clippy::type_complexity)]
     rows_kept: Mutex<
@@ -245,14 +245,12 @@ impl Remote {
             let ids = walk(&self.inner.client, base)
                 .into_iter()
                 .filter_map(|n| match n {
-                    Node::Track {
-                        id,
-                        artist,
-                        album,
-                        disc,
-                        ..
-                    } => {
-                        groups.insert(id, (artist, album, disc));
+                    Node::Track { id, heading, .. } => {
+                        // **Only a line that says its album is grouped by it** — a flat line's
+                        // own keys are empty, and taking them for the album drew no headers.
+                        if let Some(heading) = heading {
+                            groups.insert(id, heading);
+                        }
                         Some(id)
                     }
                     _ => None,
@@ -690,7 +688,7 @@ impl crate::model::rows::Listing for Remote {
     }
 
     /// From the flat ordering's walk, when it has been made — never paging it in to answer.
-    fn group_keys(&self, ids: &[CopyId]) -> Option<Vec<crate::model::rows::GroupKey>> {
+    fn group_keys(&self, ids: &[CopyId]) -> Option<Vec<crate::model::rows::Grouped>> {
         let groups = self.inner.groups.get()?;
         ids.iter().map(|id| groups.get(id).cloned()).collect()
     }

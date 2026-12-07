@@ -464,13 +464,30 @@ pub struct Subject<'a> {
     pub recording: Option<crate::model::id::Id<crate::model::entity::Recording>>,
 }
 
-/// **A row's place in the album grouping** — #295: its artist's key, its album's, and its
-/// disc's where one is drawn. Keys, so two rows compare without either being read.
-pub type GroupKey = (
-    crate::model::sortkey::SortKey,
-    crate::model::sortkey::SortKey,
-    Option<crate::model::sortkey::SortKey>,
-);
+/// **A row's place in the album grouping** — #295: its artist's key, its album's and its disc,
+/// so two rows compare without either being read; and, where the listing has them, the words
+/// a header for it says — who it files under and the album's name — so the row that opens an
+/// album need not be read either.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Grouped {
+    pub artist: crate::model::sortkey::SortKey,
+    pub album: crate::model::sortkey::SortKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc: Option<u16>,
+    /// `(file under, album)`, as a header writes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<(String, String)>,
+}
+
+impl Grouped {
+    /// **Whether two rows are under one header** — the same album, and the same disc of it;
+    /// no disc is disc 1, as a header counts.
+    pub fn same_header(&self, other: &Grouped) -> bool {
+        self.artist == other.artist
+            && self.album == other.album
+            && self.disc.unwrap_or(1) == other.disc.unwrap_or(1)
+    }
+}
 
 pub trait Listing {
     /// **What the library says about one row, written out** — #261.
@@ -671,7 +688,7 @@ pub trait Listing {
     /// reads only the rows that open one, for the header's words; without them it reads every
     /// row. A listing over a socket that has the flat ordering in hand has these for free: the
     /// ordering arrives as lines that carry them.
-    fn group_keys(&self, ids: &[CopyId]) -> Option<Vec<GroupKey>> {
+    fn group_keys(&self, ids: &[CopyId]) -> Option<Vec<Grouped>> {
         let _ = ids;
         None
     }

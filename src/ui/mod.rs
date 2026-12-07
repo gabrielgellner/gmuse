@@ -10922,9 +10922,8 @@ fn draw_track_list(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, sp
                     spec.ids.last().copied(),
                     true,
                 );
-                // One trip rather than one per row (#261), and now once per list rather than
-                // once per frame.
-                ctx.library.ahead(spec.ids);
+                // Once per list rather than once per frame; `list::rows` names what it will read
+                // ahead of reading it (#261) — every row, or with the keys none (#295).
                 let built = std::rc::Rc::new(list::rows(ctx.library, spec.ids));
                 ui.grouped.replace(Some((key, std::rc::Rc::clone(&built))));
                 built
@@ -27562,32 +27561,30 @@ mod a_pane_asks_for_a_screenful {
         /// Every row it was then actually asked for.
         read: std::cell::RefCell<Vec<CopyId>>,
         /// **Whether it knows each row's album without reading it** (#295), as a remote
-        /// listing holding the flat ordering does. Answered from the library directly, so
-        /// the rows it reads to answer are not counted: they stand for the walk's lines.
-        keyed: bool,
+        /// listing holding the flat ordering does — `Some(true)` with the header's words too.
+        /// Answered from the library directly, so the rows it reads to answer are not counted:
+        /// they stand for the walk's lines.
+        keyed: Option<bool>,
     }
 
     impl Listing for Counted<'_> {
         fn ahead(&self, ids: &[CopyId]) {
             self.named.borrow_mut().extend_from_slice(ids);
         }
-        fn group_keys(&self, ids: &[CopyId]) -> Option<Vec<crate::model::rows::GroupKey>> {
+        fn group_keys(&self, ids: &[CopyId]) -> Option<Vec<crate::model::rows::Grouped>> {
             use crate::shelf::SortKey;
-            if !self.keyed {
-                return None;
-            }
+            let with_words = self.keyed?;
             ids.iter()
                 .map(|id| {
                     let slip = self.inner.listed(*id)?;
                     let listed = slip.listed();
-                    Some((
-                        SortKey::already(listed.file_under),
-                        SortKey::already(listed.album),
-                        listed
-                            .disc
-                            .filter(|d| *d > 1)
-                            .map(|d| SortKey::already(&d.to_string())),
-                    ))
+                    Some(crate::model::rows::Grouped {
+                        artist: SortKey::already(listed.file_under),
+                        album: SortKey::already(listed.album),
+                        disc: listed.disc.and_then(|d| u16::try_from(d).ok()),
+                        named: with_words
+                            .then(|| (listed.file_under.to_string(), listed.album.to_string())),
+                    })
                 })
                 .collect()
         }
@@ -27680,7 +27677,7 @@ mod a_pane_asks_for_a_screenful {
             asked: Cell::new(0),
             named: Default::default(),
             read: Default::default(),
-            keyed: false,
+            keyed: None,
         };
         let ctx = Context {
             library: &counted,
@@ -27738,9 +27735,10 @@ mod a_pane_asks_for_a_screenful {
             read: Default::default(),
             keyed,
         };
-        let (reading, keyed) = (listing(false), listing(true));
+        let (reading, keyed, said) = (listing(None), listing(Some(false)), listing(Some(true)));
         let by_reading = crate::ui::list::rows(&reading, &ids);
         let by_keys = crate::ui::list::rows(&keyed, &ids);
+        let by_words = crate::ui::list::rows(&said, &ids);
         let headers = by_keys
             .iter()
             .filter(|r| matches!(r, crate::ui::list::Row::Header(_)))
@@ -27760,6 +27758,10 @@ mod a_pane_asks_for_a_screenful {
             "read {} rows for {headers} albums",
             keyed.asked.get()
         );
+        // **With the header's words as well, nothing is read** — the flat ordering's lines
+        // carry them.
+        assert_eq!(by_words, by_reading, "the words drew different rows");
+        assert_eq!(said.asked.get(), 0, "read rows the keys had already named");
     }
 
     /// **A pane names its window before it reads it** — #261.
@@ -27791,7 +27793,7 @@ mod a_pane_asks_for_a_screenful {
             asked: Cell::new(0),
             named: Default::default(),
             read: Default::default(),
-            keyed: false,
+            keyed: None,
         };
         let ctx = Context {
             library: &watched,

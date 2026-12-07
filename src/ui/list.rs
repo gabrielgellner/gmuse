@@ -71,6 +71,10 @@ pub fn rows(lib: &dyn Listing, ids: &[CopyId]) -> Vec<Row> {
     if let Some(keys) = lib.group_keys(ids) {
         return rows_by_keys(lib, ids, &keys);
     }
+    // **Every row is about to be read, so it is named first** — one trip rather than one per row
+    // (#261). Only here: with the keys, a read-ahead of the whole list was the 120 ms left
+    // after #295's first step, fetching 9,291 rows nothing then read.
+    lib.ahead(ids);
     let (albums, artists) = lib.spread(ids);
     if albums < 2 {
         return ids.iter().copied().map(Row::Track).collect();
@@ -112,25 +116,25 @@ pub fn rows(lib: &dyn Listing, ids: &[CopyId]) -> Vec<Row> {
 
 /// **The same rows, from keys the listing already holds** — #295.
 ///
-/// Boundaries and the album and artist counts come from the keys; only the row that opens each
-/// album is read, for the header's words, and those in chunks smaller than a remote listing's
-/// row cache — read all at once, the read-ahead evicted its own rows and every one was a trip.
-/// View 2 regrouped this way after every rating and every counted play: 406 ms, measured, for
-/// 9,291 rows on the engine reading each.
+/// Boundaries and the album and artist counts come from the keys. A header's words come with
+/// them where the listing has those — a remote listing does, from the flat ordering's walk —
+/// and otherwise from the row that opens each album, read two hundred at a time, under a remote
+/// listing's row cache: read all at once, the read-ahead evicted its own rows and every one was
+/// a trip. View 2 regrouped by reading every row after each rating and counted play: 406 ms,
+/// measured, for 9,291 rows over the socket.
 fn rows_by_keys(
     lib: &dyn Listing,
     ids: &[CopyId],
-    keys: &[crate::model::rows::GroupKey],
+    keys: &[crate::model::rows::Grouped],
 ) -> Vec<Row> {
     let albums: std::collections::HashSet<(&str, &str)> = keys
         .iter()
-        .map(|(a, b, _)| (a.as_str(), b.as_str()))
+        .map(|k| (k.artist.as_str(), k.album.as_str()))
         .collect();
     if albums.len() < 2 {
         return ids.iter().copied().map(Row::Track).collect();
     }
-    let artists: std::collections::HashSet<&str> =
-        keys.iter().map(|(a, _, _)| a.as_str()).collect();
+    let artists: std::collections::HashSet<&str> = keys.iter().map(|k| k.artist.as_str()).collect();
     let multi_artist = artists.len() > 1;
     // Where an album, or a disc of one, starts — and whether its artist did too.
     let opens: Vec<(usize, bool)> = (0..ids.len())
@@ -138,13 +142,33 @@ fn rows_by_keys(
             let here = &keys[i];
             match i.checked_sub(1).map(|j| &keys[j]) {
                 None => Some((i, true)),
-                Some(was) if was != here => Some((i, was.0 != here.0)),
+                Some(was) if !was.same_header(here) => Some((i, was.artist != here.artist)),
                 Some(_) => None,
             }
         })
         .collect();
     let mut headers = std::collections::HashMap::with_capacity(opens.len());
-    for chunk in opens.chunks(HEADERS_AT_ONCE) {
+    // **Said, where the keys came with their words**: nothing to read.
+    let unsaid: Vec<(usize, bool)> = opens
+        .iter()
+        .copied()
+        .filter(|(i, artist_changed)| match &keys[*i].named {
+            Some((file_under, album)) => {
+                headers.insert(
+                    *i,
+                    header_words(
+                        file_under,
+                        album,
+                        keys[*i].disc.map(u32::from),
+                        multi_artist && *artist_changed,
+                    ),
+                );
+                false
+            }
+            None => true,
+        })
+        .collect();
+    for chunk in unsaid.chunks(HEADERS_AT_ONCE) {
         let named: Vec<CopyId> = chunk.iter().map(|(i, _)| ids[*i]).collect();
         lib.ahead(&named);
         for (i, artist_changed) in chunk {
@@ -173,12 +197,18 @@ const HEADERS_AT_ONCE: usize = 200;
 /// The artist is only worth repeating when it changes — in a tree's track pane
 /// it is fixed, and printing it on every divider is noise.
 fn header_text(listed: &crate::model::rows::Listed<'_>, include_artist: bool) -> String {
+    header_words(listed.file_under, listed.album, listed.disc, include_artist)
+}
+
+/// A header from its words: the album, after who it files under when that is worth saying,
+/// and its disc past the first.
+fn header_words(file_under: &str, album: &str, disc: Option<u32>, include_artist: bool) -> String {
     let mut text = if include_artist {
-        format!("{} — {}", listed.file_under, listed.album)
+        format!("{file_under} — {album}")
     } else {
-        listed.album.to_string()
+        album.to_string()
     };
-    if let Some(disc) = listed.disc
+    if let Some(disc) = disc
         && disc > 1
     {
         text.push_str(&format!(" (disc {disc})"));
