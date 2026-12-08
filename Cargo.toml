@@ -24,6 +24,8 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Gabriel's MUSical Experience"
 repository = "https://github.com/gabrielgellner/gmuse"
+homepage = "https://gabrielgellner.github.io/gmuse/"
+documentation = "https://gabrielgellner.github.io/gmuse/"
 
 [lib]
 name = "gmuse"
