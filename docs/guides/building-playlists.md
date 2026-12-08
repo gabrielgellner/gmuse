@@ -68,3 +68,8 @@ gather first, name it only once it has earned a name.
 
 Playlists are `.m3u8` files in `<data_dir>/playlists`, with paths relative to the file. Anything else can read them, and
 one dropped into that directory from another program simply appears.
+
+    :export ~/Desktop/mix.m3u8
+
+writes the open playlist somewhere else — a stick, another program's folder — with its paths relative to where it is
+written. A track this machine does not hold has no path to write, so it is left out and counted.

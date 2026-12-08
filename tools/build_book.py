@@ -170,6 +170,13 @@ INTERACTION = [
                 source="guides",
             ),
             Doc(
+                file="running-gmuse.md",
+                title="Running gmuse",
+                standing="**A guide.** The engine that keeps playing when the view closes, coming back where it "
+                "was, the media keys, and asking the engine from a shell or a status bar.",
+                source="guides",
+            ),
+            Doc(
                 file="the-library-tree.md",
                 title="The library tree",
                 standing="**A guide.** One pane holding artists, their albums, and the tracks of "
@@ -200,6 +207,13 @@ INTERACTION = [
                 file="what-the-library-says.md",
                 title="What the library says",
                 standing="**A guide.** Reading and editing what the library holds about a track.",
+                source="guides",
+            ),
+            Doc(
+                file="adding-music.md",
+                title="Adding music",
+                standing="**A guide.** Bringing music into the library with `shelf import`, and the passes "
+                "before and after it.",
                 source="guides",
             ),
             Doc(
