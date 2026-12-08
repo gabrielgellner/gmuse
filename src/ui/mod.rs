@@ -974,6 +974,11 @@ pub struct Ui {
     /// found it: the loop wakes for that moment rather than its fixed tick, so a frame that
     /// moves moves one column, when it is due. Cleared before each draw.
     pub next_step: std::cell::Cell<Option<Instant>>,
+    /// **The same step as seconds from the frame's own moment** — #666. `next_step` is an
+    /// instant, and reading it back means subtracting a later `Instant::now()`, which loses the
+    /// time between the two: on a busy machine more than the 3 ms a test of the step allows.
+    /// The number the frame worked out has no clock in it. Cleared with `next_step`.
+    pub step_after: std::cell::Cell<Option<f64>>,
     /// **Each deck strip's whole-track picture, as last drawn** (#530), for its line cells to be
     /// cut from.
     pub strip_pictures: std::cell::RefCell<[Option<(u64, graphics::Picture)>; 2]>,
@@ -1121,6 +1126,7 @@ impl Ui {
             in_time: std::cell::RefCell::default(),
             strip_pictures: std::cell::RefCell::default(),
             next_step: std::cell::Cell::new(None),
+            step_after: std::cell::Cell::new(None),
             editor_zoom: std::cell::Cell::default(),
             editor_map: std::cell::RefCell::default(),
             editor_peaks: std::cell::RefCell::default(),
@@ -1426,6 +1432,9 @@ impl Ui {
         let due = Instant::now() + Duration::from_secs_f64(after);
         let soonest = self.next_step.get().map_or(due, |held| held.min(due));
         self.next_step.set(Some(soonest));
+        self.step_after.set(Some(
+            self.step_after.get().map_or(after, |held| held.min(after)),
+        ));
     }
 
     /// The keymap a key is looked up in: the mode's when there is one,
@@ -1726,6 +1735,7 @@ where
             ui.cell = waveform::Cell::of_window(size.columns, size.rows, size.width, size.height);
         }
         ui.next_step.set(None);
+        ui.step_after.set(None);
         frame(terminal, ui, ctx)?;
         let drew = began.elapsed();
         let page = ui.page_cost.take();
@@ -17540,6 +17550,7 @@ pub(crate) mod tests {
         // Deck a's two waveform rows, under the panel's title.
         let rows = |ui: &Ui| {
             ui.next_step.set(None);
+            ui.step_after.set(None);
             let out = render(ui, &ctx, 130, 34);
             let lines: Vec<&str> = out.lines().collect();
             let top = lines
@@ -17548,16 +17559,16 @@ pub(crate) mod tests {
                 .expect("no panel");
             (
                 lines[top + 1].to_string() + lines[top + 2],
-                ui.next_step.get(),
+                ui.step_after.get(),
             )
         };
         for start in [12.0, 12.013, 12.031] {
             at(start);
             let (before, due) = rows(&ui);
-            let after = due
-                .expect("a playing deck named no step")
-                .saturating_duration_since(Instant::now())
-                .as_secs_f64();
+            // **The seconds the frame worked out, not an instant read back** (#666): a clock read
+            // here lost the time since the frame, and on a busy runner that was more than the
+            // 3 ms either side the claim is made across.
+            let after = due.expect("a playing deck named no step");
             at(start + (after - 0.003).max(0.0) * 1.04);
             assert_eq!(rows(&ui).0, before, "it stepped before the moment it named");
             at(start + (after + 0.003) * 1.04);
@@ -17578,6 +17589,7 @@ pub(crate) mod tests {
         press(&mut ui, &ctx, "z z");
         let page = |ui: &Ui| {
             ui.next_step.set(None);
+            ui.step_after.set(None);
             let out = render(ui, &ctx, 130, 20);
             assert!(!out.contains("in time"), "the panel is drawn:\n{out}");
             let lines: Vec<&str> = out.lines().collect();
@@ -17589,15 +17601,15 @@ pub(crate) mod tests {
                 .iter()
                 .map(|l| l.chars().take(100).collect::<String>())
                 .collect();
-            (wave, ui.next_step.get())
+            (wave, ui.step_after.get())
         };
         for start in [20.0, 20.02, 20.05, 20.09] {
             at(start);
             let (before, due) = page(&ui);
-            let after = due
-                .expect("a playing deck named no step")
-                .saturating_duration_since(Instant::now())
-                .as_secs_f64();
+            // **The seconds the frame worked out, not an instant read back** (#666): a clock read
+            // here lost the time since the frame, and on a busy runner that was more than the
+            // 3 ms either side the claim is made across.
+            let after = due.expect("a playing deck named no step");
             at(start + (after - 0.003).max(0.0) * 1.04);
             assert_eq!(
                 page(&ui).0,
