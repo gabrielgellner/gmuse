@@ -67,7 +67,7 @@ takes you there.
 It works anywhere with rows and a cursor: the library tree, a flat list, a playlist, the queue, and the info panel. The
 guides are prose and scroll instead.
 
-**`/` searches the whole view, not only what is open.** A closed fold still holds its rows, exactly as a closed fold in
+**`/` searches the whole view, closed folds included.** A closed fold still holds its rows, exactly as a closed fold in
 vim still holds its lines — so `/malibu` with every artist shut finds the album and opens the way to it. Abandoning with
 `escape` closes again whatever the search opened: the search never happened, and that includes what it revealed.
 
@@ -143,8 +143,8 @@ the same key three notations deep — `Cmin` on some files, open-key `4m` on oth
 its own comment says `F#m`. They are spellings of one thing, so `Cmin`, `8A` and `Am` do not become three different
 keys. Ask for it by its conventional name.
 
-**It is a claim, not a reading.** Two key detectors disagree about a track as readily as two taggers disagree about a
-genre, so a key carries who said it and can be corrected without the next import undoing you.
+**A key is a claim, with who made it.** Two key detectors disagree about a track as readily as two taggers disagree
+about a genre, so a key carries who said it and can be corrected without the next import undoing you.
 
 ## How much of a record you have
 
@@ -196,7 +196,7 @@ The hierarchy is curated outside the player — `gmuse-tools genre hierarchy`, t
 239 genre terms collapse to 27 at level 1, and the ones that stay are the ones nobody has decided: `Gospel` is Folk and
 Blues and Funk depending on the record.
 
-## Counts under a multi-valued level do not sum
+## Counts under a multi-valued level overlap
 
 A track with three genres is under three nodes. So the count in the status line reads as _groups a track is under_, and
 never as a partition of the library:
@@ -229,8 +229,7 @@ Simple things inline; composed things in an editor.
     :edit                   open the whole query in $EDITOR
 
 `:edit` writes the composed view out one term to a line, opens it in `$VISUAL` or `$EDITOR`, and reads it back when you
-save. It is **the same text** the `:` line takes — not a save format, not a form. Two things the one-line version has
-nowhere to put:
+save. It is **the same text** the `:` line takes. Two things the one-line version has nowhere to put:
 
     # the ones I actually reach for
     in="Dance"
@@ -275,8 +274,8 @@ differs by operator:
 That asymmetry is deliberate. A file tagged `Rock; Blues Rock` **is** rock, and every one of its genres is **not** jazz
 — making both default to "some" would have made `genre!="rock"` true of that file, which is not what anyone means.
 
-`all` is not true of nothing. A track with no genre fails `all(genre)="rock"` rather than passing it on a technicality;
-`!genre?` is how you ask for the untagged, and it is a different question.
+A track with no genre fails `all(genre)="rock"`; `!genre?` is how you ask for the untagged, and it is a different
+question.
 
 ## Asking about who said so
 
@@ -310,8 +309,8 @@ A genre hierarchy exists so you can ask for a _kind_ of music without naming eve
 Put the marker on the field, inside a quantifier if there is one — `any(genre*)="electronic"`. The closure is about the
 field; the quantifier is about how many of its values have to match.
 
-A hierarchy is curated by hand, so a loop in it is a question of when rather than whether. Closure walks a bounded
-distance and visits each concept once: a cycle stops it rather than hanging.
+A hierarchy is curated by hand, so a loop in it will happen sooner or later. Closure walks a bounded distance and visits
+each concept once: a cycle stops it rather than hanging.
 
 ## History, ratings, and what you have filed
 
@@ -333,9 +332,9 @@ Dates read as _days since_ so a question sounds like English and the language ne
 played" has **no** `days_since_played` at all — `!days_since_played?` finds exactly those — while `play_count` is `0`,
 because never is an answer.
 
-`collected` follows the same rule as `rating`: in nothing is **missing**, not nought, because a track nobody has filed
-is different from one decided to belong to nothing. And it is a count rather than a flag, because collections overlap on
-purpose — a pop song is in Dance when you are DJing with it and in General the rest of the time, and both are true.
+`collected` follows the same rule as `rating`: in nothing is **missing**, because a track nobody has filed is different
+from one decided to belong to nothing. And it is a count rather than a flag, because collections overlap on purpose — a
+pop song is in Dance when you are DJing with it and in General the rest of the time, and both are true.
 
 A scan says what has landed and belongs to nothing, by the folder it landed in, and `gmuse shelf unfiled` turns that
 into a proposal you read before applying. **The folder never files anything itself** — it is evidence somebody left, and

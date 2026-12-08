@@ -74,8 +74,8 @@ cursors are shared per list rather than per window, so both halves would move to
 stay in the list, and moving the cursor changes what the panel is about. You do not press anything to update it. `K`
 while it is already open asks about the row you are on rather than taking the window the list is in.
 
-It is not a separate thing from view `8`: same panel, same rows, just arranged beside the list instead of filling the
-screen. So `^w w` into it and `^o` still walks back the way you came.
+It is view `8`'s panel with the same rows, arranged beside the list. So `^w w` into it and `^o` still walks back the way
+you came.
 
 Moving the cursor is a _new_ question, so it replaces where you had navigated to: if you followed links into the panel
 and then moved in the list, `^o` has nothing to go back to. Nothing follows anything while the panel is off screen.
@@ -148,8 +148,8 @@ steps to the previous row.
     zz      at the middle
     zb      at the bottom
 
-These move the _view_, not the cursor — the row you are on stays the row you are on. Lists draw `~` past their last row
-exactly as vim does, which is what lets `zt` work on the final track instead of being ignored.
+These move the _view_, and the row you are on stays the row you are on. Lists draw `~` past their last row exactly as
+vim does, which is what lets `zt` work on the final track instead of being ignored.
 
 ## The leader
 
@@ -320,9 +320,9 @@ room for, a position bar, and what is next — which is worth a line precisely b
 covers the list on purpose. In transport mode the list is not what your hands are doing, and a panel tucked along the
 bottom edge reads as one more helper rather than as a mode you are in.
 
-**Nothing falls through.** A mode is a keymap of its own, not a layer over the normal one — `j` is volume here and not
-"down", because a mode that leaked navigation would not have bought anything. That is why the way out is bound inside
-it, and why `?` lists only what actually works.
+**Nothing falls through.** A mode is a keymap of its own, with no normal keys beneath it: `j` is volume here, because a
+mode that let navigation through would leave nothing for its own keys. That is why the way out is bound inside it, and
+why `?` lists only what actually works.
 
 The trade is deliberate: pausing costs `<leader>x` while you are browsing, and one key once you are listening. Normal
 mode is home because the common _interaction_ is looking for something to play, even though playing is the common

@@ -7,20 +7,19 @@ Guidance for Claude Code when working in this repository.
 `gmuse` (Gabriel's MUSical Experience) is a terminal music player and library manager in Rust with a pure-Rust audio
 path — except for a bundled, statically linked libopus, and Signalsmith Stretch for key lock (#482, #501).
 
-**cmus is the origin and no longer the authority.** The interaction model started there and the reference is still
-useful, but the design has outgrown it in three directions that matter when deciding something: the library is an
-append-only fact log rather than a tag reader, the player is one view onto an engine that other clients drive, and the
-transport vocabulary is derived from DJ software (`docs/design/transport-keymap-spec.md`). "cmus does it this way" is
-evidence, not a decision.
+**The interaction model started in cmus, and the design has since grown past it** in three directions that matter when
+deciding something: the library is an append-only fact log, the player is one view onto an engine that other clients
+drive, and the transport vocabulary is derived from DJ software (`docs/design/transport-keymap-spec.md`). "cmus does it
+this way" is one piece of evidence in a decision.
 
 **Read [`docs/design/music-player-tui.md`](docs/design/music-player-tui.md) before making design decisions.** It is the
 project brief and it is authoritative. Sections marked **INVARIANT** are not to be revised without recording an explicit
 decision in its Decision Log (§13).
 
-§1's "decided out" list is a set of decisions, and a decision can be reopened — with a Decision Log entry, not on a
-whim. **Do not argue against a direction on scope-creep grounds**; this is a library manager as much as a player and its
-scope is meant to grow. Argue about whether the design is right. §1 names the directions already decided in — musical
-key, harmonic recommendation, embeddings and fingerprinting held by the library model.
+§1's "decided out" list is a set of decisions, and reopening one takes a Decision Log entry. **Argue about whether a
+design is right, and leave scope-creep out of it**: this is a library manager as much as a player, and its scope is
+meant to grow. §1 names the directions already decided in — musical key, harmonic recommendation, embeddings and
+fingerprinting held by the library model.
 
 [`docs/design/library-api.md`](docs/design/library-api.md) is the contract: **nothing is implicit.** Import, relink and
 forget are named operations; a scan reconciles holdings and reads no tags; the UI edits library metadata and writing
@@ -41,9 +40,9 @@ scanner and the `tools/` scripts. Read it before adding a caller in either direc
 
 [`docs/design/playback-programme.md`](docs/design/playback-programme.md) is **built**: who decides what plays next. Read
 it before touching the queue, shuffle, repeat or "up next" — the rule it turns on is that **a playback mode is a rule
-the librarian answers, not state the engine holds.** The librarian owns the ordered programme; the engine holds a window
-of two or three `(token, path)` pairs and no ordering policy, so there is no `repeat` message and nothing for a UI to
-read from the engine. `deck.loop` is a different feature, not the same one at its extremes.
+the librarian answers.** The librarian owns the ordered programme; the engine holds a window of two or three
+`(token, path)` pairs and no ordering policy, so there is no `repeat` message and nothing for a UI to read from the
+engine. `deck.loop` is a separate feature, which repeats a stretch inside one track.
 
 [`docs/design/decks.md`](docs/design/decks.md) is **built, but for the performance log**: what a deck is, and how DJ
 mode fits beside the player. Read it before touching the mixer, routing, rate or anything with a deck in it. Its two
@@ -75,17 +74,17 @@ before touching a deck's playhead in the render step — the rule it turns on is
 never moves the playhead**: `4L` is four bars from the bar it is in, so the music goes on to the out and comes round. A
 loop belongs to a target, so a ghost loops on its own.
 
-[`docs/design/performance-log.md`](docs/design/performance-log.md) is a **proposal, not built**: a mix as data — every
+[`docs/design/performance-log.md`](docs/design/performance-log.md) is an unbuilt **proposal**: a mix as data — every
 move, replayable to the same audio. Read it before logging or replaying anything — the rule it turns on is that **a log
-is the moves as the engine made them, not as they were asked**: concrete decks, absolute values, toggles as what they
-did, so a log replays the mix and not the keys.
+records each move as the engine made it**: concrete decks, absolute values, toggles as what they did, so a log replays
+the mix itself, under any keymap.
 
 [`docs/design/phrasing.md`](docs/design/phrasing.md) is **built** (#621–#625): mixing in phrases — how much room a mix
 has, where a moment on one deck lands on the other, and starts and fixes that keep two phrase grids together. Read it
 before showing a distance or quantizing a move to the other deck — the rule it turns on is that **a distance is phrases
 and bars, counted on the grid**, and that a landing is scheduled by the render step, never timed by hand.
 
-[`docs/design/sections.md`](docs/design/sections.md) is a **proposal, not built** (#626): breakdowns, intros and outros
+[`docs/design/sections.md`](docs/design/sections.md) is an unbuilt **proposal** (#626): breakdowns, intros and outros
 measured from a track's low end and kept as an analysis fact beside its grid. Read it before showing or acting on where
 a track's sections are — the rule it turns on is that **a hint is shown, never acted on**: nothing lands on a section
 until a person makes it a mark.
@@ -93,7 +92,7 @@ until a person makes it a mark.
 [`docs/design/midi.md`](docs/design/midi.md) is **built** (#604–#613): the Midi Fighter Twister, set up by default for
 DJ mode. Read it before binding a controller to anything — the rule it turns on is that **the ring is the parameter,
 written back**: the engine writes every value to its knob, so a turn is read as a distance from it and no soft takeover
-is needed. Measured on the unit, colour is a note-on on channel 2, not the manual's CC.
+is needed. Measured on the unit, colour is a note-on on channel 2, where the manual says a CC.
 
 [`docs/design/info-panel.md`](docs/design/info-panel.md) is **built**: the surface that shows what the library says
 about one thing and who said it. Read it before adding anything that displays metadata — the rule it turns on is that a
@@ -115,7 +114,7 @@ Plex tree, a work laptop's subset, a transcode. Read it before writing a file an
 turns on is that **the master holds what was acquired, and a rendering is never read back**, which is why tags go into
 renderings first rather than into the masters (#165).
 
-## Reported, never decided — do not act on a report
+## Reports are decision briefs for a person
 
 Several surfaces exist to **find** something and explicitly refuse to resolve it: `shelf copies`, `shelf slots`,
 `shelf duplicates`, `shelf names`, `shelf artists`, `joined survey`, and the review files the `tools/` passes write.
@@ -123,9 +122,9 @@ Each says so in its own doc, and it is a design position rather than an unfinish
 symmetric. A split is one merge from repaired; a wrong merge is not. A retired copy needs a restore; a deleted one needs
 a re-download.
 
-**Their output is a decision brief, not a work list.** Summarise, count, name the trade-off, and let the person choose.
-A bucket that "looks unambiguous" is exactly where this goes wrong, because what looks redundant depends on what the
-library is _for_, which the tool does not know.
+**Their output is a decision brief for a person to act on.** Summarise, count, name the trade-off, and let the person
+choose. A bucket that "looks unambiguous" is exactly where this goes wrong, because what looks redundant depends on what
+the library is _for_, which the tool does not know.
 
 **The standing example.** `shelf copies` lists one recording held as several encodings, and names the case in its own
 help: _"a FLAC bought over an MP3 already held… That is a supported shape… which to keep, or whether to keep both, is
@@ -138,7 +137,7 @@ whichever copy is kept.
 The same rule holds for `shelf slots`: a disc really can play one recording twice, and a compilation really can carry
 two versions.
 
-### A measurement is how a file is marked for replacing — not a reason to move it
+### A measurement marks a file for replacing, and the file stays where it is
 
 `quality` has a `quarantine` that moves flagged album folders to `~/LowQualityMusic`, and it was run once on 56 albums.
 Every one of them is back. That is the right outcome and the wrong mechanism: **the finding was real and the response
@@ -146,16 +145,59 @@ destroyed the thing it was reporting on.**
 
 A quarantined album is out of the library, so nothing can play it, nothing counts it, and the reason it left lives in a
 manifest beside the tool rather than in the log. A file whose spectrum says `looks like a 128k source` is still the only
-copy you have of that record until a better one arrives — and the moment it does, `replace` (#159) is the move, not a
-restore from a folder somebody has to remember exists.
+copy you have of that record until a better one arrives — and when one does, `replace` (#159) is the move.
 
 **So the measurement is the record.** `Fact::EncodingMeasured` says what the bytes are, it is keyed by encoding so each
-copy speaks for itself, and it is queryable — which is what "these want replacing" actually needs to be: a filter you
-can run, not a folder you moved things to. `analyser` guards a re-measure, so the answer improves without anything
-moving.
+copy speaks for itself, and it is queryable — so "these want replacing" is a filter you can run. `analyser` guards a
+re-measure, so the answer improves without anything moving.
 
 The 56-album analysis of 2026-09-01 existed only as a TSV in `tools/out/spent/` for nine days, because nothing turned it
 into facts. Read `quality-albums.tsv` before assuming the library has never been measured.
+
+## Writing style
+
+These rules cover all prose written for this repo: comments, docstrings, documentation, the guides, commit messages,
+issues and pull requests. They are the Writing style of `../sdmxlib/CLAUDE.md`, taken in on 2026-12-08 because the same
+habits had grown here: an audit counted about 600 instances of one banned construction in the docs and 1,100 in code
+comments.
+
+Write in plain language. State claims directly, in the order the reader needs them. Use subject-verb-object sentences,
+concrete nouns, and the actual number, name or mechanism.
+
+Follow these rules from Strunk & White:
+
+- Put statements in positive form.
+- Use definite, specific, concrete language.
+- Omit needless words.
+
+Avoid these constructions everywhere, headings and titles included:
+
+- **Contrast by negation**: "not X, but Y", "X, not Y", "— not Y", "X isn't the problem; Y is". State Y. Mention X only
+  if someone actually holds that view, such as a design document the code reversed.
+- **Hook clauses** that read like half a question: "what X doesn't tell you", "the part nobody mentions", "why this
+  matters". State the fact the clause points at.
+- **Colon reveals**: "The real issue: …", "The point: …". Drop the setup and write the sentence.
+- **Punchline structure**: ending a sentence or a list on a twist, a dramatic final item, or a short fragment for
+  emphasis.
+- **Rhetorical questions** that the text then answers.
+- **Framing by what is missing** when you can name what is present or proposed.
+
+Titles (issues, pull requests, headings, commit subjects) name the deliverable as a plain noun phrase or imperative. A
+colon only separates a component from the work item.
+
+```text
+Bad:  ## Reported, never decided — do not act on a report
+Good: ## Reports are decision briefs for a person
+
+Bad:  **Their output is a decision brief, not a work list.**
+Good: **Their output is a decision brief for a person to act on.**
+
+Bad:  fix: a playhead on a beat reads as that beat, not the one before
+Good: fix: a playhead on a beat reads as that beat
+```
+
+Before finishing, reread the output. Rewrite any sentence that delays its point, contrasts with a claim nobody made, or
+alludes to a fact instead of stating it. Old prose is rewritten when it is touched.
 
 ## The book
 
@@ -208,7 +250,7 @@ pull request had touched (#386). Upgrading Rust is a one-line pull request to th
 
 Bypass with `--no-verify` sparingly, and say why in the message.
 
-### The repository is public; the library is not
+### The repository is public and the library is private
 
 **No report data is committed, ever.** Three scan logs listing 3,490 of the library's files were committed by accident
 in September 2026 and deleted a week later. They were still in the history when the repository went public on
@@ -236,11 +278,11 @@ the commit passes the gate and then lands in `Other`.
 The initial commit predates this convention and is skipped by name. History is conventional from `chore/dev-workflow`
 onward.
 
-**A commit that does not parse is listed under `Other`, not dropped.** `filter_unconventional` was `true`, so a badly
-typed subject did not fail loudly — it vanished from `CHANGELOG.md` without a word. Measured: **44 of 383 commits**,
-dated 2026-09-03 to 09-07 and interleaved with well-formed ones, were invisible; all of them already merged onto a
-protected `main`, where a subject cannot be corrected. The catch-all that surfaces them is a _general_ rule and names no
-commit, which is what separates it from the per-subject preprocessor rejected below.
+**A commit that does not parse is listed under `Other`.** `filter_unconventional` was `true`, so a badly typed subject
+did not fail loudly — it vanished from `CHANGELOG.md` without a word. Measured: **44 of 383 commits**, dated 2026-09-03
+to 09-07 and interleaved with well-formed ones, were invisible; all of them already merged onto a protected `main`,
+where a subject cannot be corrected. The catch-all that surfaces them is a _general_ rule and names no commit, which is
+what separates it from the per-subject preprocessor rejected below.
 
 The same pass found `cliff.toml`'s merge-skip rule matching `^\w+(\(.*\))?!?: merge `. This project is fast-forward
 only, so it has **no merge commits at all** and that rule could never do its job — its one hit in 383 commits was
@@ -262,9 +304,9 @@ when the branch is already level with `main`. The authors, subjects and bodies s
 for; the hashes on the branch do not. So nothing may point at a branch commit and expect `main` to hold it, which is why
 `release` tags after the merge rather than `bump` before it.
 
-**Every commit on the branch lands on `main`, so every commit must be a well-formed Conventional Commit** — not just the
-pull request title. `filter_unconventional = true` drops a badly typed one from the changelog without a word, and that
-is now a per-commit risk rather than a per-pull-request one.
+**Every commit on the branch lands on `main`, so each must be a well-formed Conventional Commit**, as well as the pull
+request title. `filter_unconventional = true` drops a badly typed one from the changelog without a word, and that is now
+a per-commit risk rather than a per-pull-request one.
 
 In exchange, **the bodies survive**. This repository puts its reasoning in commit messages — the measurement, the thing
 that was tried and did not work, the rule that came out of being wrong — and squash kept only the subject line. Ten
@@ -288,7 +330,7 @@ instead of silent, and `.githooks/commit-msg` means the bucket describes history
 ### Configuration and theming
 
 `config.toml` holds **settings** and **theme** as TOML, and **key bindings as command strings** — one command language
-for the config, `:bind` and the `:` line, per §6. Adding a setting means adding a `SettingKey`, not a new config path.
+for the config, `:bind` and the `:` line, per §6. Adding a setting means adding a `SettingKey`.
 
 The UI must never name a colour. Ask `theme.get(Role::…)` and add a `Role` if none fits; `Color::` literals belong only
 in `theme.rs`'s defaults. See `docs/inspiration/` for where this came from. That folder is read for **navigation and
@@ -319,9 +361,8 @@ just release             # on main, once merged: tag the merged release commit, 
 
 **A release is a pull request, because nothing can push to `main`.** This is where the flow differs from plv's: `bump`
 runs on a branch it cuts itself, and the bump commit lands through a pull request like any other. **The tag is made
-after the merge, not before**: rebase-and-merge writes the release commit again, so a tag made on the branch would point
-at a commit `main` never holds. `release` finds `chore(release): vX.Y.Z` on `origin/main`, tags it, and refuses until it
-is there.
+after the merge**: rebase-and-merge writes the release commit again, so a tag made on the branch would point at a commit
+`main` never holds. `release` finds `chore(release): vX.Y.Z` on `origin/main`, tags it, and refuses until it is there.
 
 `bump` uses `cargo set-version --workspace`: every crate carries its own `version`, and without the flag only the root
 moves. The first release needs an explicit version (`just bump v0.1.0`) because there is no tag to bump from; after that
@@ -353,7 +394,7 @@ atomics. On underrun it writes silence and bumps a counter.
 Violating this produces clicks and dropouts that **will not show up in tests** — only in listening. Anything expensive
 (decoding, resampling) belongs on the decoder thread.
 
-## A test is not finished until it has been seen to fail
+## A test is finished once it has been seen to fail
 
 **Revert the fix, run the test, watch it fail, put the fix back.** A minute, and it is the only thing that separates a
 test from a comment. Five tests in one day ran, passed, and could not have failed — the Decision Log entry of 2026-09-12
@@ -398,18 +439,18 @@ Two checks run in `just ci`, in `tests/the_claims_we_can_check.rs`:
   owner can never be checked.
 
 `just stale-claims` asks the tracker which of those issues have closed. **A recipe and not a test**, because a test
-needing the network gets ignored and an ignored test looks like coverage. Its output is a brief, not a work list: a
-comment may cite the issue that created a rule as well as the one that would finish it.
+needing the network gets ignored and an ignored test looks like coverage. Its output is a brief for a person: a comment
+may cite the issue that created a rule as well as the one that would finish it.
 
 None of this catches the §4.2 shape — a gate that named a thing that existed rather than a capability that did not. That
-one has no mechanism, only the advice: **name the condition, not the successor.**
+one has only advice to guard it: **name the condition a gate waits for.**
 
 ## Measurement
 
 Two lessons already paid for, recorded in the design doc's Decision Log:
 
-- **Measure inside the running player, not in a throughput loop.** A benchmark that resamples as fast as possible
-  understated the real cost by 3–5×, because the decoder thread sleeps between packets and filter tables go cold.
+- **Measure inside the running player.** A benchmark that resamples as fast as possible understated the real cost by
+  3–5×, because the decoder thread sleeps between packets and filter tables go cold.
 - **Target: steady-state playback under ~1% of one core**, at or below `afplay`. This runs in the background while the
   user works.
 
@@ -429,9 +470,8 @@ Options are parsed with clap (derive), and each also reads an env var as a fallb
 | `--no-attach`    | `GMUSE_ATTACH=0`   | Keep playback in this process; attaching is the default (#233) |
 | `--no-lock`      | —                  | Start even if another gmuse holds the lock                     |
 
-**This table is the env-var-backed options, not the CLI.** The subcommands are `shelf` (18 library operations),
-`engine`, `ctl`, `events` and `media-keys`, and `gmuse --help` is the authority on all of them — #247 is where the docs
-stop lagging it.
+**This table lists the options an env var backs.** The subcommands are `shelf` (18 library operations), `engine`, `ctl`,
+`events` and `media-keys`, and `gmuse --help` is the authority on all of them — #247 is where the docs stop lagging it.
 
 **`--remote` is gone** (#243). `gmuse ctl <method-or-line>` replaced it, and the two overlapped for longer than intended
 because `ctl` existing was mistaken for `ctl` being able to do `--remote`'s job: a status bar polls, and no method
@@ -439,10 +479,10 @@ reported playback state until `playback.get`. `gmuse ctl engine.shutdown` stops 
 `gmuse ctl playback.get '{"format":"{title}"}'` is what a status bar asks. Params are a JSON word after the method,
 because everything after the command is taken as part of the command.
 
-**The keyboard's media keys are a client, not part of the engine.** `gmuse media-keys` is a second process the engine
-starts beside itself on macOS (`crates/gmuse-mediakeys`): it tells the system what is playing and turns a key into the
-request `ctl` would send. `gmuse engine --media-keys=false` or `GMUSE_MEDIA_KEYS=0` leaves the keys alone, and
-`--null-audio` never starts it. Anything OS-shaped for transport goes there, not into `gmuse-engine`.
+**The keyboard's media keys are a client of the engine.** `gmuse media-keys` is a second process the engine starts
+beside itself on macOS (`crates/gmuse-mediakeys`): it tells the system what is playing and turns a key into the request
+`ctl` would send. `gmuse engine --media-keys=false` or `GMUSE_MEDIA_KEYS=0` leaves the keys alone, and `--null-audio`
+never starts it. Anything OS-shaped for transport goes there.
 
 **The engine comes back where it was.** It writes `$XDG_STATE_HOME/gmuse/engine.toml` — one recording and a position —
 and a restarted engine loads that track there and leaves it paused, so there is something for a media key to play with

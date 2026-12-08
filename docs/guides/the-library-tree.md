@@ -10,12 +10,12 @@ View 1 holds all three levels in one pane — artists, their albums, and the tra
     ▾ Sierra Ferrell
       ▸ Long Time Coming
 
-Several artists can be open at once, and several of _their_ albums. That is the point: you can put two albums from
-opposite ends of the library on screen together and move between them with `j` and `k`, without a pane or a filter.
+Several artists can be open at once, and several of _their_ albums. So you can put two albums from opposite ends of the
+library on screen together and move between them with `j` and `k`, without a pane or a filter.
 
 ## What it groups by is yours
 
-Artist then album is a **default**, not the shape of the thing:
+Artist then album is the **default**, and any two levels will do:
 
     :view levels genre,album     by genre
     :view levels year,album      by year
@@ -27,8 +27,7 @@ Artist then album is a **default**, not the shape of the thing:
 On a number, `@` is a band width; on a genre it is a depth (`genre@1` is the broad term). A track with no tempo files
 under "Nothing said", after every band.
 
-The rows are the same either way — this is how the set is _drawn_, not which tracks are in it, so regrouping never
-changes what you are looking at.
+The rows are the same either way — this is how the set is _drawn_, so regrouping keeps the same tracks in front of you.
 
 **A track can carry two genres, and grouping by one puts it under both.** That is what you want — a techno track belongs
 under `techno` and under `electronic` — and it means the numbers are careful about it: a node counts distinct tracks,
@@ -64,7 +63,7 @@ rather than reading complete against the one disc it can see.
 An album that spans two editions — some tracks off the original, some off the reissue — says nothing, because the two
 have different lengths and there is no single answer to print.
 
-## A group of one is not a level
+## A group of one shows as its track
 
 An album holding one track does not get a row. The track sits where the album row would have been:
 
@@ -140,7 +139,7 @@ so it plays.
 top; once something is playing it is play/pause, and `:play` plays the cursor's row from anywhere.
 
 So `Enter` acts on structure until structure runs out, and `:play` always means sound. The leader is there because in
-this view your hands are looking for something, not driving the transport — reaching past it is the point.
+this view your hands are looking for something, and the transport is one key further away on purpose.
 
 ## What the cursor covers
 
@@ -148,7 +147,7 @@ this view your hands are looking for something, not driving the transport — re
     e    add to the queue
     E    add to the *front* of the queue — play this next
 
-All three act on everything _under_ the row, not just the row:
+All three act on the row and everything _under_ it:
 
     on a track     that track
     on an album    its tracks, in order

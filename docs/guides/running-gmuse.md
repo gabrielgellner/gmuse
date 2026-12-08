@@ -64,8 +64,8 @@ along rather than ask: `gmuse events --topics playback`.
 
 writes a session log to `~/.local/state/gmuse/session.log` (or a path given after `--log`). Beside what plays and when,
 it records **every frame that took longer than 8 ms to draw**, with what the frame was doing — how many rows, how many
-windows, whether the info panel was built. A lag that is felt is then a line in the log rather than a guess, on your
-library and your terminal: `grep slow` it.
+windows, whether the info panel was built. A lag you feel then shows as a line in the log, measured on your library and
+your terminal: `grep slow` it.
 
 ## Where things go
 

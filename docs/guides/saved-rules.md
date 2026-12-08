@@ -70,7 +70,7 @@ beats a compilation when the files are equal. A rule that names an album keeps t
 is filed somewhere else. `:view` works the same way, except that a view with nothing composed is the whole library, with
 every copy.
 
-## Adding to a rule writes the fact, not an exception
+## Adding to a rule writes the fact that puts the row in it
 
     :add-view       add the selection to the open view
 
@@ -79,8 +79,8 @@ fact before it does:
 
     assign genre techno to 3
 
-The row you want to add is, by definition, not in the view — so the way in is the register, the same way a track crosses
-between playlists:
+The row you want to add is outside the view, so the way in is the register, the same way a track crosses between
+playlists:
 
     yy                      copy it, anywhere in the library — an artist row copies the artist
     :view in="Dance"        compose the view
@@ -124,8 +124,8 @@ edit it, reorder it, delete rows.
 keystroke rather than retyping the question. The report is the drift — `keepers: +3 −1` — because the count is the
 boring half.
 
-Re-freezing re-runs **the recorded query**, not whatever view happens to be open. Refreshing a crate from something else
-would quietly make it a different crate, which is the one thing recording the source exists to stop.
+Re-freezing re-runs **the recorded query**, whatever view is open. Refreshing a crate from something else would quietly
+make it a different crate, which is the one thing recording the source exists to stop.
 
 `:freeze <name>` works on the composed view too, so any question you can ask is one you can keep.
 
