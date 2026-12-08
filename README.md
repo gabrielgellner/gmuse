@@ -4,6 +4,7 @@
 [![book](https://img.shields.io/badge/book-gmuse-blue)](https://gabrielgellner.github.io/gmuse/)
 [![release](https://img.shields.io/github/v/release/gabrielgellner/gmuse)](https://github.com/gabrielgellner/gmuse/releases)
 [![rust](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgabrielgellner%2Fgmuse%2Fmain%2Frust-toolchain.toml&query=%24.toolchain.channel&label=rust)](rust-toolchain.toml)
+[![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
 **_G_**abriel's **_MUS_**ical **_E_**xperience.
 
