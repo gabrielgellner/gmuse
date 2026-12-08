@@ -1,5 +1,10 @@
 # gmuse
 
+[![verify](https://github.com/gabrielgellner/gmuse/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/gabrielgellner/gmuse/actions/workflows/verify.yml)
+[![book](https://img.shields.io/badge/book-gmuse-blue)](https://gabrielgellner.github.io/gmuse/)
+[![release](https://img.shields.io/github/v/release/gabrielgellner/gmuse)](https://github.com/gabrielgellner/gmuse/releases)
+[![rust](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgabrielgellner%2Fgmuse%2Fmain%2Frust-toolchain.toml&query=%24.toolchain.channel&label=rust)](rust-toolchain.toml)
+
 **_G_**abriel's **_MUS_**ical **_E_**xperience.
 
 A terminal music player, library manager and two-deck DJ mixer for a local music library, written in Rust. The audio
@@ -13,8 +18,19 @@ onto an engine other clients can drive, and the transport vocabulary is derived 
 bottom row. Where the two disagree now, cmus loses. The look and the mixer take after
 [vimtracker](https://github.com/gabrielgellner/vimtracker), a tracker by the same author.
 
-See [`docs/design/music-player-tui.md`](docs/design/music-player-tui.md) for the full brief, the invariants, and the
-decision log.
+## Documentation
+
+The documentation is published as two books at **<https://gabrielgellner.github.io/gmuse/>**:
+
+- **[The interaction model](https://gabrielgellner.github.io/gmuse/interaction/)** — the guides, which the program also
+  shows as view 7, and the design behind the interface: the tree, the query language, the keymap, the decks, phrasing
+  and MIDI.
+- **[The information model and the layers](https://gabrielgellner.github.io/gmuse/model/)** — the library: the domain
+  model, the library API, the layers and who may call whom, storage, and renderings.
+
+Both are built from `docs/design/` and `docs/guides/` and published from `main` by hand (`gh workflow run pages.yml`),
+so a change merged since the last run reaches the source before it reaches the book. The full brief, its invariants and
+the decision log are [`docs/design/music-player-tui.md`](docs/design/music-player-tui.md).
 
 ## Status
 
