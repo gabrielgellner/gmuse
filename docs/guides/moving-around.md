@@ -202,7 +202,7 @@ Letters stay text: the line is being typed, so `j` is a `j`.
 
 **A key that leads to more keys says what they are.** Wait after `<leader>` and the keys that can follow show, each with
 what it does; one that leads further shows its name — `a  +deck a`, `f  +find`. `:group common "<leader> x" my things`
-names a prefix of your own, as `:bind` binds a key.
+names a prefix of your own, as `:bind` binds a key and `:unbind common <keys>` takes a binding away.
 
 ## Transport lives behind the leader
 
@@ -334,7 +334,7 @@ Five toggles, and they show in the status line so you can see what is on without
 
     s            shuffle
     r            repeat the list when it ends
-    R            repeat the current track
+    R            repeat the current track (`repeat_current`)
     C            continue — carry on into the next album rather than stopping
     m            cycle all / artist / album
 
@@ -348,7 +348,8 @@ The queue always wins. Anything you have queued plays before whatever these woul
 queue rather than a second playlist — `gq` shows what that is.
 
 The queue is for now: it does not survive the player being restarted. To keep what you queued, `:queue save <name>`
-writes the tracks you queued by hand out as a saved playlist, which does.
+writes the tracks you queued by hand out as a saved playlist, which does. `:clear-queue` drops what you queued by hand
+and leaves the rest of what plays next as it was.
 
 ## Leaving
 
@@ -421,6 +422,22 @@ list's first choice. **An EQ band's nothing is the kill**: `dd` takes the band o
 
 Each is the `:set` the line would run — `=` on `cue_mix` is `:set cue_mix=55` — so a setting changed here is changed the
 same way as anywhere else. A value this view cannot read is a dash, and has nothing to step from; `K` still sets it.
+
+**What the ones not taught elsewhere are for:**
+
+    replaygain         the level a track starts at: off, track, album, or auto — album in order and track
+                       when shuffling, so an album keeps its own loud and quiet and a shuffle evens them out
+    resample_quality   fast, balanced or high, when the device runs at another rate than the file; balanced
+                       is transparent and cheap, and high costs about sixteen times as much for the same sound
+    on_device_gone     pause, or continue, when the output you were on goes away — headphones going to sleep
+                       move the sound to the speakers, and pause is the default for that reason
+    album_headers      the `── artist — album` lines that divide a flat list of tracks
+    smart_artist_sort  sort artists ignoring a leading "The", "A" or "An"
+    which_key_delay    how long a half-typed key waits, in ms, before saying what can follow (300)
+    repeat_current     the current track again when it ends — `R`
+
+`two-decks.md` covers the deck settings — `routing`, `cue_mix`, `sync_bars`, `sync_on_load` — and the sections above the
+rest.
 
 ## Numbers down the side
 

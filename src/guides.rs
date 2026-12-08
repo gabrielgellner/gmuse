@@ -38,6 +38,10 @@ pub const GUIDES: &[Guide] = &[
         body: Body::Text(include_str!("../docs/guides/moving-around.md")),
     },
     Guide {
+        title: "Running gmuse",
+        body: Body::Text(include_str!("../docs/guides/running-gmuse.md")),
+    },
+    Guide {
         title: "The library tree",
         body: Body::Text(include_str!("../docs/guides/the-library-tree.md")),
     },
@@ -56,6 +60,10 @@ pub const GUIDES: &[Guide] = &[
     Guide {
         title: "What the library says",
         body: Body::Text(include_str!("../docs/guides/what-the-library-says.md")),
+    },
+    Guide {
+        title: "Adding music",
+        body: Body::Text(include_str!("../docs/guides/adding-music.md")),
     },
     Guide {
         title: "Two decks",
@@ -477,6 +485,178 @@ mod tests {
             vec!["z 9".to_string()],
             "a binding no guide mentions should have been reported"
         );
+    }
+
+    /// **Commands no key reaches and no guide teaches** — exempt only with a reason: a command
+    /// reached through another door, or one kept for a `:bind`.
+    const UNTAUGHT_VERBS: &[(&str, &str)] = &[
+        ("search", "what `/` opens, which the guides teach as `/`"),
+        ("rsearch", "what `?` opens, taught as `?`"),
+        ("quit", "`:q`, which the guides teach by its short name"),
+        (
+            "pane-next",
+            "the two panes' toggle: `h` and `l` cross them since #652, and this is kept for a `:bind`",
+        ),
+    ];
+
+    /// The written guides, without the generated index — which lists everything and so teaches
+    /// nothing.
+    fn prose() -> String {
+        GUIDES
+            .iter()
+            .filter_map(|g| match g.body {
+                Body::Text(text) => Some(text),
+                Body::Keymap => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Whether `prose` names `word` as a command or a setting — `:word`, or `` `word ``, as a whole
+    /// word, so `:set` does not count as teaching `:se`.
+    fn names(prose: &str, word: &str) -> bool {
+        [format!(":{word}"), format!("`{word}")].iter().any(|said| {
+            prose.match_indices(said.as_str()).any(|(at, _)| {
+                !prose[at + said.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_')
+            })
+        })
+    }
+
+    /// **The `:` commands that no default key runs and no guide names** — the docs audit of
+    /// 2026-12-07 found `:export`, `:collect`, `:clear-queue` and `:unbind` in neither, so they were
+    /// reachable only by someone who already knew them. A key that runs a command teaches it
+    /// through the binding audit above; this is the rest.
+    fn untaught_verbs(prose: &str) -> Vec<&'static str> {
+        let bound: std::collections::HashSet<String> = crate::cmd::bind::defaults()
+            .values()
+            .flatten()
+            .filter_map(|cmd| {
+                crate::cmd::parse::format(cmd)
+                    .split_whitespace()
+                    .next()
+                    .map(str::to_string)
+            })
+            .collect();
+        crate::cmd::parse::VERBS
+            .iter()
+            .copied()
+            .filter(|verb| !bound.contains(*verb))
+            .filter(|verb| !UNTAUGHT_VERBS.iter().any(|(v, _)| v == verb))
+            .filter(|verb| !names(prose, verb))
+            .collect()
+    }
+
+    #[test]
+    fn every_command_no_key_runs_is_taught_by_some_guide() {
+        // The instrument: there are commands with no key, found from the keymap — or the claim
+        // below holds of an empty list.
+        let bound: std::collections::HashSet<String> = crate::cmd::bind::defaults()
+            .values()
+            .flatten()
+            .map(crate::cmd::parse::format)
+            .collect();
+        let keyless = crate::cmd::parse::VERBS
+            .iter()
+            .filter(|verb| {
+                !bound
+                    .iter()
+                    .any(|b| b.split_whitespace().next() == Some(**verb))
+            })
+            .count();
+        assert!(
+            keyless >= 10,
+            "the instrument: only {keyless} commands with no key"
+        );
+        let found = untaught_verbs(&prose());
+        assert!(
+            found.is_empty(),
+            "no key runs these and no guide names them: {found:?}\n\
+             Teach each in a guide as `:name`, or add it to `UNTAUGHT_VERBS` with the reason."
+        );
+    }
+
+    /// The half that keeps the one above honest: a guide that stops naming a keyless command
+    /// must make it fail.
+    #[test]
+    fn the_audit_notices_an_untaught_command() {
+        let without = prose().replace(":export", ":exp0rt");
+        assert_eq!(
+            untaught_verbs(&without),
+            vec!["export"],
+            "a command no guide names any more was not reported"
+        );
+    }
+
+    /// The settings no guide names as a whole word. **A table row counts**, so the settings can
+    /// be explained the way the guides explain keys. The cost is that a setting named with an
+    /// ordinary word — `shuffle`, `continue` — passes on any use of the word; what this is for is
+    /// the `snake_case` ones, which nothing says by accident.
+    fn unnamed_settings(prose: &str) -> Vec<&'static str> {
+        let edge =
+            |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-');
+        crate::cmd::SettingKey::ALL
+            .iter()
+            .map(|k| k.name())
+            .filter(|name| {
+                !prose.match_indices(*name).any(|(at, _)| {
+                    edge(prose[..at].chars().next_back())
+                        && edge(prose[at + name.len()..].chars().next())
+                })
+            })
+            .collect()
+    }
+
+    /// **Every setting is named in some guide** — view 5 lists them with a line each, and the
+    /// audit found seven nobody explained: what `replaygain`'s auto does, when `on_device_gone`
+    /// matters. The instrument is that there are settings to check.
+    #[test]
+    fn every_setting_is_named_in_some_guide() {
+        let all = crate::cmd::SettingKey::ALL;
+        assert!(
+            all.len() >= 10,
+            "the instrument: only {} settings",
+            all.len()
+        );
+        let unnamed = unnamed_settings(&prose());
+        assert!(
+            unnamed.is_empty(),
+            "settings no guide names: {unnamed:?} — say what each is for"
+        );
+    }
+
+    /// And it notices one that stops being named.
+    #[test]
+    fn the_audit_notices_an_unnamed_setting() {
+        let without = prose().replace("on_device_gone", "on-device-g0ne");
+        assert_eq!(unnamed_settings(&without), vec!["on_device_gone"]);
+    }
+
+    /// And a verb exemption has to stay true: one that gains a key, or a guide, should leave
+    /// the list rather than sit in it.
+    #[test]
+    fn every_command_exemption_is_still_needed() {
+        let all_bound: Vec<String> = crate::cmd::bind::defaults()
+            .values()
+            .flatten()
+            .map(crate::cmd::parse::format)
+            .collect();
+        let prose = prose();
+        for (verb, why) in UNTAUGHT_VERBS {
+            assert!(
+                crate::cmd::parse::VERBS.contains(verb),
+                "{verb:?} is exempt as {why}, but is not a command"
+            );
+            assert!(
+                !all_bound
+                    .iter()
+                    .any(|b| b.split_whitespace().next() == Some(*verb))
+                    && !names(&prose, verb),
+                "{verb:?} is exempt as {why}, but a key or a guide reaches it now"
+            );
+        }
     }
 
     /// And the exemptions have to stay real: a key that stops being bound

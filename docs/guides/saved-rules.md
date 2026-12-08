@@ -127,5 +127,10 @@ boring half.
 Re-freezing re-runs **the recorded query**, not whatever view happens to be open. Refreshing a crate from something else
 would quietly make it a different crate, which is the one thing recording the source exists to stop.
 
-`:freeze <name>` works on the composed view too, so any question you can ask is one you can keep. What is **not** a
-third kind of thing: a list that "reduces as you play it" is `in="keepers" & play_count=0`, and it is a question.
+`:freeze <name>` works on the composed view too, so any question you can ask is one you can keep.
+
+**`:collect <name>` files what the view holds into a collection** — a crate, `in="<name>"` afterwards — rather than
+keeping a list of it. It is a recording that goes in, so a track held as a FLAC and an MP3 goes in once; a view with an
+order keeps it; and collecting into a collection that exists adds to it rather than replacing it. Freezing keeps an
+answer; collecting says what the music is for. What is **not** a third kind of thing: a list that "reduces as you play
+it" is `in="keepers" & play_count=0`, and it is a question.
