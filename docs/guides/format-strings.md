@@ -26,9 +26,9 @@ The same names work in filters and in `sort`. One vocabulary, three uses.
     stars   ★★★☆☆, the rating out of five
     rating  3, the same as a digit
 
-A rating belongs to the song, not the file, so every copy of a track shows the same stars. An unrated track has neither,
-so put them in a group: `[  {stars}]` leaves nothing behind on an unrated row. The tree's line ends that way unless you
-change it, and the flat lists in views 2 and 3 show the stars in the same place.
+A rating belongs to the song, so every copy of a track shows the same stars. An unrated track has neither, so put them
+in a group: `[  {stars}]` leaves nothing behind on an unrated row. The tree's line ends that way unless you change it,
+and the flat lists in views 2 and 3 show the stars in the same place.
 
 These two are for lines only. A filter asks `rating>=4`; `stars` is just how a rating looks.
 

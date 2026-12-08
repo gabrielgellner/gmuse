@@ -1,8 +1,8 @@
 # Adding music
 
-**Music joins the library because you say so.** A file appearing in a library folder is noticed, not catalogued; it
-becomes part of the library when `gmuse shelf import` is run on it. Nothing is guessed on your behalf, and every step
-that changes the library shows you what it would do before it does it.
+**Music joins the library because you say so.** A file appearing in a library folder is noticed, and it becomes part of
+the library when `gmuse shelf import` is run on it. Nothing is guessed on your behalf, and every step that changes the
+library shows you what it would do before it does it.
 
 ## The short way
 
@@ -22,7 +22,7 @@ With no paths, `import` takes whatever the library folders hold that it does not
 
 **A file needs a name an authority knows.** Without a MusicBrainz id in its tags, a file is refused and the refusal says
 what a lookup would need. A white label, a live rip, a friend's record are real music MusicBrainz has never heard of:
-`--unidentified` takes them on their own bytes, and it is something you say rather than something that happens.
+`--unidentified` takes them on their own bytes, and you say so each time you take one.
 
 **Already have it?** Before its summary, import says when the library seems to hold the album already — the same
 recordings, or an album of that name by that artist with as many tracks. Holding one record as a FLAC and as an MP3 is a

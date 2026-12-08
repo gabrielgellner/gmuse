@@ -95,7 +95,7 @@ badge, while deck a plays on in the room — so a transition can be tried again 
 halve and double the loop, `(` and `)` move it on through the track, and `L` again lets the ghost play on. A ghost taken
 away takes its loop with it.
 
-## What it does and does not do
+## What a rehearsal does
 
 - **It plays at deck a's speed**, whether deck a is playing or paused — the room and your headphones are separate. It
   stops by itself at the end of the track.
@@ -105,8 +105,8 @@ away takes its loop with it.
   hear b on pfl; with `gr` it is out of the room, fader and all.
 - **The in-time panel shows the ghost while it plays**, in deck a's row with a pink centre line, so b's ticks are seen
   against the ghost's as they are heard.
-- **Sync follows the ghost while it plays.** A synced deck b keeps the ghost's beat, not deck a's, and an armed b starts
-  on the ghost's 1 — so b comes in 1 on 1 against what you hear. Pause the ghost and b follows deck a again.
+- **Sync follows the ghost while it plays.** A synced deck b keeps the ghost's beat, and an armed b starts on the
+  ghost's 1 — so b comes in 1 on 1 against what you hear. Pause the ghost and b follows deck a again.
 - **On a key-locked deck the ghost keeps its pitch too**, through a stretcher of its own — which costs what the deck's
   does, about 3% of a core while the ghost plays.
 - **Loading a track onto the deck takes its ghost away**, as it takes the hot cues.

@@ -70,8 +70,8 @@ The deck to mix with is the one playing; with neither playing, the one with a tr
 nowhere to load, and the picker says so rather than opening. Tracks without a key or a tempo in the library are left
 out.
 
-**Genre is not matched, but it is one filter away**: the input is the same as every picker's, so `genre=house` narrows
-the list and `burial` ranks it. A pick onto a deck that is playing is refused like any load.
+**Genre is one filter away**: the input is the same as every picker's, so `genre=house` narrows the list and `burial`
+ranks it. A pick onto a deck that is playing is refused like any load.
 
 ## Seeing where you are
 
@@ -125,8 +125,8 @@ The routing and the cue mix are in view 5 with the other settings.
 
 **Transport mode while mixing is deck mode**: `:mode transport`, and the bare letters move the focused deck — `x` plays
 it, `j` moves it a bar, `33G` to bar 33 — while view 4 shows it up close.
-[Moving through a track](moving-through-a-track.md) is the whole of it: the focus, the motions, bars by number, the
-jumplist and the editor.
+[Moving through a track](moving-through-a-track.md) covers it all: the focus, the motions, bars by number, the jumplist
+and the editor.
 
 ## Rehearsing a mix: the ghost
 
@@ -158,10 +158,9 @@ compatible keys out of key with each other. **Key lock** keeps the pitch where i
     :deck a keylock          on, or off again
     :deck b keylock on
 
-It is the `key lock` field on each deck's strip in the mixer too. It belongs to the deck, not the track, so it stays as
-set when the next track loads. A key-locked deck costs about one percent of a core while it plays; off, it costs
-nothing. Very large speed changes are where a stretcher shows itself — the pitch fader's ±16% is well inside what it
-does cleanly.
+It is the `key lock` field on each deck's strip in the mixer too. It belongs to the deck, so it stays as set when the
+next track loads. A key-locked deck costs about one percent of a core while it plays; off, it costs nothing. Very large
+speed changes are where a stretcher shows itself — the pitch fader's ±16% is well inside what it does cleanly.
 
 **It goes with the track between the player and a deck.** Starting a mix gives the deck the player's key lock
 (`:keylock` on the player), and `:listen` gives the player the deck's, so a track handed back at +4% stays at its own
@@ -214,13 +213,13 @@ the line.
 
 While mixing, the top of the mixer is **in time**: both decks' waveforms close up, scrolling past a fixed line in the
 middle — the `╋` — with each one's beats ticked from its grid, `│` for a beat and `┃` for a bar. Deck a is above the
-middle and deck b below it, so their two tick rows meet. Both are drawn in the room's time, not each track's, so a deck
-playing faster is drawn tighter, and **two decks in time have their ticks one above the other**: a slip is a gap between
-them that can be seen before it is heard. Three seconds either side of now; a track with no grid has no ticks. The
-waveform moves a whole column at a time, so its peaks keep their height as they go by; the ticks are placed from the
-playhead itself, so the picture can sit up to a column off its own ticks while the two decks' ticks stay exact against
-each other. **A beat on the playhead takes the middle line's place**, in its colour: `┃` when a deck is on a 1, `│` on
-another beat, `╋` between them — so a deck cued on the 1 says so, and while playing the line flashes with each beat.
+middle and deck b below it, so their two tick rows meet. Both are drawn in the room's time, so a deck playing faster is
+drawn tighter, and **two decks in time have their ticks one above the other**: a slip is a gap between them that can be
+seen before it is heard. Three seconds either side of now; a track with no grid has no ticks. The waveform moves a whole
+column at a time, so its peaks keep their height as they go by; the ticks are placed from the playhead itself, so the
+picture can sit up to a column off its own ticks while the two decks' ticks stay exact against each other. **A beat on
+the playhead takes the middle line's place**, in its colour: `┃` when a deck is on a 1, `│` on another beat, `╋` between
+them — so a deck cued on the 1 says so, and while playing the line flashes with each beat.
 
 **In a terminal that draws images it is drawn in pixels** (#525, #526): each deck's waveform at the cell's own pixels,
 deck a's standing on its tick row and deck b's hanging from its own, the two tick rows meeting in the middle — a beat a
@@ -270,8 +269,8 @@ These and the position field are the ways from normal mode; deck mode's motions 
     <leader>b [      the same, for deck b
     <leader>b ]
 
-**A beat is how a track on the beat but not on the 1 is put right**: if the kicks match but its 1 falls on the other's
-2, `<leader>b [` moves it back one and the 1s meet. Sync keeps beats rather than bars, so it holds the deck wherever the
+**A track on the beat with its 1 elsewhere moves by a beat**: if the kicks match but its 1 falls on the other's 2,
+`<leader>b [` moves it back one and the 1s meet. Sync keeps beats rather than bars, so it holds the deck wherever the
 nudge leaves it — and a synced start already comes in 1 on 1, so this is for a track started some other way.
 
 A **beatjump** moves the playhead by whole beats of the track's grid — four is a bar — so a synced deck is still on the
@@ -296,8 +295,7 @@ A deck's strip in the mixer is a DJ mixer's channel, top to bottom:
   track at its level; trim is what changes the level. `=` and `-` move it five percent, or `:deck a fader 80`.
 
 **Each band has a kill switch**, as a DJ mixer's does: pressed, the band goes out; pressed again, it comes back to where
-its knob was, not to flat. `dd` on a band kills it too, and the kill switch brings it back the same way; `x` is always
-flat.
+its knob was. `dd` on a band kills it too, and the kill switch brings it back the same way; `x` is always flat.
 
     ~                the band under the cursor, out or back
     <leader>a 1      deck a's highs, out or back
