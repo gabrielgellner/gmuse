@@ -60,7 +60,7 @@ grid while on a playing one it keeps the phase.
 4, the focused deck's track up close. Read it before drawing a deck's waveform anywhere — the rule it turns on is that
 **a motion on a playing deck goes to its ghost**, because moving what the room hears is more often a mistake than not.
 
-[`docs/design/access-layers.md`](docs/design/access-layers.md) is a **proposal, partly built**: which layer inside the
+[`docs/design/access-layers.md`](docs/design/access-layers.md) is **built in most of its parts**: which layer inside the
 librarian may talk to which — the log, the projection, the query, the adapters. Read it before adding anything to a read
 path. The rule it turns on is that **a read never touches the filesystem and never folds the log**.
 
@@ -99,13 +99,13 @@ is needed. Measured on the unit, colour is a note-on on channel 2, not the manua
 about one thing and who said it. Read it before adding anything that displays metadata — the rule it turns on is that a
 claim is never a value.
 
-[`docs/design/domain-model.md`](docs/design/domain-model.md) is a **proposal**, not built: what a library entry is
-versus what a file is. Read it before touching `Store`, `scan.rs` or anything keyed by a path. **§8 also says where a
-name comes from** — fact names follow the event-sourcing convention, vocabulary terms are MusicBrainz's verbatim, and a
+[`docs/design/domain-model.md`](docs/design/domain-model.md) is **built, with gaps**: what a library entry is versus
+what a file is. Read it before touching `Store`, `scan.rs` or anything keyed by a path. **§8 also says where a name
+comes from** — fact names follow the event-sourcing convention, vocabulary terms are MusicBrainz's verbatim, and a
 distinction borrowed from SKOS or MADS/RDF is named MusicBrainz's way. Read it before coining a term; the one that
 already exists is cheap to miss.
 
-[`docs/design/storage-layout.md`](docs/design/storage-layout.md) is **settled design, not built**: where files live. One
+[`docs/design/storage-layout.md`](docs/design/storage-layout.md) is **built, but for the purge**: where files live. One
 rule — **the storage tree may use structural facts only**, who made it and what release it is on, never genre, era,
 catalog or tempo, because those are browsing and a tree has one dimension. `{file_under}/{album}/{track} {title}`, and
 nothing else. Read it before writing anything that puts a file somewhere.
