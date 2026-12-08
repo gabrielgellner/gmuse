@@ -566,21 +566,6 @@ pub enum Shelf {
     /// MusicBrainz gets no line at all — two MusicBrainz artists sharing a
     /// name is evidence for two.
     Artists,
-    /// **Retire these copies** — `storage-layout.md` §6, #159.
-    ///
-    /// How a file leaves, and it is two steps because the first is reversible
-    /// and the second is not: this writes a tombstone and moves the bytes to
-    /// `.departed/`, keeping the path they had beneath it. **Nothing is
-    /// deleted.** A purge is a separate operation and does not exist.
-    ///
-    /// The recording stays, and so does everything said about it — a row the
-    /// library holds no copy of is ordinary, and a track you do not own is a
-    /// row on purpose (#155). What stops is the library claiming a *copy* it
-    /// has retired.
-    ///
-    /// **A file already under `.departed` is accepted**, because that is the
-    /// album somebody retired by hand before this existed, and the tombstone
-    /// is the only thing it is missing.
     /// **Bring a retired copy back** — `storage-layout.md` §6.
     ///
     /// The other half of `remove`, and `Fact::EncodingRestored` has existed
@@ -600,6 +585,24 @@ pub enum Shelf {
         #[arg(long)]
         write: bool,
     },
+    /// **Retire these copies** — `storage-layout.md` §6, #159.
+    ///
+    /// How a file leaves, and it is two steps because the first is reversible
+    /// and the second is not: this writes a tombstone and moves the bytes to
+    /// `.departed/`, keeping the path they had beneath it. **Nothing is
+    /// deleted.** A purge is a separate operation and does not exist.
+    ///
+    /// The recording stays, and so does everything said about it — a row the
+    /// library holds no copy of is ordinary, and a track you do not own is a
+    /// row on purpose (#155). What stops is the library claiming a *copy* it
+    /// has retired.
+    ///
+    /// **A file already under `.departed` is accepted**, because that is the
+    /// album somebody retired by hand before this existed, and the tombstone
+    /// is the only thing it is missing.
+    //
+    // **Its description sat above `Restore`**, so `shelf restore --help` said "Retire these
+    // copies" and `remove` said nothing — help naming the opposite of what a command does.
     Remove {
         /// Files or folders to retire.
         paths: Vec<PathBuf>,
@@ -803,6 +806,34 @@ mod tests {
                 "the help shows a filter the parser rejects: {example:?}"
             );
         }
+    }
+
+    /// **`shelf remove` and `shelf restore` each describe themselves** — their descriptions were
+    /// one block above `restore`, so its help said "Retire these copies" and `remove` had none.
+    #[test]
+    fn remove_and_restore_say_what_they_do() {
+        use clap::CommandFactory;
+        let mut cli = Cli::command();
+        let mut help = |sub: &str| {
+            cli.find_subcommand_mut("shelf")
+                .and_then(|shelf| shelf.find_subcommand_mut(sub))
+                .unwrap_or_else(|| panic!("the instrument: no `shelf {sub}`"))
+                .render_long_help()
+                .to_string()
+        };
+        let (remove, restore) = (help("remove"), help("restore"));
+        assert!(
+            remove.contains("Retire these copies"),
+            "remove's help:\n{remove}"
+        );
+        assert!(
+            restore.contains("Bring a retired copy back"),
+            "restore's help:\n{restore}"
+        );
+        assert!(
+            !restore.contains("Retire these copies"),
+            "restore says it retires"
+        );
     }
 
     /// **`GMUSE_ATTACH=1` is what a person writes, so it has to work** — #219.
