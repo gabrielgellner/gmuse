@@ -1,8 +1,11 @@
 # The storage layout: where files live, and why it is not a browsing tree
 
-**Status: settled design, not built.** The layout half of #132.
+**Status: built, but for the purge** (checked 2026-12-08). `shelf render` proposes and checks, `render --write` and
+`import --write` place files, `remove` and `restore` retire to `.departed/` and back, `tidy` sweeps the system's files —
+and the library conforms: `shelf render` finds 9,234 files settled and none to move. A purge (§6 step 3) does not exist,
+consuming the path before a move (#143) is open, and #132 is open as the issue this settles. The layout half of #132.
 
-This says what the **desired** state is, not what is on disk. Nothing in the library today conforms, and that costs
+This says what the **desired** state is, and since the migration it is also what is on disk. Where a file sits costs
 nothing, because **the path is not the binding** — a file is bound to the library by the hash of its audio (#35, #141),
 so where it sits is a convenience for people and never a fact the system depends on.
 
@@ -319,8 +322,8 @@ tombstone's folder is not a place to sweep. Measured on this library: 7 removed 
 ## 10. What is left to build
 
 - **The renderer proposes and checks — built** (`gmuse shelf render`). It says where every file belongs and what stands
-  in the way, and moves nothing. On this library: 6,471 would move, 14 refused, 0 settled — everything moves because the
-  `General/` and `Dance/` catalog levels go.
+  in the way, and moves nothing. Before the migration: 6,471 would move, 14 refused, 0 settled — everything moved
+  because the `General/` and `Dance/` catalog levels went. On 2026-12-08: 9,234 settled, 0 to move.
 - **The mover — built.** `shelf render --write` carries a plan out, and `shelf import --write` places what it takes in.
   A rename rather than a copy, so no byte is touched and a half-finished run is simply finished by the next one; nothing
   is ever overwritten; emptied folders are pruned.
@@ -329,8 +332,10 @@ tombstone's folder is not a place to sweep. Measured on this library: 7 removed 
   so the renderer cannot fail for want of metadata — measured, 0 of 6,485 files lack a name to render. What it can
   refuse is a _destination_, and such a file is catalogued and left where it is, because the library's contents must not
   depend on path lengths.
-- **Migration**, which is a re-render — and which must not start until #143 has consumed the paths, because on the ID3v1
-  files the path is the better record and a re-render is the last moment it exists.
+- **Migration — done**, as a re-render: nothing is left to move. It was to wait for #143 to consume the paths, because
+  on the ID3v1 files the path was the better record and a re-render the last moment it existed; #143 is still open, and
+  whether the paths were taken first is not recorded here.
+- **The purge — not built.** §6's third step, which deletes what was retired; nothing does yet.
 
 ---
 

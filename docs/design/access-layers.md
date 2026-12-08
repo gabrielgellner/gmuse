@@ -1,7 +1,12 @@
 # Access layers: the log, the projection, the query, and who may touch which
 
-**Status: a proposal, not built.** It supersedes nothing; it makes explicit a separation [`layers.md`](layers.md)
-already implies between systems, and applies it _inside_ the librarian, where three kinds of thing are currently one.
+**Status: built in most of its parts; the projection is not yet normalised** (checked against the code, 2026-12-08). The
+layers are modules in one crate, held apart by import tests. `librarian::reading` serves every read from a postcard
+snapshot and folds only on a miss, never scanning; facts are classified by blast radius and applied in place; and
+`gmuse_core` is the Python door. Not built: §5a's normalised rows (only `credited` holds ids) and its closure table,
+§3's traits (the contract is the concrete `Projected`), and a measurement of any read path but `shelf query`. It
+supersedes nothing; it makes explicit a separation [`layers.md`](layers.md) already implies between systems, and applies
+it _inside_ the librarian, where three kinds of thing are currently one.
 
 Read [`layers.md`](layers.md) first. That says which **system** may talk to which — the librarian, the player, the
 scanner, the `tools/`. This says which **layer inside the librarian** may talk to which, which is a different cut and

@@ -1,8 +1,12 @@
 # The query language, and the one thing a view is
 
-**Status: proposal, revised once under review.** Nothing here is built. `domain-model.md` says what the facts are;
-`tree-view-design.md` says what a `ViewSpec` is. This says what you can ask, how questions compose, and why five nouns
-collapse into one.
+**Status: built for the most part** (#92–#99, #119, #325; checked against the code, 2026-12-08). Composed views with
+`+ & -`, saved views by name with cycle detection, `:freeze` and `:collect` with what they came from, `p` and `dd`
+writing and retracting facts, explicit `any`/`all`, `genre*`/`genre+` closure, `genre[…]` and `derived[…]` brackets,
+levels as a property of a view, and `:edit` are built. Not built: traversal across encodings, holdings and credits (§5),
+the triple-pattern core (§6), number keys as bindings to views (§10), and `limit`/`sample`. Revised once under review.
+`domain-model.md` says what the facts are; `tree-view-design.md` says what a `ViewSpec` is. This says what you can ask,
+how questions compose, and why five nouns collapse into one.
 
 ---
 

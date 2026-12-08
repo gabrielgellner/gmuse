@@ -1,7 +1,12 @@
 # The library API
 
-**Status: proposal.** Nothing here is built. `layers.md` says which systems exist and what may talk to what; this says
-what they actually say to each other.
+**Status: built, with two exceptions** (checked against the code, 2026-12-08). `shelf import`, `apply`, `query`, `scan`
+and `verify` exist as described, with the import gate and `--unidentified` (#160), held files (`EncodingClaimed`), and a
+second copy catalogued and reported (#62). §4's query is that shape only in part: `shelf query --filter`/`--view` share
+the browser's filter language, but levels are `shelf tree`'s and there is no sort or `--format`. §6's export writes tags
+only into renderings (#165, #335), and the log keeps no record of what it wrote. And §5's "tools speak in paths" was
+reversed — see there. `layers.md` says which systems exist and what may talk to what; this says what they actually say
+to each other.
 
 ---
 
@@ -150,9 +155,8 @@ going to parse it.
 Not a call per fact. A tool proposes in bulk, a person reviews, gmuse applies:
 
 ```jsonl
-{"fact":"genre_assigned","path":"…/03 Callisto.mp3","genre":"Techno","basis":"discogs","confidence":"matched"}
-{"fact":"measured","path":"…/03 Callisto.mp3","cutoff_hz":19800,"analyser":1}
-{"fact":"credited","path":"…/03 Callisto.mp3","artist":"Marc Romboy","role":"remixer","position":1}
+{"fact":"genre_assigned","recording":"7f3e2a…","genre":"Techno","basis":"discogs","confidence":"matched"}
+{"fact":"measured","encoding":"c51fb5…","cutoff_hz":19800,"analyser":1}
 {"fact":"tracklisted","release":"996d1c…","position":1,"format":"CD","tracks":[{"position":1,"recording":"298472…","title":"Elephant Gun","artist":"Beirut"}]}
 ```
 
@@ -173,13 +177,16 @@ Three properties this shape has and a per-fact API would not:
 - **Reviewable.** The file exists before it is applied, so `genre-uncertain.tsv` stops being a thing thrown away at the
   end of a pass and becomes the artefact that _is_ the pass.
 
-### Tools speak in paths
+### Tools speak in ids, which they are handed
 
-`Id<Recording>` derives from a MusicBrainz id or from `audio_id`, and `audio_id` is XXH3 over Symphonia's packet
-boundaries — not reproducible in Python and not worth trying. So a proposal names a **path**, and gmuse resolves it. The
-same shape `migrate::to_records` already has.
+**This section first proposed paths, and the code reversed it.** It had a tool name a **path** for gmuse to resolve,
+because `audio_id` — XXH3 over Symphonia's packet boundaries — cannot be computed in Python. A tool receives the id
+instead: `shelf query` hands over rows carrying each id and a locator, the tool opens the locator, measures, and
+proposes against the id, and `shelf apply` takes the proposal. The path appears only in query output, as a file to open;
+the proposal carries the id, which stays true when the file moves. `shelf apply` refuses a proposal that names a path
+(`a_proposal_naming_a_path_is_refused`, `model/proposal.rs`).
 
-A path that resolves to nothing is reported, never guessed at.
+An id that names nothing here is reported for a person to resolve.
 
 ### What a row carries, and why each field is on it — #152
 

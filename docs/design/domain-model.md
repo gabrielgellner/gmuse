@@ -1,6 +1,12 @@
 # Domain model
 
-**Status: proposal.** Nothing here is built. This is what a library entry is, what a file is, and what a view returns.
+**Status: built, with gaps** (checked against the code, 2026-12-08). The fact log, the spine — work, recording, release
+group, release, medium, track — encodings and holdings, credits, aliases, artist relations, concepts and hierarchies
+(the genre assignment is `ConceptAsserted`), collections, merge by redirect, provisional entities and the hybrid clock
+are in `gmuse-library` and `gmuse-ids`. Some are types nothing writes yet: the pin (`Recording.pinned`), `MixEntry`,
+devices, and hierarchy cycle detection. Not built: a remote holding's age (#38), `NotSame`, one general
+`ExternalBinding` (foreign ids arrive through each entity's own fact), and `valid_from`/`valid_to` history. This is what
+a library entry is, what a file is, and what a view returns.
 
 It does not decide persistence — SQLite, Parquet or text is #40, and downstream of this. It does not decide sync;
 `library-sync-design.md` owns that, and this document assumes its conclusions: the catalogue is a projection of an
