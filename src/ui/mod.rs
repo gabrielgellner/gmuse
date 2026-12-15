@@ -4972,6 +4972,48 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 ui.notify(why);
             }
         }
+        // **A link between the decks** — #677, whoever has the decks has it. `link` alone is the
+        // knob under the cursor, which only a view has.
+        Command::Link(knob, to) => {
+            use crate::cmd::param::{DeckKnob, Knob};
+            use gmuse_engine::instruction::Switch;
+            let knob = match knob {
+                Some(knob) => Some(knob),
+                None if to.is_some() => None,
+                None => {
+                    let here = field_here(ui);
+                    match here {
+                        Some(Knob::Deck(_, DeckKnob::Eq(band))) => {
+                            Some(crate::audio::mixing::Linked::of_band(band))
+                        }
+                        Some(Knob::Deck(_, DeckKnob::Filter)) => {
+                            Some(crate::audio::mixing::Linked::Filter)
+                        }
+                        Some(Knob::Deck(_, DeckKnob::Fader)) => {
+                            Some(crate::audio::mixing::Linked::Fader)
+                        }
+                        Some(other) => {
+                            ui.notify(format!(
+                                "{} is not a knob to link: a deck's band, filter or fader",
+                                other.param().name
+                            ));
+                            return;
+                        }
+                        None => return,
+                    }
+                }
+            };
+            let to = match to {
+                None => Switch::Flip,
+                Some(true) => Switch::On,
+                Some(false) => Switch::Off,
+            };
+            if let Some(p) = ctx.player
+                && let Err(why) = p.link(knob, to)
+            {
+                ui.notify(why);
+            }
+        }
         // **The focus** — #516, whoever has the decks has it.
         Command::Focus(to) => {
             if let Some(p) = ctx.player
@@ -16112,6 +16154,7 @@ pub(crate) mod tests {
         let noted = Noted::default();
         *noted.3.lock().unwrap() = Some(Mixing {
             focus: crate::audio::mixing::Focus::A,
+            links: Default::default(),
             mode: crate::audio::Mode::Listen,
             speed: 1.04,
             tempo: None,
@@ -16391,6 +16434,7 @@ pub(crate) mod tests {
         };
         Mixing {
             focus: crate::audio::mixing::Focus::A,
+            links: Default::default(),
             // **Mixing**, since most of what these tests draw is a deck (#453).
             mode: crate::audio::Mode::Dj,
             speed: 1.04,
@@ -18854,6 +18898,63 @@ pub(crate) mod tests {
         );
         assert_eq!(typed(&mut ui, "~"), Vec::<String>::new());
         assert!(ui.status.contains("not a band"), "{}", ui.status);
+    }
+
+    /// **`L` links the knob under the cursor between the decks** — #677. On deck a's lows it
+    /// sends `link low`, and the engine's answer marks the low on both strips; again, it unlinks
+    /// it. On a trim it is refused, a trim being the deck's own. The double answers as an engine
+    /// would, and the mark is read from what is drawn.
+    #[test]
+    fn l_links_the_knob_under_the_cursor() {
+        use crate::audio::deck::DeckId::A;
+        use crate::cmd::param::{DeckKnob, Knob};
+        let store = fixture();
+        let noted = Noted::default();
+        *noted.3.lock().unwrap() = Some(a_mixing());
+        let ctx = Context {
+            library: lib_of(&store),
+            player: Some(&noted),
+            gapless: None,
+        };
+        let mut ui = ui_of(&store, true);
+        follow_the_meters(&mut ui, &ctx);
+        let typed = |ui: &mut Ui, keys: &str| {
+            let before = noted.asked().len();
+            press(ui, &ctx, keys);
+            noted.asked()[before..].to_vec()
+        };
+        let marked = |ui: &Ui| {
+            let backend = ratatui::backend::TestBackend::new(120, 60);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|f| mixer::draw(f, f.area(), ui, &ctx, true))
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            buffer
+                .content()
+                .iter()
+                .filter(|c| c.symbol() == "⇅")
+                .count()
+        };
+
+        press(&mut ui, &ctx, "<leader> 4 g g 4 j");
+        assert_eq!(
+            mixer::knob_at(ui.live, ui.mixer_sel),
+            Some(Knob::Deck(A, DeckKnob::Eq(crate::audio::Band::Low)))
+        );
+        assert_eq!(marked(&ui), 0, "nothing linked yet");
+        assert_eq!(typed(&mut ui, "L"), ["link low"]);
+        assert_eq!(marked(&ui), 2, "the low marked on both strips");
+        assert_eq!(typed(&mut ui, "L"), ["link low"]);
+        assert_eq!(marked(&ui), 0, "unlinked");
+
+        press(&mut ui, &ctx, "g g j");
+        assert_eq!(
+            mixer::knob_at(ui.live, ui.mixer_sel),
+            Some(Knob::Deck(A, DeckKnob::Trim))
+        );
+        assert_eq!(typed(&mut ui, "L"), Vec::<String>::new());
+        assert!(ui.status.contains("not a knob to link"), "{}", ui.status);
     }
 
     /// **In the mixer a motion keeps to its strip** — #496. On deck a, `G` is deck a's last
@@ -26417,6 +26518,35 @@ pub(crate) mod tests {
             self.note(&crate::cmd::parse::format(
                 &crate::cmd::Command::FocusedDeck(verb),
             ));
+            Ok(())
+        }
+        /// **Links what it answers with**, as an engine would — #677.
+        fn link(
+            &self,
+            knob: Option<crate::audio::mixing::Linked>,
+            to: gmuse_engine::instruction::Switch,
+        ) -> Result<(), String> {
+            use gmuse_engine::instruction::Switch;
+            let on = match to {
+                Switch::On => Some(true),
+                Switch::Off => Some(false),
+                Switch::Flip => None,
+            };
+            self.note(&crate::cmd::parse::format(&crate::cmd::Command::Link(
+                knob, on,
+            )));
+            if let Some(m) = self.3.lock().expect("noted").as_mut() {
+                let bits = crate::audio::mixing::Linked::ALL
+                    .iter()
+                    .filter(|k| m.links.has(**k))
+                    .fold(0, |all, k| all | k.bit());
+                let mask = knob.map_or(0x1f, crate::audio::mixing::Linked::bit);
+                let bits = match on.unwrap_or(bits & mask == 0) {
+                    true => bits | mask,
+                    false => bits & !mask,
+                };
+                m.links = crate::audio::mixing::Links::of_bits(bits);
+            }
             Ok(())
         }
         /// **Moves the focus it answers with**, as an engine would, so a key can be seen to

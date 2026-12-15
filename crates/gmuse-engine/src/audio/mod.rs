@@ -636,6 +636,9 @@ pub struct Shared {
     /// **Whether the focus was put where it is on purpose** — #546, by `tab` or `:focus`.
     /// A motion on a playing deck goes to its ghost unless its deck was chosen so (E-1).
     pub focus_chosen: AtomicBool,
+    /// **The knobs linked between the decks** — #677, a [`mixing::Linked::bit`] each. The
+    /// handle's; the render step never reads it, since a link is resolved into two moves.
+    pub links: AtomicU8,
     /// **A deck being handed back to the player** — #456: 0 for none, else the deck's index
     /// and one. The handle sets it once the player is paused on that deck's track; the render
     /// step clears it in the buffer that swaps them.
@@ -879,6 +882,7 @@ impl Shared {
             mode: AtomicU8::new(Mode::Listen as u8),
             focus: AtomicU8::new(0),
             focus_chosen: AtomicBool::new(false),
+            links: AtomicU8::new(0),
             handback: AtomicU8::new(0),
             recording: AtomicBool::new(false),
             meters: meter::MeterShared::default(),
@@ -1367,17 +1371,15 @@ impl PlayerHandle {
             }
             DeckOp::Jump(jump) => return self.deck_jumped(deck, jump),
             DeckOp::Trim(db) => self.set_deck_trim(deck, db),
-            DeckOp::Eq(band, gain) => self.set_deck_band(deck, band, gain),
+            // **A move of a linked knob moves the other deck's** (#677); a kill never does.
+            DeckOp::Eq(band, gain) => self.move_bands(mixing::Focus::of(deck, false), band, gain),
             DeckOp::Kill(band) => self.kill_band(mixing::Focus::of(deck, false), band),
-            DeckOp::Filter(knob) => self
-                .deck(deck)
-                .filter
-                .store(knob.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed),
+            DeckOp::Filter(knob) => self.move_filter(mixing::Focus::of(deck, false), knob),
             DeckOp::Mark(letter) => return self.set_deck_mark(deck, letter),
             DeckOp::Unmark(letters) => self.unmark_deck(deck, letters),
             DeckOp::Speed(rate) => self.set_deck_rate(deck, rate),
-            DeckOp::Fader(Fader::To(at)) => self.set_deck_fader(deck, at),
-            DeckOp::Fader(Fader::By(by)) => self.set_deck_fader(deck, self.deck_fader(deck) + by),
+            DeckOp::Fader(Fader::To(at)) => self.move_fader(deck, at),
+            DeckOp::Fader(Fader::By(by)) => self.move_fader(deck, self.deck_fader(deck) + by),
             DeckOp::Pfl(Switch::On) => self.set_deck_pfl(deck, true),
             DeckOp::Pfl(Switch::Off) => self.set_deck_pfl(deck, false),
             DeckOp::Pfl(Switch::Flip) => self.set_deck_pfl(deck, !self.deck_pfl(deck)),
@@ -1670,16 +1672,6 @@ impl PlayerHandle {
         Ok(())
     }
 
-    /// **The ghost's band, or all three** — #532, as [`Self::set_deck_band`] is the deck's.
-    fn set_ghost_band(&self, deck: deck::DeckId, band: Option<Band>, gain: f32) {
-        let strip = mixing::Focus::of(deck, true);
-        for which in Band::ALL {
-            if band.is_none_or(|b| b == which) {
-                self.put_band(strip, which, gain);
-            }
-        }
-    }
-
     /// **A band of a strip**, the deck's or its ghost's (#532), as a linear gain.
     fn band_slot(&self, strip: mixing::Focus, band: Band) -> &AtomicU32 {
         let d = self.deck(strip.deck());
@@ -1714,6 +1706,170 @@ impl PlayerHandle {
             };
             kept[band.index()].store(was, Ordering::Relaxed);
         }
+    }
+
+    /// **Link a knob between the decks, or unlink it** — #677; `None` is every knob, where a
+    /// flip unlinks them all if any is linked.
+    pub fn set_link(&self, knob: Option<mixing::Linked>, to: crate::instruction::Switch) {
+        use crate::instruction::Switch;
+        let bits = knob.map_or(
+            mixing::Linked::ALL.iter().fold(0, |all, k| all | k.bit()),
+            mixing::Linked::bit,
+        );
+        let links = &self.shared.links;
+        let on = match to {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Flip => links.load(Ordering::Relaxed) & bits == 0,
+        };
+        if on {
+            links.fetch_or(bits, Ordering::Relaxed);
+        } else {
+            links.fetch_and(!bits, Ordering::Relaxed);
+        }
+    }
+
+    pub fn links(&self) -> mixing::Links {
+        mixing::Links::of_bits(self.shared.links.load(Ordering::Relaxed))
+    }
+
+    /// **The strip a linked knob moves with** — #677: the other deck's. **A link never moves
+    /// the room during a rehearsal** (#532): the deck held out is linked with the ghost it
+    /// rehearses against, the rehearsed deck's own strip with nothing, and a fader with
+    /// nothing, since a ghost has none. A ghost's strip outside a rehearsal is heard by nobody
+    /// the other deck is mixed with, so it is linked with nothing either.
+    fn partner(&self, strip: mixing::Focus, knob: mixing::Linked) -> Option<mixing::Focus> {
+        if !self.links().has(knob) {
+            return None;
+        }
+        let other = deck::DeckId::ALL[1 - strip.deck().index()];
+        let fader = knob == mixing::Linked::Fader;
+        if self.deck(strip.deck()).rehearsing.load(Ordering::Relaxed) {
+            return (strip.ghost() && !fader).then(|| mixing::Focus::of(other, false));
+        }
+        if self.deck(other).rehearsing.load(Ordering::Relaxed) {
+            return (!strip.ghost() && !fader).then(|| mixing::Focus::of(other, true));
+        }
+        (!strip.ghost()).then(|| mixing::Focus::of(other, false))
+    }
+
+    /// **Where a strip's knob is, in its travel** — #677: a band −100 to 100 on its taper, the
+    /// filter −1 to 1, the fader 0 to 1. `None` for a ghost's fader, which it has none of.
+    fn travel_at(&self, strip: mixing::Focus, knob: mixing::Linked) -> Option<f64> {
+        let d = self.deck(strip.deck());
+        Some(match (knob, strip.ghost()) {
+            (mixing::Linked::Fader, true) => return None,
+            (mixing::Linked::Fader, false) => f64::from(self.deck_fader(strip.deck())),
+            (mixing::Linked::Filter, ghost) => {
+                let slot = if ghost { &d.ghost_filter } else { &d.filter };
+                f64::from(f32::from_bits(slot.load(Ordering::Relaxed)))
+            }
+            (band, _) => strip::taper::position(self.strip_band(strip, Self::band_of(band)?)),
+        })
+    }
+
+    fn travel_put(&self, strip: mixing::Focus, knob: mixing::Linked, at: f64) {
+        let d = self.deck(strip.deck());
+        match knob {
+            mixing::Linked::Fader => self.set_deck_fader(strip.deck(), at as f32),
+            mixing::Linked::Filter => {
+                let slot = if strip.ghost() {
+                    &d.ghost_filter
+                } else {
+                    &d.filter
+                };
+                slot.store((at as f32).clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+            }
+            band => {
+                if let Some(band) = Self::band_of(band) {
+                    self.put_band(strip, band, strip::taper::gain(at));
+                }
+            }
+        }
+    }
+
+    fn band_of(knob: mixing::Linked) -> Option<Band> {
+        match knob {
+            mixing::Linked::Low => Some(Band::Low),
+            mixing::Linked::Mid => Some(Band::Mid),
+            mixing::Linked::High => Some(Band::High),
+            _ => None,
+        }
+    }
+
+    /// **The travel a knob has** — #677, as [`Self::travel_at`] reads it.
+    fn travel(knob: mixing::Linked) -> (f64, f64) {
+        match knob {
+            mixing::Linked::Fader => (0.0, 1.0),
+            mixing::Linked::Filter => (-1.0, 1.0),
+            _ => (-100.0, 100.0),
+        }
+    }
+
+    /// **A knob moved to `to`, and its linked one the other way** — #677, decided with the
+    /// author 2026-12-14: **an opposite step from wherever both stand**, so linking moves
+    /// nothing, and **both stop at an end**: the move is shortened to what both knobs can take,
+    /// so a swap from kill and flat ends at flat and kill and neither goes into a boost.
+    /// Returns where the moved knob goes, in its travel: `to`, or short of it.
+    fn carry(&self, strip: mixing::Focus, knob: mixing::Linked, to: f64) -> f64 {
+        let Some(partner) = self.partner(strip, knob) else {
+            return to;
+        };
+        let (Some(from), Some(other)) =
+            (self.travel_at(strip, knob), self.travel_at(partner, knob))
+        else {
+            return to;
+        };
+        let (lo, hi) = Self::travel(knob);
+        let by = (to.clamp(lo, hi) - from).clamp(other - hi, other - lo);
+        self.travel_put(partner, knob, other - by);
+        from + by
+    }
+
+    /// **A band of a strip moved** — #677: set as asked, or short of it if a linked band
+    /// reached an end first. Unlinked, the gain is set exactly as sent.
+    fn move_band(&self, strip: mixing::Focus, band: Band, gain: f32) {
+        let asked = strip::taper::position(gain.clamp(0.0, strip::BAND_MAX));
+        let at = self.carry(strip, mixing::Linked::of_band(band), asked);
+        self.put_band(
+            strip,
+            band,
+            if at == asked {
+                gain
+            } else {
+                strip::taper::gain(at)
+            },
+        );
+    }
+
+    /// **A strip's bands moved**, one or all three — #677, each carried by its own link.
+    fn move_bands(&self, strip: mixing::Focus, band: Option<Band>, gain: f32) {
+        for which in Band::ALL {
+            if band.is_none_or(|b| b == which) {
+                self.move_band(strip, which, gain);
+            }
+        }
+    }
+
+    /// **A strip's filter moved** — #677, carried by its link.
+    fn move_filter(&self, strip: mixing::Focus, knob: f32) {
+        let at = self.carry(
+            strip,
+            mixing::Linked::Filter,
+            f64::from(knob.clamp(-1.0, 1.0)),
+        );
+        self.travel_put(strip, mixing::Linked::Filter, at);
+    }
+
+    /// **A deck's fader moved** — #677, carried by its link.
+    fn move_fader(&self, deck: deck::DeckId, position: f32) {
+        let strip = mixing::Focus::of(deck, false);
+        let at = self.carry(
+            strip,
+            mixing::Linked::Fader,
+            f64::from(position.clamp(0.0, 1.0)),
+        );
+        self.set_deck_fader(deck, at as f32);
     }
 
     /// **A band's kill switch** (#507): a band that sounds is killed, and one that is killed goes
@@ -2095,8 +2251,9 @@ impl PlayerHandle {
             // **The ghost's strip is its own** (#532): focused on it, the EQ and filter keys turn
             // its bands, so a rehearsal's bass swap is practised on both sides; the trim stays
             // the deck's, which the ghost has always taken.
+            // **Carried by a link to the deck held out of a rehearsal** (#677).
             DeckOp::Eq(band, gain) => {
-                self.set_ghost_band(deck, band, gain);
+                self.move_bands(focus, band, gain);
                 return (deck, Ok(()));
             }
             DeckOp::Kill(band) => {
@@ -2104,9 +2261,7 @@ impl PlayerHandle {
                 return (deck, Ok(()));
             }
             DeckOp::Filter(knob) => {
-                self.deck(deck)
-                    .ghost_filter
-                    .store(knob.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+                self.move_filter(focus, knob);
                 return (deck, Ok(()));
             }
             // **The ghost's loop is its own** (#578, `loops.md` L-2).
@@ -3341,6 +3496,7 @@ impl PlayerHandle {
             }),
             mode: self.mode(),
             focus: self.focus(),
+            links: mixing::Links::of_bits(self.shared.links.load(Ordering::Relaxed)),
         }
     }
 
@@ -6663,6 +6819,131 @@ pub(crate) mod tests {
     /// flips what it is, a relative fader and seek move from where they are, a rate past the
     /// pitch fader stops at its end. Each is read back through the deck's own readout, and
     /// the starting point is read before the op rather than assumed.
+    /// **A linked low is a bass swap** — #677, the author's own case. Deck b's low killed and
+    /// deck a's flat; linked, b's low turned up moves a's down by the same travel, and turned
+    /// past flat it stops at flat, a at the kill: both stop at an end. b's kill switch then
+    /// takes b out alone. Each expectation is worked from the travel read before the move, and
+    /// the same turn unlinked is the instrument: it must leave a's low where it was.
+    #[test]
+    fn a_linked_low_turned_up_on_one_deck_goes_down_on_the_other() {
+        use crate::instruction::{DeckOp, Switch};
+        use deck::DeckId::{A, B};
+        use mixing::Linked;
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let (a, b) = (mixing::Focus::of(A, false), mixing::Focus::of(B, false));
+        let low = |strip| player.travel_at(strip, Linked::Low).unwrap();
+        let turn = |deck, at: f64| {
+            player
+                .deck_do(deck, DeckOp::Eq(Some(Band::Low), strip::taper::gain(at)))
+                .unwrap()
+        };
+
+        // Unlinked, a turn moves one deck.
+        turn(B, -100.0);
+        let a_before = low(a);
+        turn(B, -60.0);
+        assert_eq!(low(a), a_before, "unlinked, deck a's low moved");
+
+        turn(B, -100.0);
+        player.set_link(Some(Linked::Low), Switch::On);
+        assert!(player.links().has(Linked::Low) && !player.links().has(Linked::Mid));
+        let (a0, b0) = (low(a), low(b));
+        assert_eq!((a0, b0), (0.0, -100.0), "flat and killed to start from");
+
+        turn(B, -60.0);
+        assert_eq!(low(b), -60.0);
+        assert_eq!(low(a), a0 - (-60.0 - b0), "the same travel, the other way");
+
+        // Asked for +30, which a cannot follow: both stop where a reaches the kill.
+        turn(B, 30.0);
+        assert_eq!(player.strip_band(a, Band::Low), 0.0, "a at the kill");
+        assert_eq!(low(b), b0 + (a0 - -100.0), "b at flat, and no further");
+
+        // The kill switch is one deck's.
+        let a_killed = player.strip_band(a, Band::Low);
+        player.deck_do(B, DeckOp::Kill(Band::Low)).unwrap();
+        assert_eq!(player.strip_band(b, Band::Low), 0.0);
+        assert_eq!(player.strip_band(a, Band::Low), a_killed, "a kill carried");
+    }
+
+    /// **A linked fader and filter move the other way, and stop at an end** — #677. The
+    /// fader's travel is 0 to 1 and the filter's −1 to 1; a relative fader move is carried as
+    /// its absolute one is.
+    #[test]
+    fn a_linked_fader_and_filter_move_the_other_deck_the_other_way() {
+        use crate::instruction::{DeckOp, Fader, Switch};
+        use deck::DeckId::{A, B};
+        use mixing::Linked;
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let (a, b) = (mixing::Focus::of(A, false), mixing::Focus::of(B, false));
+        let at = |strip, knob| player.travel_at(strip, knob).unwrap();
+
+        player.deck_do(A, DeckOp::Fader(Fader::To(1.0))).unwrap();
+        player.deck_do(B, DeckOp::Fader(Fader::To(0.0))).unwrap();
+        player.set_link(Some(Linked::Fader), Switch::On);
+        player.deck_do(B, DeckOp::Fader(Fader::To(0.25))).unwrap();
+        assert_eq!(at(a, Linked::Fader), 0.75);
+        player.deck_do(B, DeckOp::Fader(Fader::By(0.25))).unwrap();
+        assert_eq!(at(a, Linked::Fader), 0.5, "a step carried as a set is");
+        player.deck_do(A, DeckOp::Fader(Fader::To(1.0))).unwrap();
+        assert_eq!((at(a, Linked::Fader), at(b, Linked::Fader)), (1.0, 0.0));
+
+        player.set_link(Some(Linked::Filter), Switch::On);
+        player.deck_do(A, DeckOp::Filter(0.5)).unwrap();
+        assert_eq!(at(b, Linked::Filter), -0.5);
+        player.deck_do(A, DeckOp::Filter(1.0)).unwrap();
+        let (a0, b0) = (at(a, Linked::Filter), at(b, Linked::Filter));
+        player.deck_do(A, DeckOp::Filter(-1.0)).unwrap();
+        assert_eq!(
+            at(b, Linked::Filter),
+            b0 - (-1.0 - a0),
+            "the travel a moved, the other way"
+        );
+
+        player.set_link(None, Switch::Off);
+        assert_eq!(
+            player.links(),
+            mixing::Links::default(),
+            "`link off` is every knob"
+        );
+    }
+
+    /// **A link never moves the room during a rehearsal** — #677, #532. Deck a rehearses
+    /// against its ghost, b held out: b's low turned moves a's ghost's and leaves a's own
+    /// strip, and b's fader moves nothing else, a ghost having none. The rehearsal is set on
+    /// the deck by hand, since this is the link's rule and not the rehearsal's.
+    #[test]
+    fn a_link_moves_the_ghost_a_rehearsal_is_against() {
+        use crate::instruction::{DeckOp, Fader, Switch};
+        use deck::DeckId::{A, B};
+        use mixing::Linked;
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let (a, ghost) = (mixing::Focus::of(A, false), mixing::Focus::of(A, true));
+        player.deck_do(B, DeckOp::Eq(Some(Band::Low), 0.0)).unwrap();
+        player.set_link(Some(Linked::Low), Switch::On);
+        player.set_link(Some(Linked::Fader), Switch::On);
+        player.deck(A).rehearsing.store(true, Ordering::Relaxed);
+        let (room, ghost_before) = (
+            player.strip_band(a, Band::Low),
+            player.strip_band(ghost, Band::Low),
+        );
+        assert!(ghost_before > 0.0, "the ghost's low must have room to move");
+
+        player
+            .deck_do(B, DeckOp::Eq(Some(Band::Low), strip::taper::gain(-50.0)))
+            .unwrap();
+        assert_eq!(
+            player.travel_at(ghost, Linked::Low),
+            Some(-50.0),
+            "the ghost's moved"
+        );
+        assert_eq!(player.strip_band(a, Band::Low), room, "the room's moved");
+
+        let fader = player.deck_fader(A);
+        player.deck_do(B, DeckOp::Fader(Fader::To(0.2))).unwrap();
+        assert_eq!(player.deck_fader(A), fader, "a fader carried into the room");
+    }
+
     /// **The kill switch brings a band back where it was** — #507, kept by the engine since
     /// #677. Deck a's low at 0.4 is killed and comes back to 0.4; its mid, set to the kill as
     /// `dd` sets it, comes back to where it was before that; and its ghost's low, at 0.7, keeps
@@ -6676,7 +6957,7 @@ pub(crate) mod tests {
         let (deck, ghost) = (mixing::Focus::of(A, false), mixing::Focus::of(A, true));
         player.deck_do(A, DeckOp::Eq(Some(Band::Low), 0.4)).unwrap();
         player.deck_do(A, DeckOp::Eq(Some(Band::Mid), 1.6)).unwrap();
-        player.set_ghost_band(A, Some(Band::Low), 0.7);
+        player.put_band(ghost, Band::Low, 0.7);
         let low = player.strip_band(deck, Band::Low);
         let mid = player.strip_band(deck, Band::Mid);
         let ghost_low = player.strip_band(ghost, Band::Low);

@@ -299,6 +299,16 @@ pub trait Transport {
         Err("no decks here to focus".into())
     }
 
+    /// **Link a knob between the decks, or unlink it** — #677; `None` is every knob. Refused by
+    /// default, as `focus`.
+    fn link(
+        &self,
+        _knob: Option<crate::audio::mixing::Linked>,
+        _to: gmuse_engine::instruction::Switch,
+    ) -> Result<(), String> {
+        Err("no decks here to link".into())
+    }
+
     /// **Something done to the deck not focused, once** — #523. Refused by default, as `focus`.
     fn deck_other(&self, _verb: crate::cmd::DeckVerb) -> Result<(), String> {
         Err("no decks here to act on".into())
@@ -557,6 +567,14 @@ impl Transport for crate::audio::PlayerHandle {
             PlayerHandle::pause(self);
         }
         PlayerHandle::set_mode(self, mode);
+        Ok(())
+    }
+    fn link(
+        &self,
+        knob: Option<crate::audio::mixing::Linked>,
+        to: gmuse_engine::instruction::Switch,
+    ) -> Result<(), String> {
+        crate::audio::PlayerHandle::set_link(self, knob, to);
         Ok(())
     }
     fn focus(&self, to: gmuse_engine::instruction::FocusTo) -> Result<(), String> {

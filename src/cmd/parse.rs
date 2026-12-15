@@ -90,6 +90,7 @@ pub const VERBS: &[&str] = &[
     "reset",
     "nothing",
     "kill",
+    "link",
     "mark",
     "recall",
     "choose",
@@ -309,6 +310,8 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
             Some(bars) => Command::PhraseKeep(bars),
             None => Command::FocusedDeck(crate::cmd::DeckVerb::Phrase(phrase_spec(rest)?)),
         },
+        // **A link between the decks** (#677).
+        "link" => link_spec(rest)?,
         // **The focus** (#516): a target, or the next one.
         "focus" => Command::Focus(match rest.trim() {
             "" | "next" => gmuse_engine::instruction::FocusTo::Next,
@@ -1224,6 +1227,33 @@ fn band_of(word: &str) -> Result<crate::audio::Band, ParseError> {
         .ok_or_else(|| ParseError::Bad(word.into(), "band: low, mid or high"))
 }
 
+/// **`link`, `link off`, `link low`, `link fader on`** — #677.
+fn link_spec(rest: &str) -> Result<Command, ParseError> {
+    use crate::audio::mixing::Linked;
+    let mut words = rest.split_whitespace();
+    let switch = |word: Option<&str>| match word {
+        None => Ok(None),
+        Some("on") => Ok(Some(true)),
+        Some("off") => Ok(Some(false)),
+        Some(other) => Err(ParseError::Bad(other.into(), "on or off")),
+    };
+    let command = match words.next() {
+        None => Command::Link(None, None),
+        Some("on") => Command::Link(None, Some(true)),
+        Some("off") => Command::Link(None, Some(false)),
+        Some(knob) => Command::Link(
+            Some(Linked::parse(knob).ok_or_else(|| {
+                ParseError::Bad(knob.into(), "link low, mid, high, filter or fader")
+            })?),
+            switch(words.next())?,
+        ),
+    };
+    match words.next() {
+        None => Ok(command),
+        Some(extra) => Err(ParseError::Bad(extra.into(), "link <knob> [on|off]")),
+    }
+}
+
 /// `go start`, `go end`, `go first`, `go last`, `go bar 33` — #519.
 fn go_spec(arg: &str) -> Result<gmuse_engine::instruction::Address, ParseError> {
     use gmuse_engine::instruction::Address;
@@ -1884,6 +1914,12 @@ pub fn format(cmd: &Command) -> String {
             }
         ),
         Command::Enter(mode) => mode.label().into(),
+        Command::Link(None, None) => "link".into(),
+        Command::Link(None, Some(true)) => "link on".into(),
+        Command::Link(None, Some(false)) => "link off".into(),
+        Command::Link(Some(knob), None) => format!("link {}", knob.label()),
+        Command::Link(Some(knob), Some(true)) => format!("link {} on", knob.label()),
+        Command::Link(Some(knob), Some(false)) => format!("link {} off", knob.label()),
         Command::Focus(gmuse_engine::instruction::FocusTo::Next) => "focus next".into(),
         Command::Focus(gmuse_engine::instruction::FocusTo::To(focus)) => {
             format!("focus {}", focus.label())
@@ -2505,6 +2541,43 @@ mod tests {
             "deck other",
             "deck a ghost +",
             "deck a ghost -0",
+        ] {
+            assert!(super::command(bad).is_err(), "{bad} was accepted");
+        }
+    }
+
+    /// **`link` parses to a knob and a switch, and writes itself back** — #677. `link` alone
+    /// is the knob under the cursor; `link on` and `link off`, every knob.
+    #[test]
+    fn link_parses_and_round_trips() {
+        use crate::audio::mixing::Linked;
+        for (line, want) in [
+            ("link", Command::Link(None, None)),
+            ("link on", Command::Link(None, Some(true))),
+            ("link off", Command::Link(None, Some(false))),
+            ("link low", Command::Link(Some(Linked::Low), None)),
+            ("link bass on", Command::Link(Some(Linked::Low), Some(true))),
+            (
+                "link high off",
+                Command::Link(Some(Linked::High), Some(false)),
+            ),
+            ("link sweep", Command::Link(Some(Linked::Filter), None)),
+            ("link fader", Command::Link(Some(Linked::Fader), None)),
+        ] {
+            let got = super::command(line).unwrap_or_else(|e| panic!("{line}: {e:?}"));
+            assert_eq!(got, want, "{line}");
+            assert_eq!(
+                super::command(&super::format(&got)).expect("round trip"),
+                got,
+                "{}",
+                super::format(&got)
+            );
+        }
+        for bad in [
+            "link trim",
+            "link low maybe",
+            "link low on now",
+            "link off low",
         ] {
             assert!(super::command(bad).is_err(), "{bad} was accepted");
         }

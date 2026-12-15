@@ -327,6 +327,29 @@ Every step is bounded, allocation-free and lock-free (I2). The buffers are read,
 - **`position` stays a duration**, clamped to the top, for the player's side (hand-back, the remembered place); a deck's
   `seconds` and the mixing's `at` are signed, and the view writes `-0:02`.
 
+### Links between the decks (#677)
+
+**A knob linked between the decks moves both, the other the opposite way.** Any band, the filter and the fader can be
+linked, each on its own, with `:link` or `L` in the mixer, and `mixing.links` puts them on the wire. Decided with the
+author 2026-12-14:
+
+- **An opposite step from wherever both stand.** A move is measured in the knob's travel — a band's −100 to 100 on its
+  taper, the filter's −1 to 1, the fader's 0 to 1 — and the other knob moves by the same amount the other way. Linking
+  moves nothing.
+- **Both stop at an end.** A move is shortened to what both knobs can take, so a bass swap from kill and flat ends at
+  flat and kill, and neither knob goes into a boost.
+
+**The engine applies a link**, in `deck_did`, where the keys, the line, the Twister and every view's moves arrive. One
+move becomes two moves, each a concrete deck and an absolute value, which is what the performance log records (P-1).
+
+**The kill switch is an engine op**, `DeckOp::Kill`, and a link never carries it. The engine keeps where each band was
+before it reached the kill, the deck's and its ghost's. Until #677 the view and the Twister each kept that level and
+sent an ordinary EQ set, so the engine could not tell a kill from a knob turned to −100, and a carried kill would have
+thrown the other deck's band into a boost.
+
+**A link never moves the room during a rehearsal.** The deck held out is linked with the ghost it rehearses against, the
+rehearsed deck's own strip with nothing, and a fader with nothing, since a ghost has none.
+
 ## 7. Loading a deck
 
 `deck.load { deck, recording }` names a **recording** (I17); the librarian resolves which file on this device, as it

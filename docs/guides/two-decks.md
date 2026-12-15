@@ -308,8 +308,23 @@ its knob was. `dd` on a band kills it too, and the kill switch brings it back th
 The numbers go down the strip as the bands do, so `<leader>b 3` is the bass of the track coming in, without moving to
 it. On the line it is `:deck b kill low`, and `:kill low` for the player's.
 
-The cue hears the channel after its trim and EQ and before its fader, as a DJ mixer's does. There is no crossfader yet:
-bring one deck's fader up as the other's comes down.
+The cue hears the channel after its trim and EQ and before its fader, as a DJ mixer's does.
+
+**A knob linked between the decks moves both**: one deck's turned up takes the other deck's down by the same amount of
+the knob's travel. Linking moves nothing, so the two go on from wherever they stand, and a move stops where either knob
+reaches the end of its travel.
+
+That makes a bass swap one knob. Kill deck b's lows with deck a's flat, link the lows, and turn b's up: when b's lows
+reach flat, a's reach the kill, and turning further moves neither. Linked faders are a crossfader.
+
+    L                link the knob under the cursor between the decks, or unlink it
+    :link low        link the lows; also mid, high, filter and fader
+    :link low off    unlink the lows
+    :link off        unlink every knob
+
+A linked knob has `⇅` after its name on both strips. The kill switch is one deck's and is never carried to the other;
+`dd` and `x` set the knob, and the other deck's moves with it. While a deck rehearses against its ghost, the deck held
+out is linked with the ghost's strip, so practising a swap never moves what the room hears.
 
 ## Recording the mix
 
