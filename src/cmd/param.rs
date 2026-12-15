@@ -516,17 +516,13 @@ pub fn written_reading(r: &Reading) -> String {
     }
 }
 
-/// **The isolator's knob, as a DJ mixer's** — #458. Its position runs −100 to +100 with the
-/// centre flat. The right half is up to [`taper::BOOST_DB`], even in dB; the left half cuts
-/// to [`taper::CUT_DB`] along a square, so most of its travel is the first few dB and the
-/// last of it falls away fast, as a hardware isolator's does; fully left is the kill.
-/// Lopsided in dB, as every DJ isolator is (Pioneer −26/+6, Xone kill/+6), and even in
-/// travel, which is what a hand on it feels.
+/// **The isolator's knob, as a DJ mixer's** — #458. The curve is the engine's
+/// ([`gmuse_engine::audio::strip::taper`]), which carries a link's move in the same travel
+/// (#677); its range as a field is the view's.
 pub mod taper {
     use super::{Kind, Range};
 
-    pub const BOOST_DB: f64 = 6.0;
-    pub const CUT_DB: f64 = 26.0;
+    pub use gmuse_engine::audio::strip::taper::{BOOST_DB, CUT_DB, db, position};
 
     /// The knob: a hundredth of each half a nudge, a tenth a jump, either way (#462).
     pub const KIND: Kind = Kind::Number(Range {
@@ -536,33 +532,6 @@ pub mod taper {
         jump: 10.0,
         unit: "",
     });
-
-    /// **What a position does**, in dB; `None` is the kill.
-    pub fn db(position: f64) -> Option<f64> {
-        let p = position.clamp(-100.0, 100.0) / 100.0;
-        if p <= -1.0 {
-            None
-        } else if p >= 0.0 {
-            Some(BOOST_DB * p)
-        } else {
-            Some(-CUT_DB * p * p)
-        }
-    }
-
-    /// **Where the knob is for a gain** — the inverse, to a tenth: silence is the kill, and
-    /// a cut deeper than the knob's last step short of it reads as that step.
-    pub fn position(gain: f32) -> f64 {
-        if gain <= 0.0 {
-            return -100.0;
-        }
-        let db = 20.0 * f64::from(gain).log10();
-        let at = if db >= 0.0 {
-            (db / BOOST_DB * 100.0).min(100.0)
-        } else {
-            -((-db / CUT_DB).sqrt() * 100.0).min(99.9)
-        };
-        (at * 10.0).round() / 10.0
-    }
 }
 
 /// A number as the line writes it: no trailing `.0`, and **no float noise from a step** —
