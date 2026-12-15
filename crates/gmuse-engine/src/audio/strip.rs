@@ -32,6 +32,50 @@ pub const HIGH_CROSSOVER: f32 = 2_500.0;
 /// How loud a band may go: +6 dB. A kill is zero; nothing is below it.
 pub const BAND_MAX: f32 = 2.0;
 
+/// **The isolator's knob, as a DJ mixer's** — #458. Its position runs −100 to +100 with the
+/// centre flat. The right half is up to [`BOOST_DB`](taper::BOOST_DB), even in dB; the left
+/// half cuts to [`CUT_DB`](taper::CUT_DB) along a square, so most of its travel is the first
+/// few dB and the last of it falls away fast, as a hardware isolator's does; fully left is the
+/// kill. Lopsided in dB, as every DJ isolator is (Pioneer −26/+6, Xone kill/+6), and even in
+/// travel, which is what a hand on it feels. Here in the engine because a link (#677) carries a
+/// band's move in this travel.
+pub mod taper {
+    pub const BOOST_DB: f64 = 6.0;
+    pub const CUT_DB: f64 = 26.0;
+
+    /// **What a position does**, in dB; `None` is the kill.
+    pub fn db(position: f64) -> Option<f64> {
+        let p = position.clamp(-100.0, 100.0) / 100.0;
+        if p <= -1.0 {
+            None
+        } else if p >= 0.0 {
+            Some(BOOST_DB * p)
+        } else {
+            Some(-CUT_DB * p * p)
+        }
+    }
+
+    /// **The linear gain a position sets**: zero at the kill.
+    pub fn gain(position: f64) -> f32 {
+        db(position).map_or(0.0, |db| 10f64.powf(db / 20.0) as f32)
+    }
+
+    /// **Where the knob is for a gain** — the inverse, to a tenth: silence is the kill, and
+    /// a cut deeper than the knob's last step short of it reads as that step.
+    pub fn position(gain: f32) -> f64 {
+        if gain <= 0.0 {
+            return -100.0;
+        }
+        let db = 20.0 * f64::from(gain).log10();
+        let at = if db >= 0.0 {
+            (db / BOOST_DB * 100.0).min(100.0)
+        } else {
+            -((-db / CUT_DB).sqrt() * 100.0).min(99.9)
+        };
+        (at * 10.0).round() / 10.0
+    }
+}
+
 /// Frames between filter coefficient updates while the knob moves. Short enough that a
 /// sweep sounds continuous, long enough that the trigonometry is a rounding error.
 const BLOCK: usize = 32;
