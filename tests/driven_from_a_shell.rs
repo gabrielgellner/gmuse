@@ -2832,6 +2832,56 @@ fn a_deck_loads_a_recording_and_refuses_to_replace_one_playing() {
     assert!(wrong.to_string().contains("a or b"), "{wrong}");
 }
 
+/// **A load sent without waiting is still refused out loud** — #680.
+///
+/// A view sends `deck.load` as a notification, and the engine answers a notification with
+/// nothing, so a recording this device holds no copy of was refused in silence. The refusal is
+/// news on `engine` now, as the control thread's are. The instrument is the same notification
+/// for the recording the engine does hold, which loads.
+#[test]
+fn a_deck_load_refused_to_a_view_is_news() {
+    let (engine, recording) = start_with_a_track("unheld");
+    let client = Client::connect(&engine.socket, "test", "0").expect("connect");
+    client
+        .subscribe(&[gmuse_proto::Topic::Engine])
+        .expect("subscribe");
+    let said = |key: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let Ok(event) = client.next_event(Duration::from_millis(200)) else {
+                continue;
+            };
+            if event.topic == gmuse_proto::Topic::Engine
+                && event.body["deck"] == "a"
+                && event.body.get(key).is_some()
+            {
+                return Some(event.body);
+            }
+        }
+        None
+    };
+    let load = |recording: &str| {
+        client
+            .notify(
+                "deck.load",
+                Some(serde_json::json!({ "deck": "a", "recording": recording, "force": false })),
+            )
+            .expect("notify")
+    };
+
+    load(&recording);
+    assert!(said("loaded").is_some(), "the held recording never loaded");
+
+    load(&uuid::Uuid::new_v4().to_string());
+    let refused = said("refused").expect("the refusal was not said");
+    assert!(
+        refused["refused"]
+            .as_str()
+            .is_some_and(|s| s.contains("no copy")),
+        "{refused}"
+    );
+}
+
 /// **No steady position stream** — §7.8. Events come on discontinuity only; a
 /// client extrapolates between them from `pos_frames` and `at_ns`.
 #[test]

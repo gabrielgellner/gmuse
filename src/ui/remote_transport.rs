@@ -550,7 +550,8 @@ impl Transport for Remote {
     }
 
     /// **By recording, as `player.load` is** — #416. Sent without waiting, so a refusal
-    /// comes back as the engine's news rather than as this call's answer.
+    /// comes back as the engine's news: the control thread's, and the socket handler's for a
+    /// recording this device holds no copy of (#680).
     fn load_deck(
         &self,
         deck: crate::audio::deck::DeckId,

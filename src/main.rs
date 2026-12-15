@@ -4752,10 +4752,20 @@ fn run_engine(
                     let Some((encoding, locator)) =
                         answer.library.open(recording, &[self.desk.device()], &[])
                     else {
-                        return Err(RpcError::new(
-                            code::NOT_READY,
-                            "this device holds no copy of that recording",
-                        ));
+                        // **Said as news too** — #680, as the control thread says the refusals
+                        // it makes. A view sends `deck.load` without waiting for an answer, so
+                        // the error below reaches only `gmuse ctl`.
+                        let why = format!(
+                            "deck {}: this device holds no copy of that recording",
+                            deck.label()
+                        );
+                        if let Some(engine) = self.engine.get().and_then(|weak| weak.upgrade()) {
+                            engine.publish(&gmuse_proto::Event::new(
+                                gmuse_proto::Topic::Engine,
+                                serde_json::json!({ "deck": deck.label(), "refused": why }),
+                            ));
+                        }
+                        return Err(RpcError::new(code::NOT_READY, why));
                     };
                     let path = std::path::PathBuf::from(locator);
                     // **What this copy's measurements say goes with it**: its grid (#442),
