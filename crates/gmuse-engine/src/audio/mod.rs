@@ -594,6 +594,11 @@ pub struct Shared {
     pub budget_nanos: AtomicU64,
     /// Callbacks that took longer than their buffer lasted, since the engine started.
     pub late: AtomicU64,
+    /// **Callbacks run, since the stream opened** — #679. The control thread reads it to tell
+    /// a stream that stopped calling back from one that is quiet: on 2026-12-14 an engine's
+    /// CoreAudio thread had gone after many sleeps, with no error from cpal, and every load
+    /// was accepted and never taken.
+    pub renders: AtomicU64,
     /// Frames missing at the most recent underrun, and the ring's capacity in
     /// frames. Recorded by the callback as plain atomic stores — the log is
     /// written elsewhere, because the callback may not touch a file.
@@ -744,6 +749,7 @@ impl Shared {
     /// `spent` is the callback's, beside it.
     pub fn account(&self, spent: u64, frames: usize, rate: u32) {
         let budget = (frames as u64).saturating_mul(1_000_000_000) / u64::from(rate.max(1));
+        self.renders.fetch_add(1, Ordering::Relaxed);
         self.busy_nanos.fetch_add(spent, Ordering::Relaxed);
         self.budget_nanos.fetch_add(budget, Ordering::Relaxed);
         if spent > budget {
@@ -866,6 +872,7 @@ impl Shared {
             busy_nanos: AtomicU64::new(0),
             budget_nanos: AtomicU64::new(0),
             late: AtomicU64::new(0),
+            renders: AtomicU64::new(0),
             last_short_frames: AtomicU32::new(0),
             state: AtomicU8::new(State::Stopped as u8),
             volume: AtomicU32::new(1.0f32.to_bits()),
