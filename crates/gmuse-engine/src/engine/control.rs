@@ -533,6 +533,8 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
     let mut metered_at = std::time::Instant::now();
     // **The CPU figure, twice a second** (#486), said only when it moves.
     let mut loaded: Option<crate::audio::Load> = None;
+    // **Whether the callback still runs** — #679.
+    let mut pulse = Pulse::new(std::time::Instant::now());
 
     while !stop.load(Ordering::Acquire) {
         // **A timeout, not a blocking receive.** §5.1: this thread must wake on
@@ -912,6 +914,23 @@ fn run(player: &PlayerHandle, held: &mut Held, w: Wiring<'_>) -> Ran {
                     }
                 }
             }
+        }
+
+        // **A stream that stopped calling back is a lost device** — #679. cpal says nothing
+        // when the OS drops its audio thread, so the count the callback keeps is the only
+        // sign, and the rebuild a reported loss gets is the cure.
+        if !lost
+            && pulse.stalled(
+                shared.renders.load(Ordering::Relaxed),
+                std::time::Instant::now(),
+            )
+        {
+            eprintln!(
+                "gmuse engine: the audio callback has not run for {}s; opening the device again",
+                Pulse::STALL.as_secs()
+            );
+            lost = true;
+            moved = true;
         }
 
         let now = Told {
@@ -1780,6 +1799,46 @@ fn tick(metering: bool) -> Duration {
     }
 }
 
+/// **Whether the audio callback is still running** — #679.
+///
+/// The callback bumps [`Shared::renders`] every buffer, silent or not, so a count that
+/// stands still for [`Pulse::STALL`] means the stream has stopped. **A gap between two looks
+/// starts the wait again**: when the machine sleeps, this thread sleeps with the callback,
+/// and on waking the count has not moved for as long as the machine slept. A gap longer than
+/// [`Pulse::GAP`] is that, and the callback gets a fresh [`Pulse::STALL`] to come back.
+struct Pulse {
+    seen: u64,
+    since: std::time::Instant,
+    looked: std::time::Instant,
+}
+
+impl Pulse {
+    /// Seconds of standing still that make a stalled stream. A device's buffer is a few
+    /// milliseconds, so three seconds is hundreds of missed callbacks.
+    const STALL: Duration = Duration::from_secs(3);
+    /// Longer than this between two looks means this thread was not running either. The
+    /// loop looks every 33 or 50 ms.
+    const GAP: Duration = Duration::from_secs(1);
+
+    fn new(now: std::time::Instant) -> Self {
+        Pulse {
+            seen: 0,
+            since: now,
+            looked: now,
+        }
+    }
+
+    /// Whether the callback has stood still for [`Pulse::STALL`], given its count `now`.
+    fn stalled(&mut self, renders: u64, now: std::time::Instant) -> bool {
+        if renders != self.seen || now.saturating_duration_since(self.looked) > Self::GAP {
+            self.seen = renders;
+            self.since = now;
+        }
+        self.looked = now;
+        now.saturating_duration_since(self.since) >= Self::STALL
+    }
+}
+
 /// **The fader position, on `params`** — #366.
 ///
 /// Its own function so the shape a view reads is written down once, and a test can
@@ -2630,6 +2689,91 @@ mod tests {
             event.body["pos_frames"].as_u64(),
             Some(384),
             "the wire carried the stream offset rather than the position in the track"
+        );
+    }
+
+    /// **A count that stands still for three seconds is a stalled stream** — #679, looked at
+    /// every 50 ms as the loop does.
+    #[test]
+    fn a_callback_that_stops_is_found_after_three_seconds() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut pulse = Pulse::new(start);
+
+        // Running: the count moves every look, for ten seconds.
+        for (i, ms) in (50..10_000).step_by(50).enumerate() {
+            assert!(
+                !pulse.stalled(i as u64 + 1, at(ms)),
+                "a running callback at {ms} ms"
+            );
+        }
+        // Its last move is the look at 10 s: still running at 12.95 s, stalled at 13 s.
+        let stopped = 10_000u64 / 50;
+        let mut found = None;
+        for ms in (10_000..14_000).step_by(50) {
+            if pulse.stalled(stopped, at(ms)) {
+                found = Some(ms);
+                break;
+            }
+        }
+        assert_eq!(
+            found,
+            Some(13_000),
+            "found three seconds after its last move"
+        );
+    }
+
+    /// **A machine waking from sleep is no stall** — #679. The loop slept with the callback,
+    /// so its next look sees a count that has not moved in an hour.
+    #[test]
+    fn a_sleep_gives_the_callback_a_fresh_three_seconds() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut pulse = Pulse::new(start);
+        assert!(!pulse.stalled(1, at(50)));
+
+        let woke = 3_600_000;
+        assert!(
+            !pulse.stalled(1, at(woke)),
+            "the hour asleep counted as a stall"
+        );
+        let mut found = None;
+        for ms in (woke + 50..woke + 4_000).step_by(50) {
+            if pulse.stalled(1, at(ms)) {
+                found = Some(ms - woke);
+                break;
+            }
+        }
+        assert_eq!(
+            found,
+            Some(3_000),
+            "a callback that never came back after the sleep, found when"
+        );
+    }
+
+    /// **The callback's own count moves** — #679: a headless stream's renders go up, so the
+    /// pulse has something to read. Without this the two tests above hold for a count nothing
+    /// bumps.
+    #[test]
+    fn a_running_stream_counts_its_callbacks() {
+        let player = PlayerHandle::headless(
+            PlayerConfig {
+                device: None,
+                rate: None,
+                resample: Default::default(),
+                volume: 1.0,
+                on_device_gone: Default::default(),
+                recordings: None,
+            },
+            null::Pace::Fast,
+        )
+        .expect("a headless player");
+        let before = player.shared().renders.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(100));
+        let after = player.shared().renders.load(Ordering::Relaxed);
+        assert!(
+            after > before,
+            "renders stood at {before} with the stream running"
         );
     }
 
