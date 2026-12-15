@@ -349,13 +349,10 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
             let (_, verb) = deck_spec(&format!("a {verb}"))?;
             Command::FocusedDeck(verb)
         }
-        "deck" => match deck_kill(rest)? {
-            Some(kill) => kill,
-            None => {
-                let (deck, verb) = deck_spec(rest)?;
-                Command::Deck(deck, verb)
-            }
-        },
+        "deck" => {
+            let (deck, verb) = deck_spec(rest)?;
+            Command::Deck(deck, verb)
+        }
         "vol" => Command::Vol(vol_spec(rest)?),
 
         // Shelf.
@@ -1009,6 +1006,7 @@ fn deck_spec(rest: &str) -> Result<(crate::audio::deck::DeckId, crate::cmd::Deck
             _ => return Err(ParseError::Bad(arg.into(), "eq, a band and a level")),
         },
         "sweep" => DeckVerb::Sweep(sweep_spec(arg)?),
+        "kill" => DeckVerb::Kill(band_of(arg.trim())?),
         "jog" => {
             let text = arg.trim();
             match text.trim_start_matches('+').parse::<f64>() {
@@ -1224,22 +1222,6 @@ fn pfl_spec(rest: &str) -> Result<Option<bool>, ParseError> {
 fn band_of(word: &str) -> Result<crate::audio::Band, ParseError> {
     crate::audio::Band::parse(word)
         .ok_or_else(|| ParseError::Bad(word.into(), "band: low, mid or high"))
-}
-
-/// **`deck a kill low`** — #507: a deck's band, toggled by the view, so a [`Command::Kill`]
-/// rather than a [`DeckVerb`] the engine would be sent. `None` for any other deck verb.
-fn deck_kill(rest: &str) -> Result<Option<Command>, ParseError> {
-    let mut words = rest.split_whitespace();
-    let (Some(deck), Some("kill")) = (words.next(), words.next()) else {
-        return Ok(None);
-    };
-    let deck = crate::audio::deck::DeckId::parse(deck)
-        .ok_or_else(|| ParseError::Bad(deck.into(), "deck a or deck b"))?;
-    let band = band_of(words.next().unwrap_or(""))?;
-    Ok(Some(Command::Kill(Some(crate::cmd::param::Knob::Deck(
-        deck,
-        crate::cmd::param::DeckKnob::Eq(band),
-    )))))
 }
 
 /// `go start`, `go end`, `go first`, `go last`, `go bar 33` — #519.
@@ -1825,6 +1807,7 @@ pub fn format(cmd: &Command) -> String {
                 DeckVerb::Trim(db) => format!("trim {db}"),
                 DeckVerb::Eq(band, level) => format(&Command::Eq(*band, *level)),
                 DeckVerb::Sweep(pct) => format(&Command::Sweep(*pct)),
+                DeckVerb::Kill(band) => format!("kill {}", band.label()),
                 DeckVerb::Mark(c) => format!("mark {c}"),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(None)) => "ghost".into(),
                 DeckVerb::Ghost(crate::cmd::GhostSpec::Switch(Some(true))) => "ghost on".into(),
@@ -2074,14 +2057,9 @@ pub fn format(cmd: &Command) -> String {
         Command::Reset => "reset".into(),
         Command::Nothing => "nothing".into(),
         Command::Kill(None) => "kill".into(),
-        Command::Kill(Some(crate::cmd::param::Knob::Deck(
-            d,
-            crate::cmd::param::DeckKnob::Eq(b),
-        ))) => {
-            format!("deck {} kill {}", d.label(), b.label())
-        }
         Command::Kill(Some(crate::cmd::param::Knob::Eq(b))) => format!("kill {}", b.label()),
-        // Only a band is ever parsed into one; anything else is the field under the cursor.
+        // Only the player's band is ever parsed into one; a deck's kill is a deck verb, and
+        // anything else is the field under the cursor.
         Command::Kill(Some(_)) => "kill".into(),
         Command::MarkHere(None) => "mark".into(),
         Command::MarkHere(Some(c)) => format!("mark {c}"),
@@ -2474,6 +2452,10 @@ mod tests {
                 "deck a sweep -40",
                 Command::Deck(DeckId::A, DeckVerb::Sweep(-40.0)),
             ),
+            (
+                "deck a kill low",
+                Command::Deck(DeckId::A, DeckVerb::Kill(crate::audio::Band::Low)),
+            ),
         ] {
             let got = super::command(line).expect(line);
             assert_eq!(got, want, "{line}");
@@ -2489,6 +2471,8 @@ mod tests {
             "deck c play",
             "deck a",
             "deck a scratch",
+            "deck a kill",
+            "deck a kill bass-ish",
             "deck a play now",
             "deck a pause now",
             "deck a toggle now",

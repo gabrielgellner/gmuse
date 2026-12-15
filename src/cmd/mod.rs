@@ -222,6 +222,10 @@ pub enum DeckVerb {
     Eq(Option<crate::audio::Band>, EqLevel),
     /// **The deck's filter** — #452, spelled as `sweep`: percent, −100 to 100.
     Sweep(f32),
+    /// **A band's kill switch** — #507: `kill low` takes the band out, or brings it back to
+    /// where it was. The engine keeps where it was, beside the band (#677), so a kill is a
+    /// switch it can tell from a turn, and a link (`:link`) never carries it.
+    Kill(crate::audio::Band),
     /// **A hot cue, as a vim mark** — #467: `mark a` sets it at the playhead.
     Mark(char),
     /// **Hot cues taken away**, vim's `:delmarks`: `delmarks d`, `delmarks a-d`, or `delmarks!`
@@ -1269,8 +1273,9 @@ pub enum Command {
     /// The letter, and when (#226): `'` at the motion's own time, `` ` `` on the next bar.
     RecallHere(Option<char>, gmuse_engine::instruction::When),
     /// **`kill`: an EQ band out, or back where it was** — #507, a DJ mixer's kill switch.
-    /// `kill low` is the player's, `deck a kill low` a deck's, and bare `kill` the band under
-    /// the cursor. Back is where the knob was before the kill, kept by the view, or flat.
+    /// `kill low` is the player's and bare `kill` the band under the cursor; `deck a kill low`
+    /// is a deck's, [`DeckVerb::Kill`]. Back is where the knob was before the kill, or flat:
+    /// kept by the view for the player, and by the engine for a deck (#677).
     Kill(Option<crate::cmd::param::Knob>),
     /// **`dd`: the field under the cursor to nothing** — #460, vimtracker's: the middle of a
     /// value either side of none, else its lowest — off, silent, its first choice.

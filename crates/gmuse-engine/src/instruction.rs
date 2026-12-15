@@ -144,6 +144,10 @@ pub enum DeckOp {
     Eq(Option<crate::audio::Band>, f32),
     /// **The deck's filter knob**, −1 low-pass to +1 high-pass — #452.
     Filter(f32),
+    /// **A band's kill switch** — #507: out, or back to where it was before. Resolved here
+    /// against the band as it is, and where it was kept beside it (#677), so a kill is a switch
+    /// and never a turn a link carries to the other deck.
+    Kill(crate::audio::Band),
     /// **A hot cue, as a vim mark** — #467: set the letter at the playhead.
     Mark(char),
     /// **Hot cues taken away, as vim's `:delmarks`**: a bit a letter, `a` the lowest. One not
