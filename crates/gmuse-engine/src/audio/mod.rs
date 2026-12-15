@@ -495,6 +495,11 @@ pub enum Band {
 impl Band {
     pub const ALL: [Band; 3] = [Band::Low, Band::Mid, Band::High];
 
+    /// Its place in [`Self::ALL`].
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Band::Low => "low",
@@ -1363,6 +1368,7 @@ impl PlayerHandle {
             DeckOp::Jump(jump) => return self.deck_jumped(deck, jump),
             DeckOp::Trim(db) => self.set_deck_trim(deck, db),
             DeckOp::Eq(band, gain) => self.set_deck_band(deck, band, gain),
+            DeckOp::Kill(band) => self.kill_band(mixing::Focus::of(deck, false), band),
             DeckOp::Filter(knob) => self
                 .deck(deck)
                 .filter
@@ -1666,17 +1672,65 @@ impl PlayerHandle {
 
     /// **The ghost's band, or all three** — #532, as [`Self::set_deck_band`] is the deck's.
     fn set_ghost_band(&self, deck: deck::DeckId, band: Option<Band>, gain: f32) {
-        let gain = gain.clamp(0.0, strip::BAND_MAX).to_bits();
-        let d = self.deck(deck);
-        for (which, slot) in [
-            (Band::Low, &d.ghost_eq_low),
-            (Band::Mid, &d.ghost_eq_mid),
-            (Band::High, &d.ghost_eq_high),
-        ] {
+        let strip = mixing::Focus::of(deck, true);
+        for which in Band::ALL {
             if band.is_none_or(|b| b == which) {
-                slot.store(gain, Ordering::Relaxed);
+                self.put_band(strip, which, gain);
             }
         }
+    }
+
+    /// **A band of a strip**, the deck's or its ghost's (#532), as a linear gain.
+    fn band_slot(&self, strip: mixing::Focus, band: Band) -> &AtomicU32 {
+        let d = self.deck(strip.deck());
+        match (strip.ghost(), band) {
+            (false, Band::Low) => &d.eq_low,
+            (false, Band::Mid) => &d.eq_mid,
+            (false, Band::High) => &d.eq_high,
+            (true, Band::Low) => &d.ghost_eq_low,
+            (true, Band::Mid) => &d.ghost_eq_mid,
+            (true, Band::High) => &d.ghost_eq_high,
+        }
+    }
+
+    fn strip_band(&self, strip: mixing::Focus, band: Band) -> f32 {
+        f32::from_bits(self.band_slot(strip, band).load(Ordering::Relaxed))
+    }
+
+    /// **Set one band of a strip**, within its range. **A band taken to the kill keeps where it
+    /// was** (#507), however it got there — the kill switch, `dd`, a knob turned all the way
+    /// down, or a link — so the kill switch brings it back there.
+    fn put_band(&self, strip: mixing::Focus, band: Band, gain: f32) {
+        let gain = gain.clamp(0.0, strip::BAND_MAX);
+        let was = self
+            .band_slot(strip, band)
+            .swap(gain.to_bits(), Ordering::Relaxed);
+        if gain == 0.0 && f32::from_bits(was) > 0.0 {
+            let d = self.deck(strip.deck());
+            let kept = if strip.ghost() {
+                &d.ghost_unkilled
+            } else {
+                &d.unkilled
+            };
+            kept[band.index()].store(was, Ordering::Relaxed);
+        }
+    }
+
+    /// **A band's kill switch** (#507): a band that sounds is killed, and one that is killed goes
+    /// back to where it was, or flat with nothing kept. Never carried by a link (#677).
+    fn kill_band(&self, strip: mixing::Focus, band: Band) {
+        if self.strip_band(strip, band) > 0.0 {
+            self.put_band(strip, band, 0.0);
+            return;
+        }
+        let d = self.deck(strip.deck());
+        let kept = if strip.ghost() {
+            &d.ghost_unkilled
+        } else {
+            &d.unkilled
+        };
+        let back = f32::from_bits(kept[band.index()].swap(0, Ordering::Relaxed));
+        self.put_band(strip, band, if back > 0.0 { back } else { 1.0 });
     }
 
     /// **The loop a target holds** — the deck's, or its ghost's (#578).
@@ -2043,6 +2097,10 @@ impl PlayerHandle {
             // the deck's, which the ghost has always taken.
             DeckOp::Eq(band, gain) => {
                 self.set_ghost_band(deck, band, gain);
+                return (deck, Ok(()));
+            }
+            DeckOp::Kill(band) => {
+                self.kill_band(focus, band);
                 return (deck, Ok(()));
             }
             DeckOp::Filter(knob) => {
@@ -2693,15 +2751,10 @@ impl PlayerHandle {
 
     /// **A band of a deck's isolator, or all three** — #452, as [`Self::set_band`].
     pub fn set_deck_band(&self, deck: deck::DeckId, band: Option<Band>, gain: f32) {
-        let gain = gain.clamp(0.0, strip::BAND_MAX).to_bits();
-        let d = self.deck(deck);
-        for (which, slot) in [
-            (Band::Low, &d.eq_low),
-            (Band::Mid, &d.eq_mid),
-            (Band::High, &d.eq_high),
-        ] {
+        let strip = mixing::Focus::of(deck, false);
+        for which in Band::ALL {
             if band.is_none_or(|b| b == which) {
-                slot.store(gain, Ordering::Relaxed);
+                self.put_band(strip, which, gain);
             }
         }
     }
@@ -6610,6 +6663,48 @@ pub(crate) mod tests {
     /// flips what it is, a relative fader and seek move from where they are, a rate past the
     /// pitch fader stops at its end. Each is read back through the deck's own readout, and
     /// the starting point is read before the op rather than assumed.
+    /// **The kill switch brings a band back where it was** — #507, kept by the engine since
+    /// #677. Deck a's low at 0.4 is killed and comes back to 0.4; its mid, set to the kill as
+    /// `dd` sets it, comes back to where it was before that; and its ghost's low, at 0.7, keeps
+    /// its own way back. Each level is read back before the kill and differs from flat and from
+    /// the others, so a band brought back flat, or to another strip's level, shows.
+    #[test]
+    fn the_kill_switch_brings_a_band_back_where_it_was() {
+        use crate::instruction::DeckOp;
+        use deck::DeckId::A;
+        let player = PlayerHandle::headless(PlayerConfig::default(), null::Pace::RealTime).unwrap();
+        let (deck, ghost) = (mixing::Focus::of(A, false), mixing::Focus::of(A, true));
+        player.deck_do(A, DeckOp::Eq(Some(Band::Low), 0.4)).unwrap();
+        player.deck_do(A, DeckOp::Eq(Some(Band::Mid), 1.6)).unwrap();
+        player.set_ghost_band(A, Some(Band::Low), 0.7);
+        let low = player.strip_band(deck, Band::Low);
+        let mid = player.strip_band(deck, Band::Mid);
+        let ghost_low = player.strip_band(ghost, Band::Low);
+        let levels = [1.0, low, mid, ghost_low];
+        for (i, a) in levels.iter().enumerate() {
+            for b in &levels[i + 1..] {
+                assert_ne!(a, b, "the levels must differ for a wrong one to show");
+            }
+        }
+
+        player.deck_do(A, DeckOp::Kill(Band::Low)).unwrap();
+        player.deck_do(A, DeckOp::Eq(Some(Band::Mid), 0.0)).unwrap();
+        player.kill_band(ghost, Band::Low);
+        assert_eq!(player.strip_band(deck, Band::Low), 0.0, "killed");
+        assert_eq!(
+            player.strip_band(ghost, Band::Low),
+            0.0,
+            "the ghost's killed"
+        );
+
+        player.deck_do(A, DeckOp::Kill(Band::Low)).unwrap();
+        player.deck_do(A, DeckOp::Kill(Band::Mid)).unwrap();
+        player.kill_band(ghost, Band::Low);
+        assert_eq!(player.strip_band(deck, Band::Low), low);
+        assert_eq!(player.strip_band(deck, Band::Mid), mid, "back from `dd`");
+        assert_eq!(player.strip_band(ghost, Band::Low), ghost_low);
+    }
+
     /// **Every knob reads back as what it was set to** — #419. One of each, each to a value
     /// the snapshot did not already hold — read before, not assumed — and the mid band and
     /// deck b alone, so a reading taken from the wrong band or the wrong deck shows.

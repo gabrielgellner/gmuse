@@ -574,8 +574,9 @@ pub struct Ui {
     /// engine has said anything: the number was frozen at the old level. The status
     /// line reads the transport when it draws, so the label follows the engine.
     pub volume_hint: bool,
-    /// **Where each killed band's knob was** — #507, so `kill` brings it back there. The
-    /// view's, not the engine's: a kill is the knob at its bottom to everyone else.
+    /// **Where each of the player's killed bands was** — #507, so `kill` brings it back there.
+    /// A deck's band is the engine's to keep (#677), since a link has to tell a kill from a
+    /// turn; the player's has nothing to link, and stays the view's.
     pub unkilled: Vec<(crate::cmd::param::Knob, f64)>,
     /// **Whether a cue preview is running** — #228.
     ///
@@ -5473,6 +5474,16 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
                 ui.notify(format!("{} is not a band to kill", knob.param().name));
                 return;
             }
+            // **A deck's band is killed by the engine** (#677), which keeps where it was.
+            if let crate::cmd::param::Knob::Deck(deck, crate::cmd::param::DeckKnob::Eq(band)) = knob
+            {
+                execute(
+                    ui,
+                    ctx,
+                    Command::Deck(deck, crate::cmd::DeckVerb::Kill(band)),
+                );
+                return;
+            }
             let Some(cmd) = kill_or_back(ui, ctx, knob) else {
                 return;
             };
@@ -5480,8 +5491,9 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
         }
         Command::Nothing => {
             if let Some(knob) = field_here(ui) {
-                // **A band killed by `dd` comes back with `kill`** (#507): where it was is kept.
-                if knob.is_band() {
+                // **A band killed by `dd` comes back with `kill`** (#507): where it was is kept,
+                // here for the player's and by the engine for a deck's (#677).
+                if matches!(knob, crate::cmd::param::Knob::Eq(_)) {
                     remember_unkilled(ui, ctx, knob);
                 }
                 match knob.nothing() {
@@ -18782,23 +18794,19 @@ pub(crate) mod tests {
         assert_eq!(ui.tick(Instant::now()), Duration::from_millis(200));
     }
 
-    /// **A band's kill switch takes it out and puts it back where it was** — #507. Deck a's
-    /// lows at -40 on the knob: `~` kills them, and once the engine says they are killed, `~`
-    /// puts them back at -40 — which the line says as -26 × 0.4² = -4.16 dB, worked here. Deck
-    /// b's lows killed with nothing kept come back flat, by `<leader>b 3`. Deck a's highs at
-    /// +50, killed by `dd` — twice — come back to 6 × 0.5 = +3 dB by `<leader>a 1`. And `~` on a fader
-    /// is not a kill. The engine is a double, its mixing moved by hand as the engine would.
+    /// **A deck's kill switch is the engine's** — #507, moved there by #677 so a link can tell
+    /// a kill from a turn. `~` on deck a's lows and `<leader>b 3` each send the switch, the same
+    /// whether the band is out or not, since the engine keeps where it was; `dd` on deck a's
+    /// highs is a value set to the kill, and stays one; `~` on a fader is not a kill. Where a
+    /// band comes back to is `the_kill_switch_brings_a_band_back_where_it_was`, in the engine.
     #[test]
-    fn a_bands_kill_switch_puts_it_back_where_it_was() {
+    fn a_decks_kill_switch_is_sent_to_the_engine() {
         use crate::audio::deck::DeckId::A;
         use crate::cmd::param::{DeckKnob, Knob};
-        let gain = |db: f32| 10f32.powf(db / 20.0);
         let store = fixture();
         let noted = Noted::default();
         let mut mixing = a_mixing();
-        mixing.decks[0].eq.low = gain(-4.16);
-        mixing.decks[0].eq.high = gain(3.0);
-        mixing.decks[1].eq.low = 0.0;
+        mixing.decks[0].eq.low = 0.5;
         *noted.3.lock().unwrap() = Some(mixing.clone());
         let ctx = Context {
             library: lib_of(&store),
@@ -18812,9 +18820,6 @@ pub(crate) mod tests {
             press(ui, &ctx, keys);
             noted.asked()[before..].to_vec()
         };
-        let engine_says = |m: &crate::audio::mixing::Mixing| {
-            *noted.3.lock().unwrap() = Some(m.clone());
-        };
 
         // Deck a's lows: the fifth row of its strip.
         press(&mut ui, &ctx, "<leader> 4 g g 4 j");
@@ -18822,36 +18827,23 @@ pub(crate) mod tests {
             mixer::knob_at(ui.live, ui.mixer_sel),
             Some(Knob::Deck(A, DeckKnob::Eq(crate::audio::Band::Low)))
         );
-        assert_eq!(typed(&mut ui, "~"), ["deck a Eq(Some(Low), Kill)"]);
+        assert_eq!(typed(&mut ui, "~"), ["deck a Kill(Low)"]);
         mixing.decks[0].eq.low = 0.0;
-        engine_says(&mixing);
+        *noted.3.lock().unwrap() = Some(mixing.clone());
         assert_eq!(
             typed(&mut ui, "~"),
-            ["deck a Eq(Some(Low), Db(-4.16))"],
-            "not back at -40"
+            ["deck a Kill(Low)"],
+            "back is a switch too"
         );
+        assert_eq!(typed(&mut ui, "<leader> b 3"), ["deck b Kill(Low)"]);
 
-        // Deck b's lows, killed before this view kept anything: back flat.
-        assert_eq!(
-            typed(&mut ui, "<leader> b 3"),
-            ["deck b Eq(Some(Low), Db(0.0))"]
-        );
-
-        // Deck a's highs, killed by `dd`, come back where they were.
+        // Deck a's highs, taken to the kill by `dd`: a value set.
         press(&mut ui, &ctx, "g g j j");
         assert_eq!(
             mixer::knob_at(ui.live, ui.mixer_sel),
             Some(Knob::Deck(A, DeckKnob::Eq(crate::audio::Band::High)))
         );
         assert_eq!(typed(&mut ui, "d d"), ["deck a Eq(Some(High), Kill)"]);
-        mixing.decks[0].eq.high = 0.0;
-        engine_says(&mixing);
-        // **A second kill keeps the way back**: `dd` on a band already out forgets nothing.
-        assert_eq!(typed(&mut ui, "d d"), ["deck a Eq(Some(High), Kill)"]);
-        assert_eq!(
-            typed(&mut ui, "<leader> a 1"),
-            ["deck a Eq(Some(High), Db(3.0))"]
-        );
 
         // A fader is not a band.
         // From the bottom (#538's phrase, then key lock, sync, pfl, speed) up to the fader.

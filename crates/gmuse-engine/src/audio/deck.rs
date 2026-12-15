@@ -278,6 +278,11 @@ pub struct DeckShared {
     pub ghost_eq_mid: AtomicU32,
     pub ghost_eq_high: AtomicU32,
     pub ghost_filter: AtomicU32,
+    /// **Where each band was before it was killed** (#507, kept here since #677): low, mid and
+    /// high as linear gains, the deck's and then its ghost's, so the kill switch brings a band
+    /// back to where it was. Zero is nothing kept, and the band comes back flat.
+    pub unkilled: [AtomicU32; 3],
+    pub ghost_unkilled: [AtomicU32; 3],
 }
 
 /// **A target's loop** — #574, #578: in and out in source frames, and whether it is on. A
@@ -384,6 +389,8 @@ impl DeckShared {
             ghost_eq_mid: AtomicU32::new(1.0f32.to_bits()),
             ghost_eq_high: AtomicU32::new(1.0f32.to_bits()),
             ghost_filter: AtomicU32::new(0.0f32.to_bits()),
+            unkilled: Default::default(),
+            ghost_unkilled: Default::default(),
             seek_done: AtomicU64::new(0),
             jump_seq: AtomicU64::new(0),
             jump_by: AtomicU64::new(0.0f64.to_bits()),

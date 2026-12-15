@@ -101,6 +101,7 @@ pub fn instruction_of(cmd: &Command) -> Result<Instruction, &'static str> {
                     DeckVerb::Trim(db) => DeckOp::Trim(*db),
                     DeckVerb::Eq(band, level) => DeckOp::Eq(*band, level.gain()),
                     DeckVerb::Sweep(pct) => DeckOp::Filter(pct / 100.0),
+                    DeckVerb::Kill(band) => DeckOp::Kill(*band),
                     DeckVerb::Mark(c) => DeckOp::Mark(*c),
                     DeckVerb::Phrase(bars) => DeckOp::Phrase(*bars),
                     DeckVerb::PhraseStart => DeckOp::PhraseStart,

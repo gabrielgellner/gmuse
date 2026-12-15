@@ -541,8 +541,6 @@ struct State {
     /// The value this knob last set, while it is being turned.
     value: f64,
     turned: Option<Instant>,
-    /// A band's level before a push killed it, to bring back.
-    killed_from: Option<f64>,
     /// Whether the knob is pushed in now: turned so, a tempo or a position is fine (M-3).
     held: bool,
     /// Clicks in about the last [`SPEED_TIME`] (#613).
@@ -998,18 +996,9 @@ impl Twister {
             Does::Fader => (Some(DeckOp::Pfl(Switch::Flip)), engine),
             Does::Trim => (Some(DeckOp::Trim(0.0)), Some(0.0)),
             Does::Filter => (Some(DeckOp::Filter(0.0)), Some(0.0)),
-            Does::Band(band) => {
-                let slot = &mut self.knobs[usize::from(k)];
-                let now = engine.unwrap_or(1.0);
-                // Killed is zero; anything above it is a level to come back to.
-                let to = if now > 0.0 {
-                    slot.killed_from = Some(now);
-                    0.0
-                } else {
-                    slot.killed_from.take().unwrap_or(1.0)
-                };
-                (Some(DeckOp::Eq(Some(band), to as f32)), Some(to))
-            }
+            // **The engine's kill switch** (#677), which keeps where the band was, so a link
+            // never carries a kill to the other deck.
+            Does::Band(band) => (Some(DeckOp::Kill(band)), None),
             Does::Tempo | Does::Position | Does::LoopMove | Does::Bar => (None, engine),
             // Deck mode (#608): a loop on or off — a bar's, if there is none yet — the ghost
             // played or paused, a rehearsal, and the chosen hot cue gone to: by the ghost on a
@@ -1408,34 +1397,27 @@ mod tests {
         );
     }
 
-    /// **A band's push kills it, and the next brings back the level it had** — not unity.
+    /// **A band's push is the engine's kill switch** (#677), killed or not: the engine keeps
+    /// the level to come back to, so a link can tell a kill from a turn. Where it comes back to
+    /// is `the_kill_switch_brings_a_band_back_where_it_was`, in the engine.
     #[test]
-    fn a_pushed_band_is_killed_and_comes_back_to_its_level() {
+    fn a_pushed_band_is_the_engines_kill_switch() {
         let (mut t, _) = native(&mixing(1.0, 1.3));
-        let killed = t.input(
-            Input::Push {
-                knob: A_MID,
-                down: true,
-            },
-            Some(&mixing(1.0, 1.3)),
-            Instant::now(),
-        );
-        assert_eq!(
-            killed.ops,
-            vec![(DeckId::A, DeckOp::Eq(Some(Band::Mid), 0.0))]
-        );
-        let back = t.input(
-            Input::Push {
-                knob: A_MID,
-                down: true,
-            },
-            Some(&mixing(1.0, 0.0)),
-            Instant::now(),
-        );
-        assert_eq!(
-            back.ops,
-            vec![(DeckId::A, DeckOp::Eq(Some(Band::Mid), 1.3))]
-        );
+        for mid in [1.3, 0.0] {
+            let pushed = t.input(
+                Input::Push {
+                    knob: A_MID,
+                    down: true,
+                },
+                Some(&mixing(1.0, mid)),
+                Instant::now(),
+            );
+            assert_eq!(
+                pushed.ops,
+                vec![(DeckId::A, DeckOp::Kill(Band::Mid))],
+                "mid at {mid}"
+            );
+        }
         let released = t.input(
             Input::Push {
                 knob: A_MID,
