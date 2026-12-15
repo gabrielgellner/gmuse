@@ -527,6 +527,8 @@ pub const DEFAULTS: &[&str] = &[
     "bind mixer \"d d\" nothing",
     // **A band out, or back where it was** — #507: vim's toggle, on the band under the cursor.
     "bind mixer ~ kill",
+    // **A link between the decks** (#677): the knob under the cursor, on both strips.
+    "bind mixer L link",
     "bind mixer K choose",
     "bind mixer enter type",
     "bind mixer i type",

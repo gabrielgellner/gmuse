@@ -65,6 +65,96 @@ pub struct Mixing {
     /// D-5).
     #[serde(default)]
     pub focus: Focus,
+    /// **Which knobs are linked between the decks** — #677: a move of one deck's moves the
+    /// other's the opposite way.
+    #[serde(default)]
+    pub links: Links,
+}
+
+/// **A knob that can be linked between the decks** — #677: a band, the filter or the fader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Linked {
+    Low,
+    Mid,
+    High,
+    Filter,
+    Fader,
+}
+
+impl Linked {
+    pub const ALL: [Linked; 5] = [
+        Linked::Low,
+        Linked::Mid,
+        Linked::High,
+        Linked::Filter,
+        Linked::Fader,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Linked::Low => "low",
+            Linked::Mid => "mid",
+            Linked::High => "high",
+            Linked::Filter => "filter",
+            Linked::Fader => "fader",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        Some(match word {
+            "fader" => Linked::Fader,
+            "filter" | "sweep" => Linked::Filter,
+            band => Linked::of_band(super::Band::parse(band)?),
+        })
+    }
+
+    pub fn of_band(band: super::Band) -> Self {
+        match band {
+            super::Band::Low => Linked::Low,
+            super::Band::Mid => Linked::Mid,
+            super::Band::High => Linked::High,
+        }
+    }
+
+    /// Its bit in [`Links`]' word.
+    pub fn bit(self) -> u8 {
+        1 << (self as u8)
+    }
+}
+
+/// **The knobs linked between the decks** — #677, each on its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Links {
+    pub low: bool,
+    pub mid: bool,
+    pub high: bool,
+    pub filter: bool,
+    pub fader: bool,
+}
+
+impl Links {
+    /// From the engine's word, a bit a knob.
+    pub fn of_bits(bits: u8) -> Self {
+        let on = |k: Linked| bits & k.bit() != 0;
+        Links {
+            low: on(Linked::Low),
+            mid: on(Linked::Mid),
+            high: on(Linked::High),
+            filter: on(Linked::Filter),
+            fader: on(Linked::Fader),
+        }
+    }
+
+    pub fn has(self, knob: Linked) -> bool {
+        match knob {
+            Linked::Low => self.low,
+            Linked::Mid => self.mid,
+            Linked::High => self.high,
+            Linked::Filter => self.filter,
+            Linked::Fader => self.fader,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -364,6 +454,7 @@ mod tests {
         };
         Mixing {
             focus: Focus::A,
+            links: Links::default(),
             mode: crate::audio::Mode::Listen,
             speed: 1.0,
             tempo: None,

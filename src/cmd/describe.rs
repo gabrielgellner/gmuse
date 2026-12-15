@@ -129,6 +129,14 @@ pub fn describe(cmd: &Command) -> String {
                 .replace("deck a's", "the focused deck's")
                 .replace("deck a", "the focused deck")
         }
+        Command::Link(None, None) => "link the knob here between the decks, or unlink it".into(),
+        Command::Link(None, Some(true)) => "link every knob between the decks".into(),
+        Command::Link(None, Some(false)) => "unlink every knob".into(),
+        Command::Link(Some(knob), None) => {
+            format!("link the decks' {}, or unlink them", knob.label())
+        }
+        Command::Link(Some(knob), Some(true)) => format!("link the decks' {}", knob.label()),
+        Command::Link(Some(knob), Some(false)) => format!("unlink the decks' {}", knob.label()),
         Command::Focus(gmuse_engine::instruction::FocusTo::Next) => {
             "the deck keys to the next deck or ghost".into()
         }

@@ -602,6 +602,27 @@ impl Transport for Remote {
         Ok(())
     }
 
+    /// The engine's links — #677, spelled as the line spells them.
+    fn link(
+        &self,
+        knob: Option<crate::audio::mixing::Linked>,
+        to: gmuse_engine::instruction::Switch,
+    ) -> Result<(), String> {
+        use gmuse_engine::instruction::Switch;
+        let to = match to {
+            Switch::On => Some(true),
+            Switch::Off => Some(false),
+            Switch::Flip => None,
+        };
+        if knob.is_none() && to.is_none() {
+            return Err("link every knob on or off".into());
+        }
+        self.line(&crate::cmd::parse::format(&crate::cmd::Command::Link(
+            knob, to,
+        )));
+        Ok(())
+    }
+
     /// The engine's focus — #516. A refusal comes back as news.
     fn focus(&self, to: gmuse_engine::instruction::FocusTo) -> Result<(), String> {
         self.line(&crate::cmd::parse::format(&crate::cmd::Command::Focus(to)));

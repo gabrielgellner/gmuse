@@ -1487,6 +1487,11 @@ fn apply(
             let _ = player.set_focus(to);
             false
         }
+        // **A link** (#677): mixer state, which every view hears of on `params`.
+        Instruction::Link(knob, to) => {
+            player.set_link(knob, to);
+            false
+        }
         // The loop above takes key lock first, to say a refusal; this is for any other caller.
         Instruction::KeyLock(to) => {
             let _ = player.set_keylock(match to {

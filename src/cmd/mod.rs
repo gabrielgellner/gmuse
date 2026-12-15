@@ -1045,6 +1045,11 @@ pub enum Command {
     /// **`dj` and `listen`: into DJ mode, and back** — #453. Entering hands what is playing
     /// to deck a without a gap.
     Enter(crate::audio::Mode),
+    /// **`link low`, `link fader off`, `link off`** — #677: a knob linked between the decks, so
+    /// a move of one deck's moves the other's the opposite way. A knob alone flips it; `link on`
+    /// and `link off` link and unlink every knob; `link` alone is the knob under the cursor,
+    /// the view's to name.
+    Link(Option<crate::audio::mixing::Linked>, Option<bool>),
     /// **`focus`, `focus a`, `focus b ghost`** — #516: which target the deck keys move.
     /// `focus` alone, or `focus next`, is the next one.
     Focus(gmuse_engine::instruction::FocusTo),

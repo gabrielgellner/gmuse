@@ -150,6 +150,18 @@ fn label(knob: Knob) -> &'static str {
     }
 }
 
+/// **Whether a knob is linked between the decks** — #677, drawn as `⇅` after its name on both
+/// strips: two arrows going opposite ways, as the two knobs do.
+fn linked(knob: Knob, links: crate::audio::mixing::Links) -> bool {
+    use crate::audio::mixing::Linked;
+    match knob {
+        Knob::Deck(_, DeckKnob::Eq(band)) => links.has(Linked::of_band(band)),
+        Knob::Deck(_, DeckKnob::Filter) => links.has(Linked::Filter),
+        Knob::Deck(_, DeckKnob::Fader) => links.has(Linked::Fader),
+        _ => false,
+    }
+}
+
 /// **A bar for a number** — vimtracker's `▕████▋   ▏`, in eighths. A knob whose range
 /// straddles zero fills from the middle, so `speed -2` and `speed +2` lean opposite ways.
 pub(super) fn bar(value: f64, min: f64, max: f64, width: usize) -> String {
@@ -405,7 +417,17 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, ui: &Ui, ctx: &Context<'_>, fo
                 (None, _) => ("—".into(), ""),
             };
             let mut spans = vec![
-                Span::styled(format!("  {:<9}", label(*knob)), row),
+                Span::styled(
+                    format!(
+                        "  {:<9}",
+                        if linked(*knob, mixing.links) {
+                            format!("{} ⇅", label(*knob))
+                        } else {
+                            label(*knob).to_string()
+                        }
+                    ),
+                    row,
+                ),
                 Span::styled(
                     format!("{:<9}", format!("{value}{unit}")),
                     if here || !at_default { row } else { dim },
