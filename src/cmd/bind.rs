@@ -490,6 +490,9 @@ pub const DEFAULTS: &[&str] = &[
     // **The focus** — #516, `deck-navigation.md` N-4: the next deck or ghost the deck keys
     // move. Bare `Tab` is deck mode's (#517); everywhere else it is the next pane.
     "bind common \"<leader> tab\" focus",
+    // **A link between the decks** (#677): `L`'s spelling under the leader, beside the deck
+    // keys, for the knob under the cursor in view 4.
+    "bind common \"<leader> l\" link",
     // **The ghost** — #514, `decks.md` §10, behind `g` with its own transport row: `g` again
     // brings it in or takes it away, and `x`, `c`, `z` and `v` are the deck's own letters —
     // play, cue, a bar back and on — for the ghost. Its cue is how a transition is practised

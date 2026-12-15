@@ -318,6 +318,7 @@ That makes a bass swap one knob. Kill deck b's lows with deck a's flat, link the
 reach flat, a's reach the kill, and turning further moves neither. Linked faders are a crossfader.
 
     L                link the knob under the cursor between the decks, or unlink it
+    <leader> l       the same
     :link low        link the lows; also mid, high, filter and fader
     :link low off    unlink the lows
     :link off        unlink every knob

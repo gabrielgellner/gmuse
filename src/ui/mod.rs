@@ -18947,6 +18947,10 @@ pub(crate) mod tests {
         assert_eq!(marked(&ui), 2, "the low marked on both strips");
         assert_eq!(typed(&mut ui, "L"), ["link low"]);
         assert_eq!(marked(&ui), 0, "unlinked");
+        assert_eq!(typed(&mut ui, "<leader> l"), ["link low"]);
+        assert_eq!(marked(&ui), 2, "the leader's spelling links it too");
+        assert_eq!(typed(&mut ui, "<leader> l"), ["link low"]);
+        assert_eq!(marked(&ui), 0, "and unlinks it");
 
         press(&mut ui, &ctx, "g g j");
         assert_eq!(
