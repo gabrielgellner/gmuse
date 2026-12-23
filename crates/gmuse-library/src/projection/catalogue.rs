@@ -331,6 +331,16 @@ pub struct Catalogue {
     /// order two devices happened to write in. Held here and read when the
     /// pressing lands.
     pub release_basis: BTreeMap<Id<Release>, uuid::Uuid>,
+    /// **Releases minted from their release group's name** — #683.
+    ///
+    /// A release with no MusicBrainz id is `of_release(None, group)`, and
+    /// `rank_placement` ranks a placement onto one below a placement onto a
+    /// release an id named. The test is made here, against the group the
+    /// `ReleaseCatalogued` fact names, because [`Released::group`] is that
+    /// group after `group_merges`: once two untagged albums are merged, the
+    /// loser's release sits on the winner's group and its id equals nothing
+    /// minted from it.
+    pub named_releases: BTreeSet<Id<Release>>,
     /// Every disc, by id.
     pub media: BTreeMap<Id<Medium>, Pressed>,
     /// Every slot: which medium, which recording, which number.
@@ -1080,6 +1090,10 @@ pub(crate) fn apply_one(cat: &mut Catalogue, stamp: &Stamp, fact: &Fact) {
             label,
             media,
         } => {
+            // Asked of the group as written, before the merge moves it (#683).
+            if *release == Id::<Release>::of_release(None, *group) {
+                cat.named_releases.insert(*release);
+            }
             cat.releases.insert(
                 *release,
                 Released {
@@ -1294,6 +1308,13 @@ pub(crate) fn apply_one(cat: &mut Catalogue, stamp: &Stamp, fact: &Fact) {
 /// `of_release(None, group)` was minted from the group, and anything else
 /// came from an id. So no fact needs a new field to say which it was.
 ///
+/// **Computed against the group the fact names** (#683), and kept in
+/// `named_releases`. Asked of the merged group, the loser of a
+/// `ReleaseGroupMerged` read as id-derived: two untagged pressings of
+/// `YouTube Sessions` shared one album, the seven copies stayed on the
+/// loser's, and five new files minted onto the winner's drew seven empty
+/// seats beside them.
+///
 /// Ranked after the loop because a placement can be folded before the
 /// release it points at, and the rung is a property of that release —
 /// which is also why a pressing arriving later is wide (#261).
@@ -1310,8 +1331,8 @@ pub(crate) fn rank_placement(cat: &mut Catalogue, encoding: Id<Encoding>) {
         cat.tracks
             .get(t)
             .and_then(|slot| cat.media.get(&slot.medium))
-            .and_then(|m| cat.releases.get(&m.release).map(|r| (m.release, r.group)))
-            .is_some_and(|(release, group)| release != Id::<Release>::of_release(None, group))
+            .filter(|m| cat.releases.contains_key(&m.release))
+            .is_some_and(|m| !cat.named_releases.contains(&m.release))
     };
     let strongest = tracks.iter().map(|(_, b)| *b).max();
     if let Some(best) = tracks
@@ -2279,6 +2300,82 @@ mod merge_tests {
             },
         ]));
         assert_eq!(cat.placed.get(&copy), Some(&last));
+    }
+
+    /// **Two name-minted pressings share a rung after their albums merge** — #683.
+    ///
+    /// `YouTube Sessions` was catalogued under two release groups and the
+    /// groups were merged. Each side had minted its own release from its own
+    /// group, and the rung asked whether a release equals the one minted from
+    /// its group *after* the merge. The loser's does not, so it read as
+    /// id-derived and kept seven copies whose later placement named the
+    /// winner's pressing.
+    #[test]
+    fn a_group_merge_leaves_the_losers_name_minted_release_on_the_name_rung() {
+        use crate::model::entity::{Medium, Release, ReleaseGroup, Track};
+        let lost = Id::<ReleaseGroup>::derived(b"youtube sessions, first mint");
+        let kept = Id::<ReleaseGroup>::derived(b"youtube sessions, second mint");
+        let old = Id::<Release>::of_release(None, lost);
+        let new = Id::<Release>::of_release(None, kept);
+        let old_disc = Id::<Medium>::of_medium(old, 1);
+        let new_disc = Id::<Medium>::of_medium(new, 1);
+        let song = Id::<Recording>::derived(b"play it right");
+        let copy = Id::<Encoding>::derived(b"one opus file");
+        let there = Id::<Track>::of_track(old_disc, song);
+        let here = Id::<Track>::of_track(new_disc, song);
+        let pressing = |release, group| Fact::ReleaseCatalogued {
+            release,
+            group,
+            title: "YouTube Sessions".into(),
+            released: None,
+            label: None,
+            media: Some(1),
+        };
+        let disc = |release, medium| Fact::MediumCatalogued {
+            medium,
+            release,
+            position: 1,
+            format: None,
+            tracks: None,
+        };
+        let slot = |track, medium| Fact::TrackPlaced {
+            track,
+            medium,
+            recording: song,
+            position: 5,
+            title_on_release: None,
+        };
+        let seated = |track| Fact::EncodingPlaced {
+            encoding: copy,
+            track,
+            basis: crate::model::reference::Source::TagVariant,
+        };
+        let cat = fold(&log([
+            pressing(old, lost),
+            disc(old, old_disc),
+            slot(there, old_disc),
+            seated(there),
+            Fact::ReleaseGroupMerged {
+                loser: lost,
+                winner: kept,
+            },
+            pressing(new, kept),
+            disc(new, new_disc),
+            slot(here, new_disc),
+            seated(here),
+        ]));
+        // The fixture is the shape the bug needs: two pressings, one album.
+        assert_ne!(old, new);
+        assert_eq!(
+            cat.releases[&old].group, kept,
+            "the merge did not move the loser's pressing"
+        );
+        assert_eq!(cat.releases[&new].group, kept);
+        assert_eq!(
+            cat.placed.get(&copy),
+            Some(&here),
+            "the loser's name-minted pressing outranked the later placement"
+        );
     }
 
     /// **A retraction shadows a credit, and a later assertion lifts it.**

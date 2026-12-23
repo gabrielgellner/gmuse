@@ -187,7 +187,10 @@ pub fn projection_path(data_dir: &Path) -> PathBuf {
 /// 6 — #635. And its phrase starts beside its phrase.
 ///
 /// 7 — #638. And where a person heard its 1.
-const PROJECTION_VERSION: u32 = 8;
+///
+/// 9 — #683. `Catalogue` holds which releases were minted from a name, and a
+/// placement's rung reads it.
+const PROJECTION_VERSION: u32 = 9;
 
 /// **What the logs looked like when a snapshot was taken** — #194.
 ///
