@@ -79,6 +79,13 @@ pub struct Tree {
     /// to recover the string, which is how a projection that exists to answer
     /// questions ends up unable to answer the simplest one.
     artist_names: BTreeMap<SortKey, String>,
+    /// **The outer node a copy is at home under** — #690: the first value its level gave.
+    ///
+    /// A multi-valued level files one copy under several nodes, and three questions want one
+    /// answer all the same: where it sits in the flat list, which artist a playback scope
+    /// narrows to, and which record it counts towards. The first credited artist is the one
+    /// the sleeve leads with and the one its folder's name starts with.
+    home: std::collections::HashMap<crate::model::rows::CopyId, SortKey>,
 }
 
 /// What a row says for one level, as strings.
@@ -95,8 +102,24 @@ fn values_of(
     level: crate::shelf::Level,
     subject: &crate::model::rows::Subject<'_>,
     slot: Option<crate::model::id::Id<crate::model::entity::Track>>,
+    row: Option<crate::model::rows::CopyId>,
 ) -> Vec<String> {
     let field = level.field;
+    // **Who it files under is one value per credited artist** — #690. A record by two
+    // artists sits under each, and the pair gets no node of its own. `row` is given by the
+    // outer level alone: an inner level takes one value. A row with one artist falls through
+    // to the line every other field reads, which is that artist's name.
+    if let (Field::FileUnder, Some(row)) = (field, row) {
+        let several = match (level.at, subject.recording) {
+            (None, _) => l.filed_each(row).map(<[String]>::to_vec),
+            // Climbed to the act behind each (#174), asked of the slot as below (#84).
+            (Some(at), Some(recording)) => Some(l.filed_each_at(recording, slot, at)),
+            (Some(_), None) => None,
+        };
+        if let Some(names) = several.filter(|names| names.len() > 1) {
+            return names;
+        }
+    }
     // **An artist level climbs the moniker graph, not the codelist** (#174).
     // Asked of the librarian rather than resolved here, because the answer is
     // a credit line and `line_of` is the one place that decides how one reads
@@ -255,6 +278,7 @@ impl Tree {
     ) -> Self {
         let mut by_outer: BTreeMap<SortKey, BTreeMap<SortKey, Album>> = BTreeMap::new();
         let mut outer_names: BTreeMap<SortKey, String> = BTreeMap::new();
+        let mut home = std::collections::HashMap::new();
 
         // **Iterate what is being drawn, not the library.** Walking every
         // recording and asking `listings` for each allocated a `Vec` per
@@ -292,7 +316,7 @@ impl Tree {
                 }) else {
                     continue;
                 };
-                let inner_values = values_of(l, levels.1, &subject, slot);
+                let inner_values = values_of(l, levels.1, &subject, slot, None);
                 // The inner level takes the first value it has: a sub-node is
                 // a place *within* a group, and splitting one row across two
                 // sub-nodes of the same group would be a duplicate nobody
@@ -303,7 +327,7 @@ impl Tree {
 
                 // **Every value, at the outer level.** This is where the
                 // multi-valued case lives, and it is deliberate.
-                for value in values_of(l, levels.0, &subject, slot) {
+                for value in values_of(l, levels.0, &subject, slot, Some(*row)) {
                     let key = numeric_key(levels.0, &subject).unwrap_or_else(|| {
                         sort_key(
                             &value,
@@ -311,6 +335,7 @@ impl Tree {
                         )
                     });
                     outer_names.entry(key.clone()).or_insert(value);
+                    home.entry(*row).or_insert_with(|| key.clone());
                     by_outer
                         .entry(key)
                         .or_default()
@@ -332,6 +357,7 @@ impl Tree {
         Tree {
             artists: by_outer,
             artist_names: outer_names,
+            home,
         }
     }
 
@@ -388,6 +414,11 @@ fn sort_within(l: &Librarian, by_outer: &mut BTreeMap<SortKey, BTreeMap<SortKey,
 impl Tree {
     pub fn artists(&self) -> impl Iterator<Item = (&SortKey, &BTreeMap<SortKey, Album>)> {
         self.artists.iter()
+    }
+
+    /// The outer node a copy is at home under — the first value its level gave.
+    pub fn home_of(&self, row: crate::model::rows::CopyId) -> Option<&SortKey> {
+        self.home.get(&row)
     }
 
     /// What to show for an artist node. Falls back to the sort key, which is

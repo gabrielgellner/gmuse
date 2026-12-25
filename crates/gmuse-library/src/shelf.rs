@@ -104,6 +104,10 @@ pub struct Shelf {
     /// tells you what the sleeve does and a bare number does not.
     disc_formats: BTreeMap<(SortKey, SortKey, u16), String>,
     sorted: Vec<CopyId>,
+    /// **The one node a copy is at home under** — #690: its first artist, and its record
+    /// there. `sorted`, `locate` and `album_count` each want one answer for a copy the tree
+    /// holds under several nodes.
+    home: std::collections::HashMap<CopyId, (SortKey, SortKey)>,
     /// Which two fields this was grouped by (#97).
     levels: Levels,
 }
@@ -200,16 +204,13 @@ impl Levels {
     /// it says otherwise, and this is the flag `tree-view-design.md` §6 said
     /// must exist before a multi-valued grouping does.
     pub fn outer_is_multi(self) -> bool {
-        matches!(
-            self,
-            Levels::By {
-                outer: Level {
-                    field: crate::query::format::Field::Facet(_),
-                    ..
-                },
-                ..
-            }
-        )
+        // **Who a record files under is one value per credited artist** — #690. `Flat` is
+        // the default pair drawn another way, so it answers as the default does.
+        use crate::query::format::Field;
+        match self {
+            Levels::By { outer, .. } => matches!(outer.field, Field::Facet(_) | Field::FileUnder),
+            Levels::Flat => true,
+        }
     }
 }
 
@@ -357,6 +358,10 @@ impl Shelf {
                         .or_default();
                     into.push(here);
                     placed.insert(here);
+                    if tree.home_of(here) == Some(artist_key) {
+                        lib.home
+                            .insert(here, (artist_key.clone(), album_key.clone()));
+                    }
                 }
             }
         }
@@ -383,10 +388,21 @@ impl Shelf {
             }
         }
 
+        // **Each copy once, where it is at home** — #690. The tree may hold a copy under
+        // several nodes, and this list is what view 2 draws and what `Scope::All` plays, so a
+        // record by two artists would otherwise be listed and played twice.
         lib.sorted = lib
             .tree
-            .values()
-            .flat_map(|albums| albums.values().flatten().copied())
+            .iter()
+            .flat_map(|(artist, albums)| {
+                albums
+                    .values()
+                    .flatten()
+                    .copied()
+                    .map(move |id| (artist, id))
+            })
+            .filter(|(artist, id)| lib.home.get(id).is_none_or(|(home, _)| home == *artist))
+            .map(|(_, id)| id)
             .collect();
         lib
     }
@@ -471,8 +487,23 @@ impl Shelf {
         self.tree.len()
     }
 
+    /// **Records, each counted once** — #690. A record by two artists is a node under each,
+    /// so it is counted under the one its first track is at home with.
     pub fn album_count(&self) -> usize {
-        self.tree.values().map(|a| a.len()).sum()
+        self.tree
+            .iter()
+            .flat_map(|(artist, albums)| {
+                albums
+                    .iter()
+                    .map(move |(album, tracks)| (artist, album, tracks))
+            })
+            .filter(|(artist, album, tracks)| {
+                tracks
+                    .first()
+                    .and_then(|id| self.home.get(id))
+                    .is_none_or(|home| home.0 == **artist && home.1 == **album)
+            })
+            .count()
     }
 
     /// How this was grouped.
@@ -502,8 +533,14 @@ impl Shelf {
     /// `scope` needs this to narrow the candidate pool, and getting it from
     /// the tree rather than the `Scan` keeps `next()`'s inputs to exactly what
     /// DESIGN §5 lists.
+    ///
+    /// **Its home, where it has several** — #690: the first artist credited, so a scope of
+    /// "this artist" narrows to the one the record leads with.
     pub fn locate(&self, id: CopyId) -> Option<(&SortKey, &SortKey)> {
-        self.everywhere(id).into_iter().next()
+        match self.home.get(&id) {
+            Some((artist, album)) => Some((artist, album)),
+            None => self.everywhere(id).into_iter().next(),
+        }
     }
 
     /// **Every node a copy sits under** — §6's third call site.
@@ -990,6 +1027,264 @@ mod projection {
 
         let queued = lib.artist_tracks(lib.artists().next().unwrap().0);
         assert_eq!(queued.len(), 1, "enqueued twice");
+    }
+
+    /// A library whose record *Joint* is credited to Zzz then Bbb, in that order, beside three
+    /// records by one artist each — #690.
+    ///
+    /// Ingested under one joined name, as a tag gives it, then split by the proposal a person
+    /// applies. Returns the librarian before the split and after it, and *Joint*'s first track.
+    fn two_on_one_record() -> (Librarian, Librarian, CopyId) {
+        use crate::model::proposal::{self, CreditedOn, Proposal, Subject};
+        use crate::model::reference::Source;
+
+        /// Holds whatever it is asked about: the proposal names a group this library minted.
+        struct Anything;
+        impl proposal::Holdings for Anything {
+            fn holds(&self, _: Subject) -> bool {
+                true
+            }
+            fn bound(
+                &self,
+                _: crate::model::id::Id<crate::model::entity::Encoding>,
+            ) -> Option<crate::model::id::Id<crate::model::entity::Recording>> {
+                None
+            }
+            fn identified(
+                &self,
+                _: crate::model::id::Id<crate::model::entity::Recording>,
+            ) -> Option<crate::model::basis::Basis> {
+                None
+            }
+            fn slot(
+                &self,
+                _: crate::model::id::Id<crate::model::entity::Encoding>,
+            ) -> Option<proposal::Slot> {
+                None
+            }
+            fn claim(
+                &self,
+                _: crate::model::id::Id<crate::model::entity::Encoding>,
+            ) -> Option<(String, String)> {
+                None
+            }
+            fn sleeve(
+                &self,
+                _: crate::model::id::Id<crate::model::entity::Track>,
+            ) -> Option<String> {
+                None
+            }
+            fn named(
+                &self,
+                _: crate::model::id::Id<crate::model::entity::Artist>,
+            ) -> Option<String> {
+                None
+            }
+            fn artist_named(
+                &self,
+                _: &str,
+            ) -> Option<crate::model::id::Id<crate::model::entity::Artist>> {
+                None
+            }
+        }
+
+        let mut second = scan("Second", "Zzz,Bbb", Some("Zzz,Bbb"), "Joint");
+        second.track = Some(2);
+        let scans = [
+            scan("Alone", "Aaa", Some("Aaa"), "Solo"),
+            scan("First", "Zzz,Bbb", Some("Zzz,Bbb"), "Joint"),
+            second,
+            scan("Between", "Mmm", Some("Mmm"), "Middle"),
+            scan("Own", "Zzz", Some("Zzz"), "Late"),
+        ];
+        let mut i = Instance::new(crate::fixture::device());
+        i.ingest(100, &scans);
+        i.assert_holdings(
+            100,
+            scans
+                .iter()
+                .map(|s| {
+                    (
+                        crate::model::id::Id::<crate::model::entity::Encoding>::of_audio(&s.audio),
+                        format!("/m/{}-{}.mp3", s.album.as_deref().unwrap_or(""), s.title),
+                    )
+                })
+                .collect(),
+        );
+        let folded = |i: &Instance| {
+            let mut l = Librarian::from_catalogue(&i.catalogue());
+            l.here(crate::fixture::device());
+            l
+        };
+        let before = folded(&i);
+        let first = Listing::rows(&before)
+            .into_iter()
+            .find(|row| before.describe(*row).is_some_and(|r| r.title == "First"))
+            .expect("the fixture holds it");
+        let album = before.group_of(first.slot()).expect("it is on a record");
+
+        let split = Proposal::Credited {
+            on: CreditedOn::Album { album },
+            artists: vec!["Zzz".into(), "Bbb".into()],
+            joins: vec![" & ".into()],
+            basis: Source::Manual,
+        };
+        let elsewhere = crate::model::id::Id::<crate::model::entity::Device>::derived(b"a hand");
+        let (records, report) = proposal::parse(
+            &serde_json::to_string(&split).expect("serialises"),
+            elsewhere,
+            200,
+            &Anything,
+        );
+        assert_eq!(report.applied, 1, "{report}");
+        i.record_elsewhere(200, &records);
+        (before, folded(&i), first)
+    }
+
+    fn names_of(lib: &Shelf) -> Vec<String> {
+        lib.artists()
+            .map(|(key, _)| lib.artist_name(key).to_string())
+            .collect()
+    }
+
+    /// **A record by two artists sits under each of them, and the pair gets no node** — #690.
+    ///
+    /// The tree grouped by the joined filing line, so a record credited to two artists had a
+    /// top-level node of its own and sat under neither. The instrument is the library before
+    /// the split, which must draw the joined name, or the fixture never had two artists.
+    #[test]
+    fn a_record_by_two_artists_sits_under_each_of_them() {
+        let (before, after, first) = two_on_one_record();
+        let shelf = |l: &Librarian| {
+            let members: HashSet<CopyId> = Listing::rows(l).into_iter().collect();
+            Shelf::project(l, members, false)
+        };
+
+        let joined = shelf(&before);
+        assert_eq!(names_of(&joined), ["Aaa", "Mmm", "Zzz", "Zzz,Bbb"]);
+
+        let lib = shelf(&after);
+        assert_eq!(
+            names_of(&lib),
+            ["Aaa", "Bbb", "Mmm", "Zzz"],
+            "the record should be under each artist, and the pair nowhere"
+        );
+        let homes: Vec<&str> = lib
+            .everywhere(first)
+            .into_iter()
+            .map(|(artist, _)| lib.artist_name(artist))
+            .collect();
+        assert_eq!(homes, ["Bbb", "Zzz"], "it sits under both");
+
+        // **And the folder still takes the whole line**, because a file lives in one place.
+        assert_eq!(
+            after.describe(first).map(|r| r.file_under.to_string()),
+            Some("Zzz & Bbb".to_string())
+        );
+    }
+
+    /// **A copy under two artists is listed once, counted once and at home under the first
+    /// credited** — #690.
+    ///
+    /// `sorted` is view 2 and what `Scope::All` plays, so a copy in it twice is a track played
+    /// twice a pass. Zzz is credited first and sorts last, so "the first node holding it" and
+    /// "the first artist credited" are different answers here.
+    #[test]
+    fn a_copy_under_two_artists_is_listed_once_and_at_home_with_the_first_credited() {
+        let (_, after, first) = two_on_one_record();
+        let members: HashSet<CopyId> = Listing::rows(&after).into_iter().collect();
+        let lib = Shelf::project(&after, members, false);
+
+        // The instrument: the tree really holds it twice.
+        let in_tree = lib
+            .artists()
+            .flat_map(|(_, albums)| albums.values().flatten())
+            .filter(|id| **id == first)
+            .count();
+        assert_eq!(
+            in_tree, 2,
+            "the fixture no longer files it under two artists"
+        );
+
+        assert_eq!(
+            lib.sorted().iter().filter(|id| **id == first).count(),
+            1,
+            "listed twice in the flat list"
+        );
+        assert_eq!(lib.sorted().len(), 5, "five copies, five lines");
+        assert_eq!(
+            lib.album_count(),
+            4,
+            "four records, one of them under two artists"
+        );
+
+        let (artist, _) = lib.locate(first).expect("it is in the tree");
+        assert_eq!(
+            lib.artist_name(artist),
+            "Zzz",
+            "at home with the first credited"
+        );
+        let at = |title: &str| {
+            lib.sorted()
+                .iter()
+                .position(|id| after.describe(*id).is_some_and(|r| r.title == title))
+                .unwrap_or_else(|| panic!("{title} is not listed"))
+        };
+        assert!(
+            at("Between") < at("First"),
+            "the flat list should file it with Zzz, after Mmm"
+        );
+    }
+
+    /// **`gp` lands on the nearest of a track's lines, and from one goes to the next** — #690.
+    ///
+    /// With every artist shut the lines on screen are Aaa, Bbb, Mmm, Zzz, and *First* is
+    /// inside Bbb and inside Zzz. The first line found is always Bbb's, so the cursor on Zzz
+    /// is the case that tells nearest from first.
+    #[test]
+    fn a_reveal_lands_on_the_nearest_line_and_then_the_next() {
+        use crate::browse::{Node, Target, flatten, reveal};
+        use crate::fold::Expansion;
+
+        let (_, after, first) = two_on_one_record();
+        let members: HashSet<CopyId> = Listing::rows(&after).into_iter().collect();
+        let lib = Shelf::project(&after, members, false);
+        let mut shut = Expansion::default();
+        shut.set_level(0);
+        let on_screen: Vec<String> = flatten(&lib, &shut, false)
+            .iter()
+            .map(|n| lib.artist_name(&n.seat()[0]).to_string())
+            .collect();
+        assert_eq!(on_screen, ["Aaa", "Bbb", "Mmm", "Zzz"], "four shut artists");
+
+        // Where a reveal from `from` lands: the artist over the line, the folds it left open
+        // and the cursor.
+        let land = |folds: &Expansion<SortKey>, from: usize| {
+            let found = reveal(&lib, folds, &Target::Id(first), from).expect("it is held");
+            let mut opened = folds.clone();
+            for path in &found.open {
+                opened.open(path);
+            }
+            let lines = flatten(&lib, &opened, false);
+            let Node::Track { artist, id, .. } = &lines[found.at] else {
+                panic!("landed on {:?}", lines[found.at]);
+            };
+            assert_eq!(*id, first, "landed on another track");
+            (lib.artist_name(artist).to_string(), opened, found.at)
+        };
+
+        assert_eq!(land(&shut, 0).0, "Bbb", "from Aaa, Bbb is nearer");
+        assert_eq!(land(&shut, 3).0, "Zzz", "from Zzz, its own line is nearer");
+        assert_eq!(land(&shut, 2).0, "Zzz", "level either way, the one below");
+
+        // From one of its lines, the next, and round again.
+        let (_, opened, at) = land(&shut, 0);
+        let (second, opened, at) = land(&opened, at);
+        assert_eq!(
+            second, "Zzz",
+            "a second press should move to its other line"
+        );
+        assert_eq!(land(&opened, at).0, "Bbb", "and a third comes round");
     }
 
     /// **Two pressings of one album are one album**, which the tags cannot

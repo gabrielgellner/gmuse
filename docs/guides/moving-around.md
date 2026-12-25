@@ -105,7 +105,8 @@ work in the guides too, where the whole right-hand pane scrolls.
 
 `/` searches forwards and `?` backwards; `n` and `N` repeat.
 
-`gp` goes to whatever is playing, opening any folds that were hiding it.
+`gp` goes to whatever is playing, opening any folds that were hiding it. A track listed under two artists has two lines:
+`gp` lands on the nearer, and `gp` again goes to the other.
 
 ## Moving by structure
 

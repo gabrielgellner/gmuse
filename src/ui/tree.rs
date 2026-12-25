@@ -354,7 +354,22 @@ impl TreeState {
         // the album by hand, which is right until a record spans discs: the track is under a
         // disc header too (#169), and opening two of its three ancestors leaves the cursor on
         // the header rather than the track. `ancestors` knows all three.
-        let Some(found) = lib.find(&self.folds, &crate::browse::Target::Id(id), 0) else {
+        // **A cursor already on it stays** — #690. A track sits under each artist credited
+        // on it, and a caller that wants "this track on screen" has it.
+        if self.selected_track(lib) == Some(id) {
+            return true;
+        }
+        self.reveal_next(lib, id)
+    }
+
+    /// [`Self::reveal`], moving on from a line of `id` the cursor is already on — `gp`.
+    ///
+    /// A track credited to two artists is a line under each (#690). The first press lands on
+    /// the nearest, and a press from there goes to the next, which is how the others are
+    /// reached. A track with one line stays where it is.
+    pub fn reveal_next(&mut self, lib: &dyn Browsing, id: CopyId) -> bool {
+        let Some(found) = lib.find(&self.folds, &crate::browse::Target::Id(id), self.selected)
+        else {
             return false;
         };
         self.folds.open_all(found.open);
