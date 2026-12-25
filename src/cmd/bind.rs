@@ -111,10 +111,10 @@ pub const DEFAULTS: &[&str] = &[
     "bind common pageup page-up",
     // Folds only, at every level. `h` on something already closed closes its
     // parent, so repeated `h` walks up and out — snacks' rule.
-    // `l` is a second binding for `activate`, not a command of its own —
-    // snacks binds it to `confirm` too. `h` keeps its own, because closing is
-    // one act while opening bottoms out in playing the track.
-    "bind common l activate",
+    // **`l` opens and never plays** (#687). It was a second binding for `activate`, as
+    // snacks binds `l` to `confirm`, so one `l` too many in the tree started a track. `enter`
+    // is the key that plays one.
+    "bind common l descend",
     "bind common h fold close",
     // **`h` back to the left pane, as `l` went right** (the author's, 2026-12-06): in the two
     // views with a list and its contents side by side, `l` on the left opens and moves right, so

@@ -44,6 +44,7 @@ pub enum ParseError {
 /// to one and not the other fails rather than silently going uncompletable.
 pub const VERBS: &[&str] = &[
     "activate",
+    "descend",
     "add",
     "add-view",
     "add-playlist",
@@ -193,6 +194,7 @@ pub fn command(input: &str) -> Result<Command, ParseError> {
         "top" => Command::Top,
         "bottom" => Command::Bottom,
         "activate" => Command::Activate,
+        "descend" => Command::Descend,
         "fold" => {
             let word = rest.trim();
             if word.is_empty() {
@@ -1785,6 +1787,7 @@ pub fn format(cmd: &Command) -> String {
         Command::Top => "top".into(),
         Command::Bottom => "bottom".into(),
         Command::Activate => "activate".into(),
+        Command::Descend => "descend".into(),
         Command::Fold(f) => format!("fold {}", f.name()),
         Command::Place(p) => format!("place {}", p.name()),
         Command::Go(m) => format!("go {}", m.name()),
@@ -3105,6 +3108,7 @@ mod tests {
             Command::Top,
             Command::Bottom,
             Command::Activate,
+            Command::Descend,
             Command::Remove,
             Command::PaneNext,
             Command::PaneLeft,

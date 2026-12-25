@@ -31,6 +31,7 @@ pub fn describe(cmd: &Command) -> String {
         Command::Top => "to the top".into(),
         Command::Bottom => "to the bottom".into(),
         Command::Activate => "open, or play".into(),
+        Command::Descend => "open, and move in".into(),
         Command::Fold(fold) => match fold {
             Fold::Open => "open the fold",
             Fold::Close => "close the fold",

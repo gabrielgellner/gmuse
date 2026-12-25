@@ -132,8 +132,11 @@ whatever depth you are at.
 
 ## Enter versus play
 
-`Enter` and `l` **confirm**. On an artist or album that means open or close; on a track there is nothing left to open,
-so it plays.
+`Enter` **confirms**. On an artist or album that means open or close; on a track there is nothing left to open, so it
+plays.
+
+`l` opens and never plays. On a closed artist or album it opens it, on an open one it does nothing, and on a track it
+does nothing, so walking into the tree with `l` cannot start a track.
 
 `<leader>x` with nothing loaded plays whatever is under the cursor, including a closed album, where it starts at the
 top; once something is playing it is play/pause, and `:play` plays the cursor's row from anywhere.

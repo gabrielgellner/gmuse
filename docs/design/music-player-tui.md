@@ -7043,6 +7043,13 @@ Read these for the audio plumbing. None of them implement cmus's library model �
   `--midi=false` leaves the device alone, and an engine started with `--null-audio` does not take it unless asked.
   `docs/design/midi.md`.
 
+- **2026-12-25** **`l` opens and `enter` plays (#687).** `l` and `enter` were both `activate`, after snacks, which binds
+  `l` to `confirm`: on a node it opened or closed, and on a track it played. Walking into the tree with `l` one press
+  too far started a track and replaced what was playing. `l` is `descend` now. It opens the node under the cursor,
+  leaves an open one open, moves into the right pane where a view has one, and does nothing on a track. `enter` keeps
+  `activate` and is the key that plays a row. `<leader>x` keeps its meaning: play/pause, and with nothing loaded, play
+  what the cursor is on. This reverses the 2026-08-30 entry's "`l` and `Enter` already do" for the tree's leaves.
+
 - **2026-12-07** **One jump, where and when — persist waits for slip (#226).** The deck had eight motion ops — seek,
   beatjump, jog, hot cue, move, go, back, older — each resolving its own time: a beat or bar on the next beat, a phrase
   or an address on the next bar (#522), everything else at once. Nothing could ask for a hot cue on the bar.
