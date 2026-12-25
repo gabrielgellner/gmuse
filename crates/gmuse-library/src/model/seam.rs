@@ -83,6 +83,14 @@ pub struct Librarian {
     /// a view of unless it is kept. Built at the end of the fold and lent from
     /// there.
     rows: std::collections::BTreeMap<crate::model::rows::CopyId, Drawn>,
+    /// **The artists a row files under, where there are several** — #690.
+    ///
+    /// The tree lists a record under each artist credited on it, so it asks for the names
+    /// apart where `Drawn::file_under` has them joined. Kept beside `rows` and built in the
+    /// same pass, from the same index, so the tree pays nothing per view for it: built per
+    /// view it indexed every credit in the library to draw forty rows. Absent for a row with
+    /// one artist, which is nearly all of them, and there `file_under` is the name.
+    filed: std::collections::BTreeMap<crate::model::rows::CopyId, Vec<String>>,
     /// Where this device can open each row, from the holdings it asserted.
     ///
     /// Empty until [`Librarian::here`] says which device this is. The
@@ -315,6 +323,19 @@ impl<'a> Lookup<'a> {
         }
     }
 
+    /// [`Self::filing`] before the names are joined — #690.
+    fn filing_each(&self, subject: CreditOn, at: Option<u8>) -> Vec<String> {
+        match self {
+            Lookup::Direct(l) => l
+                .reference
+                .filed_each_of(&l.reference.credits_on(subject), at),
+            Lookup::Built { l, credits, .. } => credits
+                .get(&subject)
+                .map(|found| l.reference.filed_each_of(found, at))
+                .unwrap_or_default(),
+        }
+    }
+
     /// Whether the library holds any encoding of this recording.
     fn holds(&self, recording: Id<Recording>) -> bool {
         match self {
@@ -467,6 +488,7 @@ impl Librarian {
             concepts: Default::default(),
             described_by: Default::default(),
             rows: Default::default(),
+            filed: Default::default(),
             locators: Default::default(),
             held_at: Default::default(),
             collections: Default::default(),
@@ -634,6 +656,44 @@ impl Librarian {
         at: u8,
     ) -> String {
         self.files_under_at(recording, slot, Some(at), &Lookup::Direct(self))
+    }
+
+    /// **The artists a row files under, where there are several** — #690.
+    ///
+    /// `None` for a row one artist is credited on, whose `file_under` is that name. Built
+    /// with the rows, so this is a lookup.
+    pub fn filed_each(&self, id: crate::model::rows::CopyId) -> Option<&[String]> {
+        self.filed.get(&id).map(Vec::as_slice)
+    }
+
+    /// [`Self::filed_each`] with each artist climbed to the act behind it (#174), for a tree
+    /// level that says how far. Found by scanning the credits, as [`Self::filed_under_at`] is.
+    pub fn filed_each_at(
+        &self,
+        recording: Id<Recording>,
+        slot: Option<Id<Track>>,
+        at: u8,
+    ) -> Vec<String> {
+        self.filed_each_via(recording, slot, Some(at), &Lookup::Direct(self))
+    }
+
+    /// **The same credits [`Self::files_under_at`] joins, before the join** — the release
+    /// group the slot is on, then the recording — so the first name here starts the folder's
+    /// line.
+    fn filed_each_via(
+        &self,
+        recording: Id<Recording>,
+        slot: Option<Id<Track>>,
+        at: Option<u8>,
+        by: &Lookup<'_>,
+    ) -> Vec<String> {
+        let on_release = slot
+            .and_then(|s| self.spine.tracks.get(&s))
+            .and_then(|t| self.spine.media.get(&t.medium.id()))
+            .and_then(|m| self.spine.releases.get(&m.release.id()))
+            .map(|r| by.filing_each(CreditOn::ReleaseGroup(r.group.id()), at))
+            .filter(|names| !names.is_empty());
+        on_release.unwrap_or_else(|| by.filing_each(CreditOn::Recording(recording), at))
     }
 
     fn files_under_at(
@@ -1613,7 +1673,21 @@ impl Librarian {
             .into_iter()
             .filter_map(|id| Some((id, self.drawn_of(id, &copies, &by)?)))
             .collect();
+        let filed: Vec<(CopyId, Vec<String>)> = drawn
+            .iter()
+            .filter_map(|(id, _)| {
+                let (recording, slot) = match *id {
+                    CopyId::On(track) => {
+                        (self.spine.tracks.get(&track)?.recording.id(), Some(track))
+                    }
+                    CopyId::Loose(recording) => (recording, None),
+                };
+                let names = self.filed_each_via(recording, slot, None, &by);
+                (names.len() > 1).then_some((*id, names))
+            })
+            .collect();
         self.rows.extend(drawn);
+        self.filed.extend(filed);
     }
 
     /// Assemble one row out of the entities behind it.

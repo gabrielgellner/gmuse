@@ -30,8 +30,15 @@ under "Nothing said", after every band.
 The rows are the same either way — this is how the set is _drawn_, so regrouping keeps the same tracks in front of you.
 
 **A track can carry two genres, and grouping by one puts it under both.** That is what you want — a techno track belongs
-under `techno` and under `electronic` — and it means the numbers are careful about it: a node counts distinct tracks,
-enqueueing one queues each track once, and going to what is playing highlights every place it sits.
+under `techno` and under `electronic` — and it means the numbers are careful about it: a node counts distinct tracks and
+enqueueing one queues each track once.
+
+**Artists work the same way.** A record credited to two artists is listed under each of them, and the pair has no row of
+its own. Every line is the same track: playing it, rating it or queueing it from either place is one act on one track.
+The flat list and a play through the whole library hold it once, with the artist credited first.
+
+`gp` goes to the nearest line of the playing track. Pressed again from there it goes to the track's next line, and comes
+round to the first.
 
 ## Opening and closing
 

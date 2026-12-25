@@ -49,7 +49,8 @@ MusicLibrary/
 ```
 
 - **`file_under`** — the album-level credit where there is one, else the track's. A guest credit must not split an album
-  off from the artist it belongs to (#84).
+  off from the artist it belongs to (#84). A record by two artists takes the joined line (`Martyn, Ben Klock`), because
+  a file lives in one folder; the library tree lists the same record under each of them (#690).
 - **`album`** — the release group's title, so two pressings land together. **Absent when the tags name no release**;
   there is no `Singles/` and no stand-in, because a track on no album is an ordinary thing and not a category.
   **Qualified where two albums want one folder** (#322), **and where two pressings of one album collide file by file**

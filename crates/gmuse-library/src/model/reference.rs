@@ -455,6 +455,34 @@ impl Reference {
     /// the scan — and so there is still exactly one place that decides how a
     /// credit line reads.
     fn assembled(&self, credits: &[&Credit], form: Form) -> String {
+        let named = self.named(credits, form);
+        let mut line = String::new();
+        for (i, (name, join)) in named.iter().enumerate() {
+            line.push_str(name);
+            if i + 1 < named.len() {
+                line.push_str(join.as_deref().unwrap_or(", "));
+            }
+        }
+        line
+    }
+
+    /// **Who a release files under, one name per artist** — #690.
+    ///
+    /// [`Self::filed_under_of`] before the join phrases go in. The tree's artist level asks
+    /// this, so a record credited to two artists sits under each of them and no node exists
+    /// for the pair. A folder still takes the joined line, because a file lives in one place.
+    ///
+    /// The names are in credit order, so the first is the one the sleeve leads with.
+    pub fn filed_each_of(&self, credits: &[&Credit], at: Option<u8>) -> Vec<String> {
+        self.named(credits, Form::Filing { at })
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// Each name on the line with the phrase that follows it. [`Self::assembled`] joins them,
+    /// and [`Self::filed_each_of`] hands them over apart.
+    fn named(&self, credits: &[&Credit], form: Form) -> Vec<(String, Option<String>)> {
         // **A credit with no name is not a credit.** An artist the catalogue
         // has no name for resolved to an empty string and still took its join
         // phrase with it, so `Emmylou Harris with The Band` came out as
@@ -510,7 +538,7 @@ impl Reference {
             .map(|c| c.basis)
             .max()
         else {
-            return String::new();
+            return Vec::new();
         };
         // **Deduplicated by the rendered name, not by the artist id** — #156.
         //
@@ -560,15 +588,7 @@ impl Reference {
             }
             named.push((name, credit.join_phrase.clone()));
         }
-
-        let mut line = String::new();
-        for (i, (name, join)) in named.iter().enumerate() {
-            line.push_str(name);
-            if i + 1 < named.len() {
-                line.push_str(join.as_deref().unwrap_or(", "));
-            }
-        }
-        line
+        named
     }
 
     /// The credit line as the sleeve printed it — `as_credited ?? name`.

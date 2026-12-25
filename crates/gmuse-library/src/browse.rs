@@ -599,6 +599,7 @@ pub fn reveal(
 
     // Where the cursor is, in the coordinates the search runs in. A cursor at the head is the
     // head of both lists, so the common case pays no second flatten.
+    let cursor = from;
     let from = if from == 0 {
         0
     } else {
@@ -610,9 +611,7 @@ pub fn reveal(
     };
 
     let hit = match want {
-        Target::Id(id) => all
-            .iter()
-            .position(|n| matches!(n, Node::Track { id: this, .. } if this == id)),
+        Target::Id(id) => nearest_of(lib, folds, &all, *id, from, cursor),
         Target::Pattern { needle, backwards } => {
             let needle = crate::text::Needle::new(needle);
             if needle.is_empty() {
@@ -963,6 +962,57 @@ impl Browsing for Shelf {
             })
             .unwrap_or_default()
     }
+}
+
+/// **Which of a track's lines a reveal lands on** — #690.
+///
+/// A track sits under each artist it is credited to, so "where is it" has several answers.
+/// The nearest to the cursor wins, and from one of its lines the next one does, wrapping:
+/// pressing again is how the others are reached.
+///
+/// **Near is counted in lines on screen.** A line inside a closed fold stands where the fold
+/// does, so with every artist shut the nearer artist wins however many tracks sit hidden
+/// between. Level with the cursor either way, the one below wins.
+///
+/// `all` is the tree unfolded, `from` the cursor in it and `cursor` the cursor on screen.
+fn nearest_of(
+    lib: &Shelf,
+    folds: &Expansion<SortKey>,
+    all: &[Node],
+    id: CopyId,
+    from: usize,
+    cursor: usize,
+) -> Option<usize> {
+    let hits: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| matches!(n, Node::Track { id: this, .. } if *this == id))
+        .map(|(i, _)| i)
+        .collect();
+    if hits.len() < 2 {
+        return hits.first().copied();
+    }
+    if let Some(on) = hits.iter().position(|hit| *hit == from) {
+        return Some(hits[(on + 1) % hits.len()]);
+    }
+    // Where each line on screen is in `all`. The lines on screen are `all` with the closed
+    // folds' contents taken out, so one walk finds them in order.
+    let mut on_screen = Vec::new();
+    let mut next = 0;
+    for shown in flatten(lib, folds, false) {
+        let mark = shown.mark();
+        if let Some(step) = all[next..].iter().position(|n| n.mark() == mark) {
+            on_screen.push(next + step);
+            next += step + 1;
+        }
+    }
+    hits.into_iter().min_by_key(|hit| {
+        // The last line on screen at or before the hit is the hit, or the fold holding it.
+        let stands = on_screen
+            .partition_point(|shown| shown <= hit)
+            .saturating_sub(1);
+        (stands.abs_diff(cursor), stands < cursor)
+    })
 }
 
 /// The shape of these lines, and nothing else about them — #261.

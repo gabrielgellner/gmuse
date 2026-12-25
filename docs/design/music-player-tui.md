@@ -7043,6 +7043,20 @@ Read these for the audio plumbing. None of them implement cmus's library model โ
   `--midi=false` leaves the device alone, and an engine started with `--null-audio` does not take it unless asked.
   `docs/design/midi.md`.
 
+- **2026-12-25** **A record is listed under each artist credited on it (#690).** The tree's artist level grouped by the
+  filing line, the credited names joined, so a record by two artists had a top-level node of its own
+  (`Martyn, Ben Klock`) and sat under neither of them. The level now gives one value per performer credit, as
+  `domain-model.md` ยง5 already lists "credited artist" among the multi-valued levels. A tree row is a reference to a
+  copy, so a copy under two artists is one copy.
+  - **One home for the questions that want one answer.** A copy is at home under the first artist credited. The flat
+    list and `Scope::All` hold it once, there; a scope of "this artist" narrows to that artist; a record counts once
+    towards the album total.
+  - **`gp` goes to the nearest of the playing track's lines**, counted in lines on screen, the one below on a tie. From
+    one of its lines it goes to the next and wraps, which is how the others are reached. `/` and `n` visit every line,
+    so a track under two artists is two hits.
+  - **The storage tree keeps the joined line** (`storage-layout.md`): a file lives in one folder.
+  - **A remixer or a featured artist gets no node.** Only the performer credits the filing line reads are values.
+
 - **2026-12-25** **`l` opens and `enter` plays (#687).** `l` and `enter` were both `activate`, after snacks, which binds
   `l` to `confirm`: on a node it opened or closed, and on a track it played. Walking into the tree with `l` one press
   too far started a track and replaced what was playing. `l` is `descend` now. It opens the node under the cursor,

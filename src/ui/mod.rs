@@ -8548,7 +8548,7 @@ fn go_to_playing(ui: &mut Ui, _ctx: &Context<'_>) {
                 None => false,
             }
         }
-        View::Tree => ui.tree.reveal(&ui.library, id),
+        View::Tree => ui.tree.reveal_next(&ui.library, id),
         View::Playlist => match ui.playlist.entries().iter().position(|t| *t == id) {
             Some(at) => {
                 ui.playlist_sel = at;
@@ -27545,6 +27545,67 @@ pub(crate) mod tests {
             rows.len(),
             8 + 1 + 2,
             "it should open the way to the track and nothing else: {rows:?}"
+        );
+    }
+
+    /// **`gp` from a line of the playing track goes to its other line** — #690.
+    ///
+    /// A track sits under each value of a many-valued level: each genre here, each credited
+    /// artist in the default tree. The first press lands on the nearest line and the next
+    /// press is how the others are reached. The instrument is that the tree holds the track
+    /// on two lines, or a cursor that never moved would pass.
+    #[test]
+    fn g_p_again_goes_to_the_tracks_other_line() {
+        let mut store = Scan::new();
+        for (i, genres) in [vec!["House"], vec!["House", "Techno"], vec!["Techno"]]
+            .iter()
+            .enumerate()
+        {
+            store.upsert(Track {
+                path: PathBuf::from(format!("/m/{i}.mp3")),
+                artist: Some(format!("Artist {i}")),
+                album: Some(format!("Album {i}")),
+                title: Some(format!("Track {i}")),
+                genres: genres.iter().map(|g| g.to_string()).collect(),
+                duration: Duration::from_secs(100),
+                ..Default::default()
+            });
+        }
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        press(&mut ui, &ctx, ":");
+        type_line(&mut ui, &ctx, "view levels genre,album");
+        press(&mut ui, &ctx, "z R");
+
+        let title_at = |ui: &Ui, at: usize| match &ui.tree.rows(&ui.library)[at] {
+            tree::Row::Track { title, .. } => title.clone(),
+            other => panic!("not a track: {other:?}"),
+        };
+        let lines: Vec<usize> = (0..ui.tree.rows(&ui.library).len())
+            .filter(|at| {
+                matches!(&ui.tree.rows(&ui.library)[*at], tree::Row::Track { title, .. } if title == "Track 1")
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "the track should be under both its genres");
+
+        ui.tree.selected = lines[0];
+        start(&mut ui, &ctx);
+        assert_eq!(title_at(&ui, ui.tree.selected), "Track 1");
+
+        press(&mut ui, &ctx, "g p");
+        assert_eq!(
+            ui.tree.selected, lines[1],
+            "a press from one line goes to the other"
+        );
+        press(&mut ui, &ctx, "g p");
+        assert_eq!(ui.tree.selected, lines[0], "and the next comes round");
+
+        // A caller that only wants the track on screen leaves the cursor where it is.
+        let playing = ui.playback.current.expect("it is playing");
+        assert!(ui.tree.reveal(&ui.library, playing));
+        assert_eq!(
+            ui.tree.selected, lines[0],
+            "a reveal moved a cursor already on it"
         );
     }
 
