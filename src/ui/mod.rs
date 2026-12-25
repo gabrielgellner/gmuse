@@ -4600,6 +4600,19 @@ pub fn execute_counted(ui: &mut Ui, ctx: &Context<'_>, cmd: Command, count: Opti
             execute_counted(ui, ctx, *cmd, count);
             ui.playlist_pane = focused;
         }
+        // **`l`: everything `enter` does but play** (#687). In the tree it opens the node
+        // under the cursor and leaves an open one open, and on a track it does nothing.
+        Command::Descend if ui.view() == View::Tree => {
+            let leaf = ui
+                .tree
+                .here(&ui.library)
+                .map(|r| r.is_leaf())
+                .unwrap_or(true);
+            if !leaf {
+                ui.tree.open(&ui.library);
+            }
+        }
+        Command::Descend => execute_counted(ui, ctx, Command::Activate, count),
         Command::Activate => match ui.view() {
             // Enter follows the link under the cursor, or folds the section
             // header it is on — both are "act on this row", which is what
@@ -12138,6 +12151,36 @@ pub(crate) mod tests {
         );
     }
 
+    /// **`l` opens and never plays** — #687. It was `activate`, so one `l` too many in the
+    /// tree started a track. The last lines are the instrument: `enter` on the same row
+    /// does play, so the row was a track and the player could have started.
+    #[test]
+    fn l_opens_a_node_and_does_nothing_on_a_track() {
+        let store = fixture();
+        let ctx = ctx_of(&store);
+        let mut ui = ui_of(&store, true);
+        let closed = ui.tree.rows(&ui.library).len();
+
+        press(&mut ui, &ctx, "l");
+        let open = ui.tree.rows(&ui.library).len();
+        assert!(open > closed, "`l` did not open the artist");
+        // On an open node it stays open: `l` is a motion and `h` is what closes.
+        press(&mut ui, &ctx, "l");
+        assert_eq!(ui.tree.rows(&ui.library).len(), open, "`l` closed a node");
+
+        press(&mut ui, &ctx, "j");
+        press(&mut ui, &ctx, "l");
+        press(&mut ui, &ctx, "j");
+        let leaf = ui.tree.here(&ui.library).map(|r| r.is_leaf());
+        assert_eq!(leaf, Some(true), "the cursor is not on a track");
+
+        press(&mut ui, &ctx, "l");
+        assert!(ui.playback.current.is_none(), "`l` played a track");
+
+        handle_key(KeyEvent::from(KeyCode::Enter), &mut ui, &ctx);
+        assert!(ui.playback.current.is_some(), "enter did not play it");
+    }
+
     #[test]
     fn leader_v_and_leader_z_walk_forwards_and_backwards() {
         let store = fixture();
@@ -19641,22 +19684,6 @@ pub(crate) mod tests {
         press(&mut ui, &ctx, "h");
         assert_eq!(ui.tree.rows(&ui.library).len(), closed);
         assert_eq!(ui.tree.selected, 0, "the cursor did not follow up");
-    }
-
-    /// At a track there is nothing left to open, so `l` plays it — snacks
-    /// binds `l` to `confirm`, and confirming a leaf is doing the thing.
-    #[test]
-    fn l_on_a_track_plays_it() {
-        let store = fixture();
-        let ctx = ctx_of(&store);
-        let mut ui = ui_of(&store, true);
-        expand_to_tracks(&mut ui, &store);
-        press(&mut ui, &ctx, "j");
-        press(&mut ui, &ctx, "j");
-
-        assert!(ui.playback.current.is_none());
-        press(&mut ui, &ctx, "l");
-        assert!(ui.playback.current.is_some(), "`l` did not play the track");
     }
 
     /// A count survives the `in <pane>` wrapper, so `2 in tracks down` moves

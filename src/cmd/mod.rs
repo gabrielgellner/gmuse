@@ -933,6 +933,12 @@ pub enum Command {
     Top,
     Bottom,
     Activate,
+    /// `l` — open what is under the cursor and move in, and never play (#687).
+    ///
+    /// It was a second binding for [`Command::Activate`], so one `l` too many in the tree
+    /// started a track and replaced what was playing. On a track it does nothing; `enter`
+    /// plays.
+    Descend,
     /// Open or close what is under the cursor, or move the whole tree's fold
     /// level. vim's `z` family, spelled out as one command with an argument
     /// rather than nine commands, because they are nine forms of one idea.
@@ -981,11 +987,9 @@ pub enum Command {
     PaneNext,
     /// Close the fold under the cursor — `h`.
     ///
-    /// There is no matching `FoldOpen`: opening *is* [`Command::Activate`],
-    /// which `l` and `Enter` are both bound to, and on a track that means
-    /// play. snacks spells it the same way — `l` is `confirm`, `h` is
-    /// `explorer_close` — and the asymmetry is real rather than an oversight:
-    /// closing is one act, while opening bottoms out in doing the thing.
+    /// Opening is [`Command::Descend`] on `l` and [`Command::Activate`] on `enter`. They
+    /// were one command, as snacks binds `l` to `confirm`; #687 parted them, because
+    /// `enter` on a track plays it and `l` is a motion.
     PaneLeft,
     PaneRight,
     /// Run a command against a named pane instead of the focused one.
