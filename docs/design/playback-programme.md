@@ -120,6 +120,12 @@ is a queue anyone would use.
 back as the programme (#271). What a view cannot yet do is undo one of these — a snapshot of a page is not a snapshot of
 the programme — so `dd` leaves its rows in the register and `p` is the way back.
 
+**A play replaces the programme and keeps the queue** (#686). Playing a track means "play this now": the play order is
+rebuilt around it and every old token stops matching, so the run queued by hand after the sounding entry crosses as rows
+and is queued again behind the track played. The engine names the sounding entry in `Ask::Start`, as it does for a
+shuffle. A scope change carries the queue the same way, and playing a track that was itself queued takes it out of the
+queue. `:clear-queue` is how a queue is dropped.
+
 **The anchor comes from the engine and the page from the librarian**, which is the triangle doing what §1 says: _where
 am I_ is a playback question and _what is the order_ is a library one. `playback.get` reports the entry so a client can
 anchor its own paging.

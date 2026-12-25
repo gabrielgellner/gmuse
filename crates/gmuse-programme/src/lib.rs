@@ -492,6 +492,17 @@ impl Programme {
         self.bump();
     }
 
+    /// **The rows queued by hand after `anchor`**, in order — what a play carries into the
+    /// programme it opens (#686). With nothing sounding, the run at the head.
+    pub fn queued_after(&self, anchor: Option<EntryToken>) -> Vec<CopyId> {
+        let run = self.pinned(anchor);
+        let skip = usize::from(anchor.and_then(|t| self.position(t)).is_some());
+        self.entries[(run.start + skip).min(run.end)..run.end]
+            .iter()
+            .map(|e| e.row)
+            .collect()
+    }
+
     /// **What a shuffle leaves where it is**, as a range of indices: the entry sounding and
     /// the run queued by hand after it — `E`'s place and `e`'s. With nothing sounding, the
     /// run at the head, where `E` puts a track then.
@@ -1241,6 +1252,9 @@ pub enum Ask {
         /// session resume rebuilt the library in one order.
         seed: u64,
         window: usize,
+        /// The entry sounding, as the caller holds it; `None` with nothing playing. What was
+        /// queued by hand after it follows the recording played — #686.
+        sounding: Option<u64>,
     },
     /// **A window from the *end* of the programme, changing nothing.**
     ///

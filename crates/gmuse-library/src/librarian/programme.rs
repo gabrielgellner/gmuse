@@ -54,6 +54,77 @@ fn standing(plan: &crate::programme::Programme) -> Standing {
     }
 }
 
+/// What `open` builds a programme from: the fields of `Ask::Open`.
+struct Opening {
+    at: Option<CopyId>,
+    scope: crate::programme::Scope,
+    shuffle: bool,
+    within: Option<std::sync::Arc<std::collections::HashSet<CopyId>>>,
+    seed: u64,
+    window: usize,
+}
+
+/// **Build the programme from the library and cue from one row**, with `queued` — the rows
+/// queued by hand in the programme this replaces — following the row that sounds first.
+fn open(
+    plan: &mut crate::programme::Programme,
+    library: &crate::model::seam::Librarian,
+    device: crate::model::id::Id<crate::model::entity::Device>,
+    opening: Opening,
+    queued: Vec<CopyId>,
+) -> Reply {
+    let Opening {
+        at,
+        scope,
+        shuffle,
+        within,
+        seed,
+        window,
+    } = opening;
+    let ordered = pool(library, at, scope, shuffle, seed, within.as_deref());
+    plan.replace(ordered);
+    plan.made_by(scope, shuffle, within);
+
+    // **Cue from the row the person picked.** `at` may be absent (play the album) or no
+    // longer in the pool at all — a scope narrowed under it, or it was forgotten — and
+    // starting at the top is what `next.rs` has always done in that case, for the same
+    // reason: it is the least surprising thing that is still playing something.
+    let first = at
+        .and_then(|row| plan.first_of(row))
+        .or_else(|| plan.entries().first().copied());
+    carry(plan, queued, first);
+    let entries = match first {
+        Some(entry) => plan.window_at(entry.token, window),
+        None => plan.head(window),
+    };
+    Reply::Window {
+        standing: standing(plan),
+        cues: cues_for(entries, library, device),
+    }
+}
+
+/// **Put what was queued by hand after the entry that sounds first** — #686.
+///
+/// A play replaces the programme and every token with it, so the queue crosses as rows and
+/// is queued again, by hand, behind `first`. The row being played is left out of it: a
+/// person who plays a track they had queued has played it.
+fn carry(
+    plan: &mut crate::programme::Programme,
+    queued: Vec<CopyId>,
+    first: Option<crate::programme::Entry>,
+) {
+    let playing = first.map(|e| e.row);
+    let rows: Vec<CopyId> = queued
+        .into_iter()
+        .filter(|row| Some(*row) != playing)
+        .collect();
+    plan.enqueue(
+        first.map(|e| e.token),
+        rows,
+        crate::programme::Placement::Next,
+    );
+}
+
 pub(crate) fn answer(
     plan: &mut crate::programme::Programme,
     library: &crate::model::seam::Librarian,
@@ -91,25 +162,20 @@ pub(crate) fn answer(
             within,
             seed,
             window,
-        } => {
-            let ordered = pool(library, at, scope, shuffle, seed, within.as_deref());
-            plan.replace(ordered);
-            plan.made_by(scope, shuffle, within);
-
-            // **Cue from the row the person picked, not from the head.** `at` may be
-            // absent (play the album) or no longer in the pool at all — a scope narrowed
-            // under it, or it was forgotten — and starting at the top is what `next.rs`
-            // has always done in that case, for the same reason: it is the least
-            // surprising thing that is still playing something.
-            let entries = match at.and_then(|row| plan.first_of(row)) {
-                Some(entry) => plan.window_at(entry.token, window),
-                None => plan.head(window),
-            };
-            Reply::Window {
-                standing: standing(plan),
-                cues: cues_for(entries, library, device),
-            }
-        }
+        } => open(
+            plan,
+            library,
+            device,
+            Opening {
+                at,
+                scope,
+                shuffle,
+                within,
+                seed,
+                window,
+            },
+            Vec::new(),
+        ),
 
         // **A playlist is the pool, not a filter on the library** — #329. An attached play
         // from view 3 sent only the composed library view, so the track picked played and a
@@ -121,8 +187,10 @@ pub(crate) fn answer(
             order: Some(order),
             seed,
             window,
+            sounding,
             ..
         } => {
+            let queued = plan.queued_after(sounding.map(EntryToken::from_u64));
             let shuffle = plan.shuffled();
             let ordered = if shuffle {
                 crate::next::shuffled(&order, seed)
@@ -140,7 +208,9 @@ pub(crate) fn answer(
                 .iter()
                 .copied()
                 .find(|e| library.recording_of(e.row) == Some(recording));
-            let entries = match picked {
+            let first = picked.or_else(|| plan.entries().first().copied());
+            carry(plan, queued, first);
+            let entries = match first {
                 Some(entry) => plan.window_at(entry.token, window),
                 None => plan.head(window),
             };
@@ -156,6 +226,7 @@ pub(crate) fn answer(
             order: None,
             seed,
             window,
+            sounding,
         } => {
             // **A scan of the rows, and that is the right answer for one.** #123's entry is
             // the precedent: building an index of every recording to ask about one track is
@@ -163,11 +234,12 @@ pub(crate) fn answer(
             let at = Listing::rows(library)
                 .into_iter()
                 .find(|row| library.recording_of(*row) == Some(recording));
-            answer(
+            let queued = plan.queued_after(sounding.map(EntryToken::from_u64));
+            open(
                 plan,
                 library,
                 device,
-                Ask::Open {
+                Opening {
                     at,
                     scope: plan.scope(),
                     shuffle: plan.shuffled(),
@@ -175,6 +247,7 @@ pub(crate) fn answer(
                     seed,
                     window,
                 },
+                queued,
             )
         }
 
@@ -252,15 +325,15 @@ pub(crate) fn answer(
             window,
         } => {
             // The caller holds a token, not a row: only it knows which entry is sounding.
-            let anchor = at
-                .map(EntryToken::from_u64)
-                .and_then(|t| plan.entry(t))
-                .map(|e| e.row);
-            answer(
+            let token = at.map(EntryToken::from_u64);
+            let anchor = token.and_then(|t| plan.entry(t)).map(|e| e.row);
+            // A scope change keeps what was queued by hand, as a play does — #686.
+            let queued = plan.queued_after(token);
+            open(
                 plan,
                 library,
                 device,
-                Ask::Open {
+                Opening {
                     at: anchor,
                     scope,
                     shuffle,
@@ -268,6 +341,7 @@ pub(crate) fn answer(
                     seed,
                     window,
                 },
+                queued,
             )
         }
 
@@ -1023,6 +1097,7 @@ mod tests {
                 order: None,
                 seed: 0,
                 window: 2,
+                sounding: None,
             },
         );
         assert_eq!(
@@ -1053,6 +1128,7 @@ mod tests {
                     order: None,
                     seed,
                     window: 2,
+                    sounding: None,
                 },
             );
             plan.entries().iter().map(|e| e.row).collect()
@@ -1087,6 +1163,7 @@ mod tests {
                     order,
                     seed: 5,
                     window: 3,
+                    sounding: None,
                 },
             ) else {
                 panic!("a start did not answer with a window");
@@ -1782,6 +1859,189 @@ mod tests {
         assert!(migrated.shuffled() && migrated.entries().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A play keeps what was queued by hand, after the track played** — #686.
+    ///
+    /// `Programme::replace` minted every entry afresh, so Enter on a track dropped the three
+    /// a person had queued with `e`. The queue crosses as rows and follows the recording
+    /// played, still by hand, so `:clear-queue` is what forgets it.
+    #[test]
+    fn a_play_keeps_what_was_queued_by_hand() {
+        use crate::programme::Placement;
+        let (l, rows) = library(12);
+        for shuffle in [false, true] {
+            let mut plan = Programme::new();
+            plan.made_by(crate::programme::Scope::All, shuffle, None);
+            let start = |plan: &mut Programme, row: CopyId, sounding: Option<u64>| {
+                let Reply::Window { cues, .. } = ask(
+                    plan,
+                    &l,
+                    Ask::Start {
+                        recording: l.recording_of(row).expect("a recording"),
+                        within: None,
+                        order: None,
+                        seed: 5,
+                        window: 4,
+                        sounding,
+                    },
+                ) else {
+                    panic!("a start did not answer with a window");
+                };
+                cues
+            };
+            start(&mut plan, rows[2], None);
+            let sounding = plan.first_of(rows[2]).expect("the track played").token;
+            plan.enqueue(
+                Some(sounding),
+                [rows[9], rows[7], rows[8]],
+                Placement::Queued,
+            );
+            // The instrument: the queue is there before the play, read off the entries.
+            let by_hand = |plan: &Programme| -> Vec<CopyId> {
+                plan.entries()
+                    .iter()
+                    .filter(|e| e.by_hand)
+                    .map(|e| e.row)
+                    .collect()
+            };
+            assert_eq!(by_hand(&plan), [rows[9], rows[7], rows[8]]);
+
+            let cues = start(&mut plan, rows[5], Some(sounding.as_u64()));
+            let at = plan
+                .entries()
+                .iter()
+                .position(|e| e.row == rows[5])
+                .expect("the track played is in the programme");
+            let after: Vec<CopyId> = plan.entries()[at + 1..at + 4]
+                .iter()
+                .map(|e| e.row)
+                .collect();
+            assert_eq!(
+                after,
+                [rows[9], rows[7], rows[8]],
+                "the queue does not follow the track played (shuffle {shuffle})"
+            );
+            assert_eq!(
+                by_hand(&plan),
+                [rows[9], rows[7], rows[8]],
+                "the queue is no longer by hand (shuffle {shuffle})"
+            );
+            // And the engine is handed them: the window is the track, then the queue.
+            assert_eq!(cues.len(), 4, "the window is short");
+            assert_eq!(Some(cues[0].recording), l.recording_of(rows[5]));
+            assert_eq!(Some(cues[1].recording), l.recording_of(rows[9]));
+
+            // `:clear-queue` forgets the three and leaves the programme.
+            let before = plan.len();
+            assert_eq!(plan.clear_queued(), 3);
+            assert_eq!(plan.len(), before - 3);
+        }
+    }
+
+    /// **A play from a playlist and a scope change keep the queue too** — #686. Both replace
+    /// the programme by a path of their own.
+    #[test]
+    fn a_playlist_play_and_a_rescope_keep_what_was_queued_by_hand() {
+        use crate::programme::Placement;
+        let (l, rows) = library(10);
+        let queue_of = |plan: &Programme| -> Vec<CopyId> {
+            plan.entries()
+                .iter()
+                .filter(|e| e.by_hand)
+                .map(|e| e.row)
+                .collect()
+        };
+        let follows = |plan: &Programme, row: CopyId| -> Vec<CopyId> {
+            let at = plan
+                .entries()
+                .iter()
+                .position(|e| e.row == row)
+                .expect("the row is in the programme");
+            plan.entries()[at + 1..]
+                .iter()
+                .take(2)
+                .map(|e| e.row)
+                .collect()
+        };
+
+        let mut plan = Programme::of(rows.iter().copied());
+        let sounding = plan.first_of(rows[0]).expect("an entry").token;
+        plan.enqueue(Some(sounding), [rows[8], rows[6]], Placement::Queued);
+        assert_eq!(queue_of(&plan), [rows[8], rows[6]], "nothing was queued");
+
+        let _ = ask(
+            &mut plan,
+            &l,
+            Ask::Start {
+                recording: l.recording_of(rows[3]).expect("a recording"),
+                within: None,
+                order: Some(vec![rows[2], rows[3], rows[4]]),
+                seed: 0,
+                window: 2,
+                sounding: Some(sounding.as_u64()),
+            },
+        );
+        assert_eq!(plan.len(), 5, "the playlist's three and the two queued");
+        assert_eq!(
+            follows(&plan, rows[3]),
+            [rows[8], rows[6]],
+            "a playlist play lost the queue"
+        );
+        assert_eq!(queue_of(&plan), [rows[8], rows[6]]);
+
+        let sounding = plan.first_of(rows[3]).expect("an entry").token;
+        let _ = ask(
+            &mut plan,
+            &l,
+            Ask::Rescope {
+                at: Some(sounding.as_u64()),
+                scope: crate::next::Scope::All,
+                shuffle: false,
+                within: None,
+                seed: 0,
+                window: 2,
+            },
+        );
+        assert_eq!(
+            follows(&plan, rows[3]),
+            [rows[8], rows[6]],
+            "a scope change lost the queue"
+        );
+        assert_eq!(queue_of(&plan), [rows[8], rows[6]]);
+    }
+
+    /// **Playing a track that was queued does not queue it behind itself** — #686.
+    #[test]
+    fn a_play_of_a_queued_track_takes_it_out_of_the_queue() {
+        use crate::programme::Placement;
+        let (l, rows) = library(8);
+        let mut plan = Programme::new();
+        let start = |plan: &mut Programme, row: CopyId, sounding: Option<u64>| {
+            ask(
+                plan,
+                &l,
+                Ask::Start {
+                    recording: l.recording_of(row).expect("a recording"),
+                    within: None,
+                    order: None,
+                    seed: 0,
+                    window: 2,
+                    sounding,
+                },
+            )
+        };
+        let _ = start(&mut plan, rows[1], None);
+        let sounding = plan.first_of(rows[1]).expect("the track played").token;
+        plan.enqueue(Some(sounding), [rows[6], rows[4]], Placement::Queued);
+        let _ = start(&mut plan, rows[6], Some(sounding.as_u64()));
+        let queued: Vec<CopyId> = plan
+            .entries()
+            .iter()
+            .filter(|e| e.by_hand)
+            .map(|e| e.row)
+            .collect();
+        assert_eq!(queued, [rows[4]], "the track played is still queued");
     }
 }
 

@@ -351,6 +351,9 @@ The queue is for now: it does not survive the player being restarted. To keep wh
 writes the tracks you queued by hand out as a saved playlist, which does. `:clear-queue` drops what you queued by hand
 and leaves the rest of what plays next as it was.
 
+Playing another track keeps the queue. `enter` on a track plays it now, and what you queued follows it. `:clear-queue`
+is the way to drop a queue.
+
 ## Leaving
 
     :q
