@@ -356,6 +356,7 @@ impl Playing {
             // No `self` here, so no stepped seed — and a fresh one is what a rebuild is.
             seed: gmuse_programme::fresh_seed(),
             window: 1,
+            sounding: None,
         })?;
         match rx.recv_timeout(std::time::Duration::from_secs(30)) {
             Ok(Reply::Window { cues, .. }) => cues.into_iter().next().map(cue_of),
@@ -381,6 +382,8 @@ impl Playing {
             Some(rows) => Some(std::sync::Arc::new(rows.iter().copied().collect())),
             None => within.clone(),
         };
+        // Read before anything is superseded: the entry sounding now is where the queue is.
+        let sounding = self.window.from();
         self.supersede();
         let seed = self.next_seed();
         self.push(
@@ -390,6 +393,7 @@ impl Playing {
                 order,
                 seed,
                 window: KEEP,
+                sounding,
             },
             Awaiting::LoadFirst,
         );
@@ -662,6 +666,26 @@ mod tests {
 
         assert_ne!(first, 0, "the old constant is back");
         assert_ne!(first, second, "two plays carried one seed");
+    }
+
+    /// **A play says what is sounding** (#686), so the librarian can carry what was queued
+    /// after it into the programme the play opens. The instrument is that something is.
+    #[test]
+    fn a_play_names_the_entry_sounding() {
+        let mut playing = Playing::new();
+        playing.window.replace(1, [cue_of(cued(5))]);
+        playing.window.take();
+        assert_eq!(playing.window.from(), Some(5), "nothing is playing");
+        playing.start(gmuse_ids::id::Id::derived(b"a recording"), None, None);
+        let sounding = playing.queued.iter().rev().find_map(|(ask, _)| match ask {
+            Ask::Start { sounding, .. } => Some(*sounding),
+            _ => None,
+        });
+        assert_eq!(
+            sounding,
+            Some(Some(5)),
+            "the play did not name what is playing"
+        );
     }
 
     /// **A shuffle says what is sounding** (#299), so the librarian can leave it and what was
