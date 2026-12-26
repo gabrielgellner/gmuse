@@ -1287,6 +1287,103 @@ mod projection {
         assert_eq!(land(&opened, at).0, "Bbb", "and a third comes round");
     }
 
+    /// **A group's record is listed under the group and under each recorded member** — #692.
+    ///
+    /// Zzz Duo's record sorts last and Aaa is its member, so "under the member too" and "at
+    /// home with the group" are told apart: the first node holding it is the member's. The
+    /// instrument is the library before the relation, which must list the record once, and
+    /// Mmm, credited on a record and a member of nothing, which must gain no line.
+    #[test]
+    fn a_groups_record_is_listed_under_each_recorded_member() {
+        use crate::model::entity::Artist;
+        use crate::model::id::Id;
+
+        let scans = [
+            scan("Alone", "Aaa", Some("Aaa"), "Solo"),
+            scan("Together", "Zzz Duo", Some("Zzz Duo"), "Joint"),
+            scan("Between", "Mmm", Some("Mmm"), "Middle"),
+        ];
+        let mut i = Instance::new(crate::fixture::device());
+        i.ingest(100, &scans);
+        i.assert_holdings(
+            100,
+            scans
+                .iter()
+                .map(|s| {
+                    (
+                        Id::<crate::model::entity::Encoding>::of_audio(&s.audio),
+                        format!("/m/{}-{}.mp3", s.album.as_deref().unwrap_or(""), s.title),
+                    )
+                })
+                .collect(),
+        );
+        let shelf = |i: &Instance| {
+            let mut l = Librarian::from_catalogue(&i.catalogue());
+            l.here(crate::fixture::device());
+            let members: HashSet<CopyId> = Listing::rows(&l).into_iter().collect();
+            let lib = Shelf::project(&l, members, false);
+            (l, lib)
+        };
+        let homes = |l: &Librarian, lib: &Shelf, title: &str| -> Vec<String> {
+            let id = Listing::rows(l)
+                .into_iter()
+                .find(|row| l.describe(*row).is_some_and(|r| r.title == title))
+                .expect("the fixture holds it");
+            lib.everywhere(id)
+                .into_iter()
+                .map(|(artist, _)| lib.artist_name(artist).to_string())
+                .collect()
+        };
+
+        let (l, lib) = shelf(&i);
+        assert_eq!(
+            homes(&l, &lib, "Together"),
+            ["Zzz Duo"],
+            "nothing is recorded yet"
+        );
+
+        i.append_fact(
+            200,
+            crate::facts::Fact::ArtistRelated {
+                from: Id::<Artist>::of_artist(None, "Aaa"),
+                to: Id::<Artist>::of_artist(None, "Zzz Duo"),
+                kind: crate::model::reference::ArtistRelationKind::MemberOf,
+                period: None,
+            },
+        );
+        let (l, lib) = shelf(&i);
+        assert_eq!(
+            homes(&l, &lib, "Together"),
+            ["Aaa", "Zzz Duo"],
+            "the group's record should be under its member too"
+        );
+        assert_eq!(
+            homes(&l, &lib, "Between"),
+            ["Mmm"],
+            "a member of nothing gained a line"
+        );
+        assert_eq!(
+            homes(&l, &lib, "Alone"),
+            ["Aaa"],
+            "the member's own record moved"
+        );
+
+        // The group is still its home: one line in the flat list, after Mmm, and its folder.
+        let together = Listing::rows(&l)
+            .into_iter()
+            .find(|row| l.describe(*row).is_some_and(|r| r.title == "Together"))
+            .expect("held");
+        let (artist, _) = lib.locate(together).expect("it is in the tree");
+        assert_eq!(lib.artist_name(artist), "Zzz Duo", "at home with the group");
+        assert_eq!(lib.sorted().len(), 3, "three copies, three lines");
+        assert_eq!(lib.album_count(), 3, "three records");
+        assert_eq!(
+            l.describe(together).map(|r| r.file_under.to_string()),
+            Some("Zzz Duo".to_string()),
+            "the folder takes the credit alone"
+        );
+    }
+
     /// **Two pressings of one album are one album**, which the tags cannot
     /// say.
     ///

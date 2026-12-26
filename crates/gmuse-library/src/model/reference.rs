@@ -473,10 +473,66 @@ impl Reference {
     /// for the pair. A folder still takes the joined line, because a file lives in one place.
     ///
     /// The names are in credit order, so the first is the one the sleeve leads with.
+    ///
+    /// **Then each recorded member of an artist credited** — #692. A two-person project's
+    /// record sits under the project and in with each member's own, so a member's list is
+    /// everything they made. The credited come first, so the project stays the record's home.
+    /// Only a `MemberOf` somebody recorded does this: `artist_at_level` leaves membership
+    /// alone because climbing it would file Radiohead under Thom Yorke in place of Radiohead,
+    /// and a level with several values lists a record under both.
     pub fn filed_each_of(&self, credits: &[&Credit], at: Option<u8>) -> Vec<String> {
-        self.named(credits, Form::Filing { at })
+        let mut names: Vec<String> = self
+            .named(credits, Form::Filing { at })
             .into_iter()
             .map(|(name, _)| name)
+            .collect();
+        if names.is_empty()
+            || !self
+                .artist_relations
+                .iter()
+                .any(|r| r.kind == ArtistRelationKind::MemberOf)
+        {
+            return names;
+        }
+        for credit in self.filed_credits(credits) {
+            let group = credit.artist.id();
+            for member in self
+                .artist_relations
+                .iter()
+                .filter(|r| r.kind == ArtistRelationKind::MemberOf && r.to.id() == group)
+                .map(|r| r.from.id())
+            {
+                let who = at.map_or(member, |at| self.artist_at_level(member, at));
+                if let Some(name) = self.artists.get(&who).map(|a| a.name.clone())
+                    && !name.trim().is_empty()
+                    && !names.contains(&name)
+                {
+                    names.push(name);
+                }
+            }
+        }
+        names
+    }
+
+    /// The credits a line is built from: the performers, on the best-attested basis (#152).
+    fn filed_credits<'a>(&self, credits: &[&'a Credit]) -> Vec<&'a Credit> {
+        let performed = |c: &Credit| {
+            self.roles
+                .get(&c.role.id())
+                .is_some_and(|r| r.class == RoleClass::Performer)
+        };
+        let Some(best) = credits
+            .iter()
+            .filter(|c| performed(c))
+            .map(|c| c.basis)
+            .max()
+        else {
+            return Vec::new();
+        };
+        credits
+            .iter()
+            .copied()
+            .filter(|c| performed(c) && c.basis == best)
             .collect()
     }
 
