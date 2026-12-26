@@ -7043,6 +7043,16 @@ Read these for the audio plumbing. None of them implement cmus's library model â
   `--midi=false` leaves the device alone, and an engine started with `--null-audio` does not take it unless asked.
   `docs/design/midi.md`.
 
+- **2026-12-25** **A group's record is also listed under each recorded member (#692).** `MemberOf` has been a relation
+  since #174 and nothing read it: `artist_at_level` climbs `AliasOf` alone, because climbing membership would file
+  Radiohead's records under Thom Yorke in place of Radiohead. With a level that takes several values (#690) a record can
+  sit under both, so the artist level adds each artist recorded as a member of one credited. A two-person project keeps
+  its own node and its records sit in with each member's.
+  - **The group is the record's home**: the credited artists come first, so the flat list, a playback scope, the album
+    count and the folder are as they were.
+  - **Only a recorded relation does this.** `{"fact":"related","from":<member>,"to":<group>,"kind":"member-of"}` is a
+    person's statement, and an artist with none recorded is listed as before.
+
 - **2026-12-25** **A record is listed under each artist credited on it (#690).** The tree's artist level grouped by the
   filing line, the credited names joined, so a record by two artists had a top-level node of its own
   (`Martyn, Ben Klock`) and sat under neither of them. The level now gives one value per performer credit, as
