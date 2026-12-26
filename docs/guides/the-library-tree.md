@@ -37,6 +37,9 @@ enqueueing one queues each track once.
 its own. Every line is the same track: playing it, rating it or queueing it from either place is one act on one track.
 The flat list and a play through the whole library hold it once, with the artist credited first.
 
+A record by a group is also listed under each artist the library records as a member of it, so a two-person project's
+record sits in with each member's own. The group keeps its row and stays the record's home.
+
 `gp` goes to the nearest line of the playing track. Pressed again from there it goes to the track's next line, and comes
 round to the first.
 
